@@ -145,7 +145,7 @@ def assert_media(caller, callee, caller_peer, callee_peer):
         assert packet[12:] == payloads[other.media], "Unexpected RTP payload"
 
 
-def call(caller, callee, push_file=None):
+def call(caller, callee, push_file=None, decline=False):
     for phone in (caller, callee):
         if phone.media is not None:
             phone.media.close()
@@ -160,7 +160,7 @@ def call(caller, callee, push_file=None):
     caller.request("ACK", uri, header(headers, "to"), call_id, 1, branch=branch)
     auth = digest(header(headers, "www-authenticate"), "INVITE", uri,
                   caller.number, caller.password)
-    caller.request("INVITE", uri, target, call_id, 2, [*extra, auth], caller.sdp())
+    branch = caller.request("INVITE", uri, target, call_id, 2, [*extra, auth], caller.sdp())
 
     if push_file is not None:
         deadline = time.monotonic() + 8
@@ -179,6 +179,13 @@ def call(caller, callee, push_file=None):
         f"Call-ID: {header(incoming, 'call-id')}", f"CSeq: {header(incoming, 'cseq')}",
         f"Contact: <{callee.contact}>", *extra,
     ]
+    if decline:
+        send(callee.signaling, peer, "SIP/2.0 603 Decline", answer_headers[:-1])
+        status, headers, _, _ = caller.response(call_id, "2 INVITE")
+        assert 400 <= int(status.split()[1]) < 700, status
+        caller.request("ACK", uri, header(headers, "to"), call_id, 2, branch=branch)
+        receive(callee.signaling, lambda first, _: first.startswith("ACK "))
+        return
     send(callee.signaling, peer, "SIP/2.0 200 OK", answer_headers, callee.sdp())
     status, headers, answer, _ = caller.response(call_id, "2 INVITE")
     assert status.startswith("SIP/2.0 200"), status
@@ -204,6 +211,8 @@ def main():
         callee.register()
         call(caller, callee)
     call(callee, caller)
+    call(callee, caller, decline=True)
+    print("PASS: SIP 603 kết thúc cuộc gọi phía máy gọi")
     caller.register(expiry=0)
     callee.register(expiry=0)
     print("PASS: Digest, hai chiều gọi, RTP PCMU hai chiều, hủy đăng ký")
