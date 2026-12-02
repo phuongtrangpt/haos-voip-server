@@ -3,6 +3,7 @@ package vn.vietphuong.voip;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.Intent;
 import android.content.ClipboardManager;
 import android.content.SharedPreferences;
 import android.os.Build;
@@ -61,11 +62,37 @@ public class MainActivity extends Activity {
         pushStatus = new TextView(this);
         form.addView(pushStatus);
         setContentView(scroll);
+        if (state == null) openIncomingCall(getIntent());
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO}, 1);
         } else {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
         }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openIncomingCall(intent);
+    }
+
+    private void openIncomingCall(Intent intent) {
+        if (!"incoming_call".equals(intent.getStringExtra("event"))) return;
+        String call = intent.getStringExtra("call");
+        String extension = getSharedPreferences(PREFS, MODE_PRIVATE).getString("extension", "");
+        if (call == null || !call.matches("[a-f0-9]{32}")
+                || !extension.equals(intent.getStringExtra("extension"))) return;
+        long deadline;
+        try {
+            deadline = Long.parseLong(intent.getStringExtra("deadline"));
+        } catch (NumberFormatException exception) {
+            return;
+        }
+        if (deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 30_000) {
+            status.setText("Cuộc gọi đã hết thời gian chờ. Hãy gọi lại.");
+            return;
+        }
+        startActivity(new Intent(this, AnswerActivity.class)
+                .putExtra("call", call).putExtra("deadline", deadline));
     }
 
     @Override protected void onStart() {
