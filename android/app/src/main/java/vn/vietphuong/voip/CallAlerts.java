@@ -4,7 +4,6 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.app.Person;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -28,10 +27,13 @@ final class CallAlerts {
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         PendingIntent answerAction = PendingIntent.getActivity(context, 0, answer, flags);
         PendingIntent dismissAction = PendingIntent.getBroadcast(context, 0, dismiss, flags);
-        Person caller = new Person.Builder().setName("Máy lẻ nội bộ").build();
         Notification notification = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.sym_action_call)
-                .setStyle(Notification.CallStyle.forIncomingCall(caller, dismissAction, answerAction))
+                .setContentTitle("Cuộc gọi VoIP đến")
+                .setContentText("Máy lẻ nội bộ đang gọi")
+                .addAction(new Notification.Action.Builder(null, "Bỏ qua", dismissAction).build())
+                .addAction(new Notification.Action.Builder(null, "Nghe", answerAction).build())
+                .setAutoCancel(true)
                 .setContentIntent(answerAction).setCategory(Notification.CATEGORY_CALL)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setTimeoutAfter(Math.max(1, deadline - System.currentTimeMillis())).build();
