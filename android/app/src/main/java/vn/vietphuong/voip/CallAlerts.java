@@ -7,14 +7,20 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
 
 final class CallAlerts {
-    static final long WINDOW_MS = 30_000;
-    private static final String CHANNEL = "incoming_calls";
+    static final long WINDOW_MS = 60_000;
+    private static final String CHANNEL = "incoming_calls_ringtone";
 
     static void createChannel(Context context) {
-        context.getSystemService(NotificationManager.class).createNotificationChannel(
-                new NotificationChannel(CHANNEL, "Cuộc gọi đến", NotificationManager.IMPORTANCE_HIGH));
+        NotificationChannel channel = new NotificationChannel(
+                CHANNEL, "Nhạc chuông cuộc gọi đến", NotificationManager.IMPORTANCE_HIGH);
+        channel.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build());
+        channel.enableVibration(true);
+        context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
     }
 
     static void show(Context context, String call, long deadline) {
