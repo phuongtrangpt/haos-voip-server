@@ -69,6 +69,14 @@ remove_existing=yes
 qualify_frequency=60
 """)
         dialplan.append(f"exten => {number},1,Dial(PJSIP/{number},30)\n same => n,Hangup()")
+    push_extension = options.get("push_extension", "")
+    token = options.get("push_device_token", "")
+    if push_extension or token:
+        if push_extension not in numbers or not re.fullmatch(r"[A-Za-z0-9_:-]{20,4096}", token):
+            raise ValueError("Cấu hình Push cần số máy lẻ và mã FCM hợp lệ.")
+        regular_route = f"exten => {push_extension},1,Dial(PJSIP/{push_extension},30)\n same => n,Hangup()"
+        dialplan.remove(regular_route)
+        dialplan.append(push_route(push_extension))
     return {
         "pjsip.conf": "\n".join(pjsip),
         "extensions.conf": "\n".join(dialplan) + "\n",
@@ -95,6 +103,33 @@ noload=chan_dongle.so
 noload=res_snmp.so
 """,
     }
+
+
+def push_route(extension):
+    return f"""exten => {extension},1,GotoIf($[${{TRYLOCK(voip-push-{extension})}} = 1]?ring)
+ same => n,Hangup(17)
+ same => n(ring),Ringing()
+ same => n,Set(VOIP_BASE=${{SHA1(${{PJSIP_DIAL_CONTACTS({extension})}})}})
+ same => n,Set(VOIP_CALL=${{MD5(${{UNIQUEID}}-${{RAND(100000,999999)}})}})
+ same => n,Set(VOIP_PUSH_SENT=0)
+ same => n,AGI(/push.py,{extension},${{VOIP_CALL}})
+ same => n,GotoIf($[${{VOIP_PUSH_SENT}} = 1]?wait)
+ same => n,Hangup(20)
+ same => n(wait),Set(VOIP_TRIES=0)
+ same => n,While($[${{VOIP_TRIES}} < 120])
+ same => n,Set(VOIP_CONTACT=${{PJSIP_DIAL_CONTACTS({extension})}})
+ same => n,GotoIf($[${{LEN(${{VOIP_CONTACT}})}} > 0 & "${{SHA1(${{VOIP_CONTACT}})}}" != "${{VOIP_BASE}}"]?dial)
+ same => n,Wait(0.25)
+ same => n,Set(VOIP_TRIES=$[${{VOIP_TRIES}} + 1])
+ same => n,EndWhile()
+ same => n,Hangup(19)
+ same => n(dial),Dial(PJSIP/{extension},8,b(voip-push-header^s^1(${{VOIP_CALL}})))
+ same => n,Hangup()
+
+[voip-push-header]
+exten => s,1,Set(PJSIP_HEADER(add,X-VoIP-Call)=${{ARG1}})
+ same => n,Return()
+"""
 
 
 def main():

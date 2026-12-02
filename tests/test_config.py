@@ -27,6 +27,19 @@ class ConfigurationTest(unittest.TestCase):
         self.assertEqual(configs["extensions.conf"].count("exten => "), 2)
         self.assertNotIn("exten => _", configs["extensions.conf"])
 
+    def test_only_selected_extension_uses_push(self):
+        self.options.update(push_extension="102", push_device_token="test_token_102_abcdEF012345")
+        dialplan = voip.render(self.options)["extensions.conf"]
+        self.assertIn("exten => 101,1,Dial(PJSIP/101,30)", dialplan)
+        self.assertIn("AGI(/push.py,102,${VOIP_CALL})", dialplan)
+        self.assertIn("X-VoIP-Call", dialplan)
+        self.assertNotIn(self.options["push_device_token"], dialplan)
+
+    def test_rejects_invalid_push_configuration(self):
+        self.options.update(push_extension="999", push_device_token="test_token_102_abcdEF012345")
+        with self.assertRaises(ValueError):
+            voip.render(self.options)
+
     def test_rejects_config_injection(self):
         self.options["extensions"][0]["password"] += "\n[anonymous]"
         with self.assertRaises(ValueError):

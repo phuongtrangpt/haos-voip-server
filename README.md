@@ -50,3 +50,7 @@ Nếu không đăng ký được, kiểm tra IP Pi, subnet, mật khẩu, mạng
 Chạy `python3 -m unittest discover -s tests` để kiểm tra trình tạo cấu hình. Với Docker, build bằng `docker build -t voip-server-test voip_server` rồi chạy `bash tests/test-container.sh`. Bài thử dựng hai đầu cuối SIP mô phỏng và kiểm tra xác thực, đăng ký, cuộc gọi và tải RTP hai chiều.
 
 Các mốc sau gồm giao diện Ingress, lịch sử cuộc gọi, quản trị thuê bao, TLS/SRTP, cấu hình RB3011, kiểm thử Android khóa màn hình, tích hợp Home Assistant và phát hành. Giấy phép mã nguồn nền tảng là GPL-2.0-only. Asterisk và các gói Alpine giữ giấy phép riêng theo bản phân phối.
+
+## Android Push thử nghiệm
+
+[Xem cách thiết lập APK nhận cuộc gọi](android/README.md).

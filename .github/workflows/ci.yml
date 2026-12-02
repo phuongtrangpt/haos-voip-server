@@ -15,3 +15,4 @@ jobs:
       - run: python3 -m unittest discover -s tests
       - run: docker build -t voip-server-test voip_server
       - run: bash tests/test-container.sh
+      - run: VOIP_TEST_PUSH=1 bash tests/test-container.sh
