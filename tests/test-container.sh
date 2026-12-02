@@ -12,13 +12,31 @@ trap cleanup EXIT
 cat > "$test_dir/options.json" <<'JSON'
 {"lan_ip":"192.168.230.10","lan_subnet":"192.168.230.0/24","extensions":[{"number":"101","password":"test_only_password_101"},{"number":"102","password":"test_only_password_102"}]}
 JSON
+server_mounts=(-v "$test_dir:/data")
+client_environment=()
+if [[ ${VOIP_TEST_PUSH:-0} == 1 ]]; then
+    python3 - "$test_dir/options.json" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+options = json.loads(path.read_text())
+options.update(push_extension="102", push_device_token="test_lookup_token_102_abcdefgh")
+path.write_text(json.dumps(options))
+PYTHON
+    cp "$PWD/tests/fake_push.py" "$test_dir/push.py"
+    chmod 755 "$test_dir/push.py"
+    server_mounts+=(-v "$test_dir/push.py:/push.py:ro")
+    client_environment=(-e VOIP_TEST_PUSH_FILE=/call-data/wake -v "$test_dir:/call-data:ro")
+fi
 network=$(docker network create --subnet 192.168.230.0/24 "voip-test-$$")
 trap 'cleanup; docker network rm "$network" >/dev/null' EXIT
-container=$(docker run -d --network "$network" --ip 192.168.230.10 -v "$test_dir:/data" voip-server-test)
+container=$(docker run -d --network "$network" --ip 192.168.230.10 "${server_mounts[@]}" voip-server-test)
 for attempt in {1..30}; do
     if docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "pjsip show endpoints" | grep -q 'Objects found: 2'; then
         docker run --rm --entrypoint python3 --network "$network" --ip 192.168.230.11 \
-            -v "$PWD/tests:/tests:ro" voip-server-test /tests/sip_lan.py 192.168.230.10 192.168.230.11
+            -v "$PWD/tests:/tests:ro" "${client_environment[@]}" voip-server-test /tests/sip_lan.py 192.168.230.10 192.168.230.11
         exit
     fi
     sleep 1

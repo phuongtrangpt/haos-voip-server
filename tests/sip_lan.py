@@ -1,6 +1,8 @@
 """Exercise two simulated LAN handsets against the real Asterisk process."""
 
 import hashlib
+import os
+from pathlib import Path
 import re
 import secrets
 import socket
@@ -143,7 +145,7 @@ def assert_media(caller, callee, caller_peer, callee_peer):
         assert packet[12:] == payloads[other.media], "Unexpected RTP payload"
 
 
-def call(caller, callee):
+def call(caller, callee, push_file=None):
     for phone in (caller, callee):
         if phone.media is not None:
             phone.media.close()
@@ -160,7 +162,17 @@ def call(caller, callee):
                   caller.number, caller.password)
     caller.request("INVITE", uri, target, call_id, 2, [*extra, auth], caller.sdp())
 
+    if push_file is not None:
+        deadline = time.monotonic() + 8
+        while not push_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        expected_wake_id = push_file.read_text().strip()
+        callee.register()
+
     _, incoming, offer, peer = receive(callee.signaling, lambda first, _: first.startswith("INVITE "))
+    if push_file is not None:
+        assert re.fullmatch(r"[a-f0-9]{32}", expected_wake_id)
+        assert header(incoming, "x-voip-call") == expected_wake_id
     answer_headers = [f"Via: {value}" for value in incoming["via"]]
     answer_headers += [
         f"From: {header(incoming, 'from')}", f"To: {header(incoming, 'to')};tag={token()}",
@@ -184,8 +196,13 @@ def main():
     callee = Phone(CALLEE)
     caller.register(password="incorrect_test_password", expected=401)
     caller.register()
-    callee.register()
-    call(caller, callee)
+    push_file = os.environ.get("VOIP_TEST_PUSH_FILE")
+    if push_file:
+        call(caller, callee, Path(push_file))
+        print("PASS: đợi thiết bị đăng ký sau Push, đối chiếu mã cuộc gọi, RTP hai chiều")
+    else:
+        callee.register()
+        call(caller, callee)
     call(callee, caller)
     caller.register(expiry=0)
     callee.register(expiry=0)
