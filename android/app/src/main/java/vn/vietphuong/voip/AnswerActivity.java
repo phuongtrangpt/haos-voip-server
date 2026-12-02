@@ -44,6 +44,10 @@ public class AnswerActivity extends Activity {
     private boolean dialStarted;
     private boolean completed;
     private boolean talking;
+    private String historyNumber;
+    private boolean historySaved;
+    private long callStarted;
+    private long connectedAt;
     private TextView peer;
     private Chronometer timer;
     private LinearLayout controls;
@@ -54,6 +58,8 @@ public class AnswerActivity extends Activity {
         decline = getIntent().getBooleanExtra("decline", false);
         outgoing = getIntent().getStringExtra("outgoing");
         wakeId = getIntent().getStringExtra("call");
+        historyNumber = outgoing;
+        callStarted = System.currentTimeMillis();
         createCallScreen();
         long deadline = getIntent().getLongExtra("deadline", 0);
         long remaining = deadline - System.currentTimeMillis();
@@ -190,6 +196,7 @@ public class AnswerActivity extends Activity {
     private void showConnected() {
         if (talking) return;
         talking = true;
+        connectedAt = SystemClock.elapsedRealtime();
         status.setText("Đang đàm thoại");
         timer.setBase(SystemClock.elapsedRealtime());
         timer.setVisibility(View.VISIBLE);
@@ -246,10 +253,13 @@ public class AnswerActivity extends Activity {
                         call.decline(Reason.Declined);
                         return;
                     }
+                    Address address = call.getRemoteAddress();
+                    historyNumber = address == null ? "" : address.getUsername();
                     if (decline) {
                         int result = call.decline(Reason.Declined);
                         completed = true;
                         status.setText(result == 0 ? "Đã từ chối cuộc gọi." : "Không gửi được từ chối.");
+                        saveHistory(result == 0 ? "Đã từ chối" : "Từ chối thất bại");
                         handler.postDelayed(AnswerActivity.this::finish, 1_500);
                         return;
                     }
@@ -269,6 +279,7 @@ public class AnswerActivity extends Activity {
                     if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
                         active = null;
                         completed = true;
+                        saveHistory(connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
                         talking = false;
                         timer.stop();
                         if (supportsMinimize()) setPictureInPictureParams(pipParams(false));
@@ -303,7 +314,17 @@ public class AnswerActivity extends Activity {
         core = null;
     }
 
+    private void saveHistory(String outcome) {
+        if (historySaved || (outgoing == null && historyNumber == null)) return;
+        historySaved = true;
+        try (PhoneBook book = new PhoneBook(this)) {
+            long seconds = connectedAt == 0 ? 0 : (SystemClock.elapsedRealtime() - connectedAt) / 1000;
+            book.log(historyNumber, outgoing == null, callStarted, seconds, outcome);
+        }
+    }
+
     @Override public void onDestroy() {
+        if (isFinishing()) saveHistory(connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
         handler.removeCallbacksAndMessages(null);
         stopCore();
         super.onDestroy();

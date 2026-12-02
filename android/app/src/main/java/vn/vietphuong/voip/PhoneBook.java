@@ -1,0 +1,117 @@
+package vn.vietphuong.voip;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import java.util.ArrayList;
+import java.util.List;
+
+final class PhoneBook extends SQLiteOpenHelper {
+    static final class Contact {
+        final String number;
+        final String name;
+        final String avatar;
+
+        Contact(String number, String name, String avatar) {
+            this.number = number;
+            this.name = name;
+            this.avatar = avatar;
+        }
+    }
+
+    static final class CallEntry {
+        final String number;
+        final boolean incoming;
+        final long time;
+        final long seconds;
+        final String status;
+
+        CallEntry(Cursor row) {
+            number = row.getString(0);
+            incoming = row.getInt(1) == 1;
+            time = row.getLong(2);
+            seconds = row.getLong(3);
+            status = row.getString(4);
+        }
+    }
+
+    PhoneBook(Context context) {
+        super(context, "phonebook.db", null, 1);
+    }
+
+    @Override public void onCreate(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE contacts (number TEXT PRIMARY KEY, name TEXT NOT NULL, avatar TEXT NOT NULL)");
+        db.execSQL("CREATE TABLE calls (id INTEGER PRIMARY KEY, number TEXT NOT NULL,"
+                + " incoming INTEGER NOT NULL, time INTEGER NOT NULL, seconds INTEGER NOT NULL, status TEXT NOT NULL)");
+    }
+
+    @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        throw new IllegalStateException("Unsupported phone book schema");
+    }
+
+    List<Contact> contacts() {
+        List<Contact> contacts = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT number, name, avatar FROM contacts ORDER BY name COLLATE NOCASE, number", null)) {
+            while (rows.moveToNext()) contacts.add(new Contact(rows.getString(0), rows.getString(1), rows.getString(2)));
+        }
+        return contacts;
+    }
+
+    Contact contact(String number) {
+        try (Cursor row = getReadableDatabase().rawQuery(
+                "SELECT number, name, avatar FROM contacts WHERE number = ?", new String[]{number})) {
+            return row.moveToFirst() ? new Contact(row.getString(0), row.getString(1), row.getString(2)) : null;
+        }
+    }
+
+    boolean save(String previousNumber, Contact contact) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put("number", contact.number);
+        values.put("name", contact.name);
+        values.put("avatar", contact.avatar);
+        db.beginTransaction();
+        try {
+            if (previousNumber != null) db.delete("contacts", "number = ?", new String[]{previousNumber});
+            if (db.insertWithOnConflict("contacts", null, values, SQLiteDatabase.CONFLICT_IGNORE) == -1) return false;
+            db.setTransactionSuccessful();
+            return true;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    void delete(String number) {
+        getWritableDatabase().delete("contacts", "number = ?", new String[]{number});
+    }
+
+    List<CallEntry> history() {
+        List<CallEntry> calls = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT number, incoming, time, seconds, status FROM calls ORDER BY time DESC, id DESC LIMIT 200", null)) {
+            while (rows.moveToNext()) calls.add(new CallEntry(rows));
+        }
+        return calls;
+    }
+
+    void log(String number, boolean incoming, long time, long seconds, String status) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues values = new ContentValues();
+        values.put("number", number == null ? "" : number);
+        values.put("incoming", incoming ? 1 : 0);
+        values.put("time", time);
+        values.put("seconds", seconds);
+        values.put("status", status);
+        db.beginTransaction();
+        try {
+            db.insertOrThrow("calls", null, values);
+            db.execSQL("DELETE FROM calls WHERE id NOT IN (SELECT id FROM calls ORDER BY time DESC, id DESC LIMIT 200)");
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+}

@@ -2,6 +2,7 @@ package vn.vietphuong.voip;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.ClipboardManager;
@@ -12,6 +13,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.content.res.ColorStateList;
 import android.os.Build;
+import android.net.Uri;
+import android.widget.ImageView;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
@@ -25,6 +28,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.util.List;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
 import com.google.firebase.messaging.FirebaseMessaging;
@@ -51,10 +55,19 @@ public class MainActivity extends Activity {
     private final StringBuilder digits = new StringBuilder();
     private boolean settingsOpen;
     private TextView numberDisplay;
+    private PhoneBook book;
+    private String currentTab = "";
+    private EditText contactName;
+    private EditText contactNumber;
+    private String editingNumber;
+    private String avatarUri;
+    private ImageView avatarPreview;
+    private static final int PICK_AVATAR = 32;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) digits.append(state.getString("digits", ""));
+        book = new PhoneBook(this);
         CallAlerts.createChannel(this);
         if (state != null && state.getBoolean("settings")) showSettings();
         else showDialer();
@@ -73,12 +86,13 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (settingsOpen) showDialer();
+        if (settingsOpen || !currentTab.isEmpty()) showDialer();
         else super.onBackPressed();
     }
 
     private void showDialer() {
         settingsOpen = false;
+        currentTab = "";
         status = null;
         pushStatus = null;
         LinearLayout screen = screen(BACKGROUND);
@@ -96,6 +110,7 @@ public class MainActivity extends Activity {
         TextView identity = label(extension.isEmpty() ? "Chưa cấu hình máy lẻ" : "Máy lẻ " + extension,
                 15, MUTED, false);
         screen.addView(identity);
+        addTabs(screen);
 
         numberDisplay = label("", 42, INK, true);
         numberDisplay.setGravity(Gravity.CENTER);
@@ -182,8 +197,198 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void addTabs(LinearLayout panel) {
+        LinearLayout bar = row();
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, dp(48));
+        layout.topMargin = dp(10);
+        panel.addView(bar, layout);
+        String[] titles = {"Bàn phím", "Danh bạ", "Lịch sử"};
+        Runnable[] actions = {this::showDialer, this::showContacts, this::showHistory};
+        for (int i = 0; i < titles.length; i++) {
+            TextView button = action(titles[i], 14, INK, KEY, 18);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(42), 1);
+            size.setMargins(dp(3), 0, dp(3), 0);
+            bar.addView(button, size);
+            Runnable callback = actions[i];
+            button.setOnClickListener(view -> callback.run());
+        }
+    }
+
+    private LinearLayout openList(String tab) {
+        settingsOpen = false;
+        status = null;
+        pushStatus = null;
+        currentTab = tab;
+        LinearLayout panel = screen(BACKGROUND);
+        addTabs(panel);
+        panel.addView(label(tab, 28, INK, true), new LinearLayout.LayoutParams(-1, dp(62)));
+        return panel;
+    }
+
+    private void showContacts() {
+        LinearLayout panel = openList("Danh bạ");
+        TextView add = action("+ Thêm liên hệ", 16, BACKGROUND, GREEN, 24);
+        panel.addView(add, new LinearLayout.LayoutParams(-1, dp(49)));
+        add.setOnClickListener(view -> editContact(null));
+        List<PhoneBook.Contact> contacts = book.contacts();
+        if (contacts.isEmpty()) panel.addView(label("Chưa có liên hệ", 16, MUTED, false));
+        for (PhoneBook.Contact contact : contacts) {
+            addPerson(panel, contact, contact.number, "Máy lẻ " + contact.number,
+                    () -> new AlertDialog.Builder(this).setTitle(contact.name)
+                            .setItems(new String[]{"Gọi " + contact.number, "Sửa liên hệ", "Xóa liên hệ"}, (dialog, item) -> {
+                                if (item == 0) callNumber(contact.number);
+                                else if (item == 1) editContact(contact);
+                                else new AlertDialog.Builder(this).setTitle("Xóa " + contact.name + "?")
+                                        .setNegativeButton("Hủy", null)
+                                        .setPositiveButton("Xóa", (confirm, button) -> {
+                                            book.delete(contact.number);
+                                            showContacts();
+                                        }).show();
+                            }).show());
+        }
+    }
+
+    private void showHistory() {
+        LinearLayout panel = openList("Lịch sử");
+        List<PhoneBook.CallEntry> calls = book.history();
+        if (calls.isEmpty()) panel.addView(label("Chưa có cuộc gọi", 16, MUTED, false));
+        for (PhoneBook.CallEntry entry : calls) {
+            PhoneBook.Contact contact = entry.number.isEmpty() ? null : book.contact(entry.number);
+            String stamp = android.text.format.DateFormat.format("dd/MM HH:mm", entry.time).toString();
+            String detail = (entry.incoming ? "Gọi đến" : "Gọi đi") + " · " + stamp + " · " + entry.status;
+            if (entry.seconds > 0) detail += " · " + entry.seconds + " giây";
+            addPerson(panel, contact, entry.number, detail,
+                    entry.number.isEmpty() ? null : () -> callNumber(entry.number));
+        }
+    }
+
+    private void addPerson(LinearLayout panel, PhoneBook.Contact contact, String number,
+                           String detail, Runnable onClick) {
+        LinearLayout band = row();
+        band.setPadding(dp(10), dp(8), dp(10), dp(8));
+        band.setBackground(surface(KEY, 20));
+        LinearLayout.LayoutParams rowSize = new LinearLayout.LayoutParams(-1, -2);
+        rowSize.topMargin = dp(8);
+        panel.addView(band, rowSize);
+        ImageView image = new ImageView(this);
+        setAvatar(image, contact == null ? "" : contact.avatar);
+        band.addView(image, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout text = new LinearLayout(this);
+        text.setOrientation(LinearLayout.VERTICAL);
+        text.setPadding(dp(12), 0, 0, 0);
+        String title = contact != null ? contact.name : number.isEmpty() ? "Máy lẻ nội bộ" : number;
+        text.addView(label(title, 19, INK, true));
+        text.addView(label(detail, 13, MUTED, false));
+        band.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        if (onClick != null) band.setOnClickListener(view -> onClick.run());
+    }
+
+    private void setAvatar(ImageView image, String uri) {
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setShape(GradientDrawable.OVAL);
+        shape.setColor(0xff4a637a);
+        image.setBackground(shape);
+        image.setClipToOutline(true);
+        image.setImageResource(android.R.drawable.ic_menu_myplaces);
+        if (uri.isEmpty()) return;
+        try {
+            android.graphics.ImageDecoder.Source source =
+                    android.graphics.ImageDecoder.createSource(getContentResolver(), Uri.parse(uri));
+            image.setImageBitmap(android.graphics.ImageDecoder.decodeBitmap(source, (decoder, info, src) -> {
+                int size = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
+                decoder.setTargetSampleSize(Math.max(1, size / 160));
+            }));
+        } catch (java.io.IOException | SecurityException | IllegalArgumentException ignored) {
+            // The picker provider may no longer grant access to a deleted photo.
+        }
+    }
+
+    private void editContact(PhoneBook.Contact contact) {
+        LinearLayout panel = openList("Danh bạ");
+        currentTab = "Sửa liên hệ";
+        editingNumber = contact == null ? null : contact.number;
+        avatarUri = contact == null ? "" : contact.avatar;
+        avatarPreview = new ImageView(this);
+        setAvatar(avatarPreview, avatarUri);
+        panel.addView(avatarPreview, new LinearLayout.LayoutParams(dp(86), dp(86)));
+        TextView choose = action("Chọn ảnh đại diện", 15, INK, KEY, 20);
+        panel.addView(choose, new LinearLayout.LayoutParams(-1, dp(46)));
+        choose.setOnClickListener(view -> {
+            Intent image = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+            image.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(image, PICK_AVATAR);
+        });
+        TextView clear = action("Bỏ ảnh", 14, MUTED, BACKGROUND, 20);
+        clear.setOnClickListener(view -> {
+            avatarUri = "";
+            setAvatar(avatarPreview, avatarUri);
+        });
+        panel.addView(clear, new LinearLayout.LayoutParams(-1, dp(42)));
+        contactName = new EditText(this);
+        contactName.setHint("Tên liên hệ");
+        contactName.setSingleLine();
+        contactNumber = new EditText(this);
+        contactNumber.setHint("Số máy lẻ");
+        contactNumber.setInputType(InputType.TYPE_CLASS_NUMBER);
+        for (EditText field : new EditText[]{contactName, contactNumber}) {
+            field.setTextColor(INK);
+            field.setHintTextColor(MUTED);
+            panel.addView(field);
+        }
+        if (contact != null) {
+            contactName.setText(contact.name);
+            contactNumber.setText(contact.number);
+        }
+        TextView saveContact = action("Lưu liên hệ", 16, BACKGROUND, GREEN, 23);
+        panel.addView(saveContact, new LinearLayout.LayoutParams(-1, dp(50)));
+        saveContact.setOnClickListener(view -> {
+            String name = contactName.getText().toString().trim();
+            String number = contactNumber.getText().toString().trim();
+            if (name.isEmpty() || name.length() > 100 || !number.matches("[1-9][0-9]{2,5}")) {
+                Toast.makeText(this, "Nhập tên và số máy lẻ từ 3 đến 6 chữ số.", Toast.LENGTH_SHORT).show();
+            } else if (book.save(editingNumber, new PhoneBook.Contact(number, name, avatarUri))) {
+                showContacts();
+            } else {
+                Toast.makeText(this, "Số này đã có trong danh bạ.", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_AVATAR || result != RESULT_OK || data == null
+                || data.getData() == null || !"Sửa liên hệ".equals(currentTab)) return;
+        Uri uri = data.getData();
+        try {
+            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            avatarUri = uri.toString();
+            setAvatar(avatarPreview, avatarUri);
+        } catch (SecurityException error) {
+            Toast.makeText(this, "Không giữ được quyền đọc ảnh này. Hãy chọn ảnh khác.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void callNumber(String number) {
+        digits.setLength(0);
+        digits.append(number);
+        dial(getSharedPreferences(PREFS, MODE_PRIVATE));
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if ("Lịch sử".equals(currentTab)) showHistory();
+    }
+
+    @Override protected void onDestroy() {
+        book.close();
+        super.onDestroy();
+    }
+
     private void showSettings() {
         settingsOpen = true;
+        currentTab = "";
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         LinearLayout form = screen(0xfff4f7fa);
         TextView back = action("‹  Bàn phím", 16, BACKGROUND, 0xffdde8ef, 20);
@@ -198,13 +403,16 @@ public class MainActivity extends Activity {
             EditText field = new EditText(this);
             field.setSingleLine(true);
             field.setId(View.generateViewId());
-            field.setText(preferences.getString(KEYS[i], ""));
+            String fallback = i == 0 ? "192.168.12.116" : "";
+            field.setText(preferences.getString(KEYS[i], fallback));
             if (i == 2) field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
             fields[i] = field;
             TextView fieldLabel = label(LABELS[i], 14, 0xff374755, true);
             fieldLabel.setLabelFor(field.getId());
-            form.addView(fieldLabel);
-            form.addView(field);
+            if (i < 3 || BuildConfig.FIREBASE_API_KEY.isEmpty()) {
+                form.addView(fieldLabel);
+                form.addView(field);
+            }
         }
         secureTransport = new Switch(this);
         secureTransport.setText("Kết nối Internet (TLS + SRTP)");
@@ -335,6 +543,11 @@ public class MainActivity extends Activity {
     private void save(SharedPreferences preferences) {
         String[] values = new String[KEYS.length];
         for (int i = 0; i < KEYS.length; i++) values[i] = fields[i].getText().toString().trim();
+        if (!BuildConfig.FIREBASE_API_KEY.isEmpty()) {
+            values[3] = BuildConfig.FIREBASE_PROJECT;
+            values[4] = BuildConfig.FIREBASE_APP_ID;
+            values[5] = BuildConfig.FIREBASE_API_KEY;
+        }
         if (!validHost(values[0], secureTransport.isChecked())
                 || !values[1].matches("[1-9][0-9]{2,5}")
                 || !values[2].matches("[A-Za-z0-9_-]{20,96}")
