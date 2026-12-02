@@ -35,6 +35,14 @@ class ConfigurationTest(unittest.TestCase):
         self.assertIn("X-VoIP-Call", dialplan)
         self.assertNotIn(self.options["push_device_token"], dialplan)
 
+    def test_push_for_multiple_extensions_with_one_header_context(self):
+        self.options.update(push_extension="101", push_device_token="test_token_101_abcdEF012345")
+        self.options["extensions"][1]["push_token"] = "test_token_102_abcdEF012345"
+        dialplan = voip.render(self.options)["extensions.conf"]
+        self.assertIn("AGI(/push.py,101,${VOIP_CALL})", dialplan)
+        self.assertIn("AGI(/push.py,102,${VOIP_CALL})", dialplan)
+        self.assertEqual(dialplan.count("[voip-push-header]"), 1)
+
     def test_rejects_invalid_push_configuration(self):
         self.options.update(push_extension="999", push_device_token="test_token_102_abcdEF012345")
         with self.assertRaises(ValueError):
