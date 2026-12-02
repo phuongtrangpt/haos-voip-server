@@ -18,10 +18,10 @@ def message(token, extension, call_id):
             "notification": {"title": "Cuộc gọi VoIP đến", "body": "Chạm để nghe cuộc gọi."},
             "data": {
                 "event": "incoming_call", "extension": extension, "call": call_id,
-                "deadline": str(int(time.time() * 1000) + 30_000),
+                "deadline": str(int(time.time() * 1000) + 60_000),
             },
-            "android": {"priority": "high", "ttl": "30s",
-                        "notification": {"channel_id": "incoming_calls", "tag": call_id}},
+            "android": {"priority": "high", "ttl": "60s",
+                        "notification": {"channel_id": "incoming_calls_ringtone", "tag": call_id}},
         }
     }
 
