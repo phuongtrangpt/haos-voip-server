@@ -1,10 +1,10 @@
 # VoIP Server Android — cài đặt trên nhiều máy
 
-Bản `0.1.0-alpha.5` hỗ trợ gọi đi, nghe cuộc gọi tới và gửi từ chối cho tổng đài. Yêu cầu Android 12 trở lên và Google Play services. Thiết bị dùng Wi-Fi LAN hoặc VPN để kết nối tổng đài. Push cần Internet.
+Bản `0.1.0-alpha.6` hỗ trợ gọi đi, nghe cuộc gọi tới và gửi từ chối cho tổng đài. Yêu cầu Android 12 trở lên và Google Play services. Thiết bị dùng Wi-Fi LAN hoặc VPN để kết nối tổng đài. Push cần Internet.
 
 1. **Firebase.** Dùng cùng dự án đã thiết lập và cùng ba mục Firebase Project ID, App ID, API key trên các điện thoại Android. Giữ khóa Service Account hiện tại tại `/ssl/voip-firebase.json` trên Pi.
 2. **Máy lẻ.** Trên mỗi thiết bị cài cùng APK, nhập IP tổng đài, số máy lẻ và mật khẩu của thiết bị đó. Cấp quyền thông báo và micro. Bấm **Lưu và sao chép mã thiết bị**.
-3. **Home Assistant.** Cập nhật Add-on lên `0.1.0-alpha.5`. Dán mã thiết bị vào `push_token` của đúng máy lẻ trong danh sách `extensions`. Cấu hình cũ dùng `push_extension` và `push_device_token` vẫn chạy. Nếu một máy lẻ có cả hai cách cấu hình, `extensions[].push_token` được ưu tiên.
+3. **Home Assistant.** Cập nhật Add-on lên `0.1.0-alpha.6`. Dán mã thiết bị vào `push_token` của đúng máy lẻ trong danh sách `extensions`. Cấu hình cũ dùng `push_extension` và `push_device_token` vẫn chạy. Nếu một máy lẻ có cả hai cách cấu hình, `extensions[].push_token` được ưu tiên.
 
 ```yaml
 extensions:
@@ -18,7 +18,7 @@ extensions:
 
 Giữ `lan_ip` và `lan_subnet` hiện có. Lưu cấu hình và khởi động lại Add-on sau khi thêm mã. Mỗi máy lẻ dùng một thiết bị Push. Nếu thiết bị đang dùng Linphone với cùng máy lẻ, đăng xuất tài khoản Linphone trước khi chuyển sang app VoIP Server.
 
-4. **Thử gọi.** Từ máy 102, nhập 101 và bấm **Gọi**. Trên 101, thử **Nghe** và kiểm tra âm thanh hai chiều. Gọi lại, bấm **Từ chối** và kiểm tra 102 ngừng reo. Để gửi tín hiệu từ chối khi ở ngoài nhà, máy nhận cũng cần đường VPN tới Pi. Khi Firebase hiển thị thông báo kiểu hệ thống lúc app ở nền, chạm thông báo để nghe.
+4. **Thử gọi.** Cuộc gọi chờ khoảng 60 giây. Android phát nhạc chuông mặc định và rung theo cài đặt của kênh **Nhạc chuông cuộc gọi đến**. Từ máy 102, nhập 101 và bấm **Gọi**. Trên 101, thử **Nghe** và kiểm tra âm thanh hai chiều. Gọi lại, bấm **Từ chối** và kiểm tra 102 ngừng reo. Để gửi tín hiệu từ chối khi ở ngoài nhà, máy nhận cũng cần đường VPN tới Pi. Khi Firebase hiển thị thông báo kiểu hệ thống lúc app ở nền, chạm thông báo để nghe.
 5. **Cập nhật APK.** Bản thử nghiệm ký debug trên runner. Nếu Android báo chữ ký không khớp, giữ lại các thông tin cấu hình trước khi gỡ app cũ, rồi đăng ký lại mã thiết bị sau khi cài APK mới. Mỗi máy cài cùng một bản APK. Giữ mã thiết bị và khóa Firebase riêng.
 
 Phần Android dùng SDK Linphone theo GPL-3.0-only. Mã Add-on dùng GPL-2.0-only.
