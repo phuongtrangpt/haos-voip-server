@@ -3,6 +3,7 @@ package vn.vietphuong.voip;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.Intent;
 import android.content.ClipboardManager;
 import android.content.SharedPreferences;
 import android.os.Build;
@@ -26,6 +27,9 @@ public class MainActivity extends Activity {
     };
     private final EditText[] fields = new EditText[KEYS.length];
     private TextView status;
+    private TextView pushStatus;
+    private final SharedPreferences.OnSharedPreferenceChangeListener pushListener =
+            (preferences, key) -> { if ("push_time".equals(key)) refreshPushStatus(); };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -55,12 +59,58 @@ public class MainActivity extends Activity {
         form.addView(save);
         status = new TextView(this);
         form.addView(status);
+        pushStatus = new TextView(this);
+        form.addView(pushStatus);
         setContentView(scroll);
+        if (state == null) openIncomingCall(getIntent());
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO}, 1);
         } else {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
         }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openIncomingCall(intent);
+    }
+
+    private void openIncomingCall(Intent intent) {
+        if (!"incoming_call".equals(intent.getStringExtra("event"))) return;
+        String call = intent.getStringExtra("call");
+        String extension = getSharedPreferences(PREFS, MODE_PRIVATE).getString("extension", "");
+        if (call == null || !call.matches("[a-f0-9]{32}")
+                || !extension.equals(intent.getStringExtra("extension"))) return;
+        long deadline;
+        try {
+            deadline = Long.parseLong(intent.getStringExtra("deadline"));
+        } catch (NumberFormatException exception) {
+            return;
+        }
+        if (deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 30_000) {
+            status.setText("Cuộc gọi đã hết thời gian chờ. Hãy gọi lại.");
+            return;
+        }
+        startActivity(new Intent(this, AnswerActivity.class)
+                .putExtra("call", call).putExtra("deadline", deadline));
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        getSharedPreferences(PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(pushListener);
+        refreshPushStatus();
+    }
+
+    @Override protected void onStop() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(pushListener);
+        super.onStop();
+    }
+
+    private void refreshPushStatus() {
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        long time = preferences.getLong("push_time", 0);
+        String stamp = time == 0 ? "" : android.text.format.DateFormat.format("HH:mm:ss", time) + " — ";
+        pushStatus.setText(stamp + preferences.getString("push_status", "Chưa nhận được gói Push nào."));
     }
 
     private void save(SharedPreferences preferences) {
