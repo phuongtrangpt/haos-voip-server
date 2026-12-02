@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -13,8 +14,13 @@ def message(token, extension, call_id):
     return {
         "message": {
             "token": token,
-            "data": {"event": "incoming_call", "extension": extension, "call": call_id},
-            "android": {"priority": "high", "ttl": "30s"},
+            "notification": {"title": "Cuộc gọi VoIP đến", "body": "Chạm để nghe cuộc gọi."},
+            "data": {
+                "event": "incoming_call", "extension": extension, "call": call_id,
+                "deadline": str(int(time.time() * 1000) + 30_000),
+            },
+            "android": {"priority": "high", "ttl": "30s",
+                        "notification": {"channel_id": "incoming_calls", "tag": call_id}},
         }
     }
 
