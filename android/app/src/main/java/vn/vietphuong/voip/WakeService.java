@@ -18,8 +18,12 @@ public class WakeService extends FirebaseMessagingService {
         } else if (!getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()) {
             result = "Đã nhận Push nhưng quyền thông báo đang tắt.";
         } else {
-            CallAlerts.show(this, call, message.getSentTime() + CallAlerts.WINDOW_MS);
-            result = "Đã nhận Push và yêu cầu Android hiển thị thông báo.";
+            try {
+                CallAlerts.show(this, call, message.getSentTime() + CallAlerts.WINDOW_MS);
+                result = "Đã nhận Push và yêu cầu Android hiển thị thông báo.";
+            } catch (RuntimeException error) {
+                result = "Đã nhận Push. Android từ chối thông báo: " + error.getClass().getSimpleName();
+            }
         }
         preferences.edit().putString("push_status", result)
                 .putLong("push_time", System.currentTimeMillis()).apply();
