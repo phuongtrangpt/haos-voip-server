@@ -17,6 +17,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.Button;
 import android.widget.Toast;
 import android.widget.EditText;
@@ -40,8 +41,8 @@ public class MainActivity extends Activity {
     private final SharedPreferences.OnSharedPreferenceChangeListener pushListener =
             (preferences, key) -> { if ("push_time".equals(key)) refreshPushStatus(); };
 
-    private static final int BACKGROUND = 0xff101720;
-    private static final int KEY = 0xff222e3b;
+    private static final int BACKGROUND = 0xff101b2b;
+    private static final int KEY = 0xff20334a;
     private static final int INK = 0xfff4f8fc;
     private static final int MUTED = 0xffacc0d0;
     private static final int GREEN = 0xff4be192;
@@ -217,6 +218,11 @@ public class MainActivity extends Activity {
     private LinearLayout screen(int color) {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(color);
+        getWindow().getInsetsController().setSystemBarsAppearance(color == BACKGROUND ? 0 :
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         scroll.setFillViewport(true);
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
