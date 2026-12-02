@@ -1,5 +1,5 @@
 name: VoIP Server
-version: "0.1.0-alpha.6"
+version: "0.1.0-alpha.7"
 slug: voip_server
 description: Tổng đài Asterisk cho cuộc gọi nội bộ
 arch:
@@ -13,12 +13,14 @@ map:
   - type: ssl
     read_only: true
 options:
+  internet_host: ""
   lan_ip: ""
   lan_subnet: ""
   extensions: []
   push_extension: ""
   push_device_token: ""
 schema:
+  internet_host: str?
   push_extension: str?
   push_device_token: password?
   lan_ip: str
