@@ -30,7 +30,7 @@ class ConfigurationTest(unittest.TestCase):
     def test_only_selected_extension_uses_push(self):
         self.options.update(push_extension="102", push_device_token="test_token_102_abcdEF012345")
         dialplan = voip.render(self.options)["extensions.conf"]
-        self.assertIn("exten => 101,1,Dial(PJSIP/101,30)", dialplan)
+        self.assertIn("exten => 101,1,Dial(PJSIP/101,60)", dialplan)
         self.assertIn("AGI(/push.py,102,${VOIP_CALL})", dialplan)
         self.assertIn("X-VoIP-Call", dialplan)
         self.assertNotIn(self.options["push_device_token"], dialplan)

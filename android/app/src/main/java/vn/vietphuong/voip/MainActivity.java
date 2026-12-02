@@ -105,7 +105,7 @@ public class MainActivity extends Activity {
         } catch (NumberFormatException exception) {
             return;
         }
-        if (deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + 30_000) {
+        if (deadline <= System.currentTimeMillis() || deadline > System.currentTimeMillis() + CallAlerts.WINDOW_MS) {
             status.setText("Cuộc gọi đã hết thời gian chờ. Hãy gọi lại.");
             return;
         }
