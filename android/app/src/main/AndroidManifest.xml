@@ -16,7 +16,8 @@
             </intent-filter>
         </activity>
         <activity android:name=".AnswerActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:supportsPictureInPicture="true"
             android:showWhenLocked="true" android:turnScreenOn="true"
             android:excludeFromRecents="true" />
         <service android:name=".WakeService" android:exported="false">

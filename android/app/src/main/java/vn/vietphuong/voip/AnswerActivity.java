@@ -2,6 +2,16 @@ package vn.vietphuong.voip;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.PictureInPictureParams;
+import android.content.res.Configuration;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.SystemClock;
+import android.util.Rational;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.widget.Chronometer;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
@@ -32,24 +42,18 @@ public class AnswerActivity extends Activity {
     private boolean decline;
     private boolean dialStarted;
     private boolean completed;
+    private boolean talking;
+    private TextView peer;
+    private Chronometer timer;
+    private LinearLayout controls;
+    private TextView avatar;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(32, 48, 32, 32);
-        status = new TextView(this);
-        status.setTextSize(23);
-        layout.addView(status);
-        Button end = new Button(this);
-        end.setText("Kết thúc");
-        end.setOnClickListener(view -> finish());
-        layout.addView(end);
-        setContentView(layout);
-
         decline = getIntent().getBooleanExtra("decline", false);
         outgoing = getIntent().getStringExtra("outgoing");
         wakeId = getIntent().getStringExtra("call");
+        createCallScreen();
         long deadline = getIntent().getLongExtra("deadline", 0);
         long remaining = deadline - System.currentTimeMillis();
         if (outgoing != null && !outgoing.matches("[1-9][0-9]{2,5}")) {
@@ -77,6 +81,121 @@ public class AnswerActivity extends Activity {
         } catch (IllegalStateException error) {
             stopCore();
             status.setText("Không khởi tạo được SIP. Kiểm tra cấu hình VoIP Server.");
+        }
+    }
+
+    private void createCallScreen() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setGravity(Gravity.CENTER);
+        layout.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xff193451, 0xff101720, 0xff122a2d}));
+        layout.setOnApplyWindowInsetsListener((view, insets) -> {
+            android.graphics.Insets safe = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            view.setPadding(safe.left + dp(18), safe.top + dp(10), safe.right + dp(18), safe.bottom + dp(10));
+            return insets;
+        });
+
+        avatar = label(outgoing == null ? "☎" : outgoing, 36, 0xffd3edff);
+        avatar.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        GradientDrawable circle = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xff427a99, 0xff223954});
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setStroke(dp(2), 0xff80bbcf);
+        avatar.setBackground(circle);
+        layout.addView(avatar, new LinearLayout.LayoutParams(dp(118), dp(118)));
+
+        peer = label(outgoing == null ? "Cuộc gọi nội bộ" : "Máy lẻ " + outgoing, 26, 0xfff4f8fc);
+        peer.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        layout.addView(peer, new LinearLayout.LayoutParams(-1, dp(55)));
+        status = label("", 15, 0xffb9cfdf);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        layout.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        timer = new Chronometer(this);
+        timer.setGravity(Gravity.CENTER);
+        timer.setTextColor(0xff75e5b1);
+        timer.setTextSize(23);
+        timer.setVisibility(View.GONE);
+        layout.addView(timer, new LinearLayout.LayoutParams(-1, dp(40)));
+
+        controls = new LinearLayout(this);
+        controls.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams controlRow = new LinearLayout.LayoutParams(-1, -2);
+        controlRow.topMargin = dp(28);
+        layout.addView(controls, controlRow);
+        Button minimize = control("Thu nhỏ", 0xff294358, 0xfff4f8fc);
+        minimize.setVisibility(View.GONE);
+        minimize.setOnClickListener(view -> minimizeCall());
+        Button end = control("Kết thúc", 0xffee5366, 0xff170e16);
+        end.setOnClickListener(view -> finish());
+        timer.setTag(minimize);
+        setContentView(layout);
+        layout.requestApplyInsets();
+    }
+
+    private TextView label(String text, int size, int color) {
+        TextView view = new TextView(this);
+        view.setGravity(Gravity.CENTER);
+        view.setText(text);
+        view.setTextColor(color);
+        view.setTextSize(size);
+        return view;
+    }
+
+    private Button control(String title, int color, int textColor) {
+        Button button = new Button(this);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(26));
+        button.setBackground(background);
+        button.setText(title);
+        button.setAllCaps(false);
+        button.setTextColor(textColor);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(54), 1);
+        size.setMargins(dp(5), 0, dp(5), 0);
+        controls.addView(button, size);
+        return button;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private boolean supportsMinimize() {
+        return getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private PictureInPictureParams pipParams(boolean autoEnter) {
+        return new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(2, 1))
+                .setAutoEnterEnabled(autoEnter)
+                .build();
+    }
+
+    private void minimizeCall() {
+        if (talking && supportsMinimize()) enterPictureInPictureMode(pipParams(true));
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
+        super.onPictureInPictureModeChanged(inPip, configuration);
+        avatar.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        controls.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        status.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        peer.getLayoutParams().height = dp(inPip ? 32 : 55);
+        peer.requestLayout();
+    }
+
+    private void showConnected() {
+        if (talking) return;
+        talking = true;
+        status.setText("Đang đàm thoại");
+        timer.setBase(SystemClock.elapsedRealtime());
+        timer.setVisibility(View.VISIBLE);
+        timer.start();
+        if (supportsMinimize()) {
+            ((View) timer.getTag()).setVisibility(View.VISIBLE);
+            setPictureInPictureParams(pipParams(true));
         }
     }
 
@@ -126,15 +245,26 @@ public class AnswerActivity extends Activity {
                         return;
                     }
                     active = call;
+                    Address remoteAddress = call.getRemoteAddress();
+                    String caller = remoteAddress == null ? null : remoteAddress.getUsername();
+                    if (caller != null && caller.matches("[1-9][0-9]{2,5}")) {
+                        peer.setText("Máy lẻ " + caller);
+                        avatar.setText(caller);
+                    }
                     if (call.accept() != 0) {
                         active = null;
                         status.setText("Không kết nối được cuộc gọi.");
                     }
                 } else if (call.equals(active)) {
-                    if (state == Call.State.StreamsRunning) status.setText("Đang đàm thoại");
+                    if (state == Call.State.StreamsRunning) showConnected();
                     if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
                         active = null;
                         completed = true;
+                        talking = false;
+                        timer.stop();
+                        if (supportsMinimize()) setPictureInPictureParams(pipParams(false));
+                        ((View) timer.getTag()).setVisibility(View.GONE);
+                        if (isInPictureInPictureMode()) handler.post(AnswerActivity.this::finish);
                         status.setText("Cuộc gọi đã kết thúc.");
                         handler.post(AnswerActivity.this::stopCore);
                     }
