@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
@@ -51,12 +52,19 @@ def main():
     try:
         extension, call_id = sys.argv[1:]
         send(extension, call_id)
+    except FileNotFoundError:
+        result = "KEY_FILE_MISSING"
+    except PermissionError:
+        result = "KEY_FILE_UNREADABLE"
+    except HTTPError as error:
+        result = f"FCM_HTTP_{error.code}"
     except Exception as error:
-        # Exceptions from HTTP may include credentials or registration tokens.
-        print(f"VERBOSE \"VoIP Push failed: {type(error).__name__}\" 1", flush=True)
+        result = type(error).__name__
+    else:
+        result = "FCM_ACCEPTED"
+        print("SET VARIABLE VOIP_PUSH_SENT 1", flush=True)
         sys.stdin.readline()
-        return
-    print("SET VARIABLE VOIP_PUSH_SENT 1", flush=True)
+    print(f"SET VARIABLE VOIP_PUSH_RESULT {result}", flush=True)
     sys.stdin.readline()
 
 
