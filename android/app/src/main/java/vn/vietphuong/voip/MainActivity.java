@@ -26,6 +26,9 @@ public class MainActivity extends Activity {
     };
     private final EditText[] fields = new EditText[KEYS.length];
     private TextView status;
+    private TextView pushStatus;
+    private final SharedPreferences.OnSharedPreferenceChangeListener pushListener =
+            (preferences, key) -> { if ("push_time".equals(key)) refreshPushStatus(); };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -55,12 +58,32 @@ public class MainActivity extends Activity {
         form.addView(save);
         status = new TextView(this);
         form.addView(status);
+        pushStatus = new TextView(this);
+        form.addView(pushStatus);
         setContentView(scroll);
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO}, 1);
         } else {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
         }
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        getSharedPreferences(PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(pushListener);
+        refreshPushStatus();
+    }
+
+    @Override protected void onStop() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(pushListener);
+        super.onStop();
+    }
+
+    private void refreshPushStatus() {
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        long time = preferences.getLong("push_time", 0);
+        String stamp = time == 0 ? "" : android.text.format.DateFormat.format("HH:mm:ss", time) + " — ";
+        pushStatus.setText(stamp + preferences.getString("push_status", "Chưa nhận được gói Push nào."));
     }
 
     private void save(SharedPreferences preferences) {
