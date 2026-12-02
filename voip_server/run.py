@@ -138,7 +138,7 @@ def push_route(extension):
  same => n,GotoIf($[${{VOIP_PUSH_SENT}} = 1]?wait)
  same => n,Hangup(20)
  same => n(wait),Set(VOIP_TRIES=0)
- same => n,While($[${{VOIP_TRIES}} < 120])
+ same => n,While($[${{VOIP_TRIES}} < 240])
  same => n,Set(VOIP_CONTACT=${{PJSIP_DIAL_CONTACTS({extension})}})
  same => n,GotoIf($[${{LEN(${{VOIP_CONTACT}})}} > 0 & "${{SHA1(contact:${{VOIP_CONTACT}})}}" != "${{VOIP_BASE}}"]?dial)
  same => n,Wait(0.25)
