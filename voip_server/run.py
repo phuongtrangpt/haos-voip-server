@@ -91,7 +91,7 @@ qualify_frequency=60
         if number in push_tokens:
             dialplan.append(push_route(number))
         else:
-            dialplan.append(f"exten => {number},1,Dial(PJSIP/{number},30)\n same => n,Hangup()")
+            dialplan.append(f"exten => {number},1,Dial(PJSIP/{number},60)\n same => n,Hangup()")
     if push_tokens:
         dialplan.append("""[voip-push-header]
 exten => s,1,Set(PJSIP_HEADER(add,X-VoIP-Call)=${ARG1})
