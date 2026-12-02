@@ -1,0 +1,196 @@
+"""Exercise two simulated LAN handsets against the real Asterisk process."""
+
+import hashlib
+import re
+import secrets
+import socket
+import struct
+import sys
+import time
+
+
+SERVER_IP, CLIENT_IP = sys.argv[1:]
+SERVER = (SERVER_IP, 5060)
+CALLER = "101"
+CALLEE = "102"
+
+
+def token():
+    return secrets.token_hex(8)
+
+
+def udp_socket():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((CLIENT_IP, 0))
+    sock.settimeout(8)
+    return sock
+
+
+def send(sock, peer, first, headers, body=""):
+    lines = [first, *headers, f"Content-Length: {len(body.encode())}", "", body]
+    sock.sendto("\r\n".join(lines).encode(), peer)
+
+
+def receive(sock, predicate):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        data, peer = sock.recvfrom(65535)
+        head, _, body = data.decode().partition("\r\n\r\n")
+        first, *lines = head.split("\r\n")
+        headers = {}
+        for line in lines:
+            name, _, value = line.partition(":")
+            headers.setdefault(name.lower(), []).append(value.strip())
+        if predicate(first, headers):
+            return first, headers, body, peer
+    raise AssertionError("SIP response timeout")
+
+
+def header(headers, name):
+    return headers[name][0]
+
+
+def digest(challenge, method, uri, user, password):
+    realm = re.search(r'realm="([^"]+)"', challenge)[1]
+    nonce = re.search(r'nonce="([^"]+)"', challenge)[1]
+
+    def md5(value):
+        return hashlib.md5(value.encode(), usedforsecurity=False).hexdigest()
+
+    ha1 = md5(f"{user}:{realm}:{password}")
+    ha2 = md5(f"{method}:{uri}")
+    fields = [
+        f'username="{user}"', f'realm="{realm}"', f'nonce="{nonce}"',
+        f'uri="{uri}"', "algorithm=MD5",
+    ]
+    if 'qop="auth"' in challenge:
+        cnonce = token()
+        response = md5(f"{ha1}:{nonce}:00000001:{cnonce}:auth:{ha2}")
+        fields.extend(["qop=auth", "nc=00000001", f'cnonce="{cnonce}"'])
+    else:
+        response = md5(f"{ha1}:{nonce}:{ha2}")
+    fields.append(f'response="{response}"')
+    return "Authorization: Digest " + ", ".join(fields)
+
+
+class Phone:
+    def __init__(self, number):
+        self.number = number
+        self.signaling = udp_socket()
+        self.media = None
+        self.contact = f"sip:{number}@{CLIENT_IP}:{self.signaling.getsockname()[1]}"
+        self.identity = f"<sip:{number}@{SERVER_IP}>;tag={token()}"
+        self.password = f"test_only_password_{number}"
+
+    def request(self, method, uri, target, call_id, cseq, extra=(), body="", branch=None):
+        port = self.signaling.getsockname()[1]
+        branch = branch or token()
+        headers = [
+            f"Via: SIP/2.0/UDP {CLIENT_IP}:{port};branch=z9hG4bK{branch};rport",
+            f"From: {self.identity}", f"To: {target}", f"Call-ID: {call_id}",
+            f"CSeq: {cseq} {method}", "Max-Forwards: 70", f"Contact: <{self.contact}>",
+            *extra,
+        ]
+        send(self.signaling, SERVER, f"{method} {uri} SIP/2.0", headers, body)
+        return branch
+
+    def response(self, call_id, cseq):
+        return receive(self.signaling, lambda first, h: (
+            first.startswith("SIP/2.0 ")
+            and int(first.split()[1]) >= 200
+            and header(h, "call-id") == call_id
+            and header(h, "cseq") == cseq
+        ))
+
+    def register(self, expiry=120, password=None, expected=200):
+        uri = f"sip:{SERVER_IP}"
+        target = f"<sip:{self.number}@{SERVER_IP}>"
+        call_id = token()
+        extra = [f"Expires: {expiry}"]
+        self.request("REGISTER", uri, target, call_id, 1, extra)
+        status, headers, _, _ = self.response(call_id, "1 REGISTER")
+        assert status.startswith("SIP/2.0 401"), status
+        auth = digest(header(headers, "www-authenticate"), "REGISTER", uri,
+                      self.number, password or self.password)
+        self.request("REGISTER", uri, target, call_id, 2, [*extra, auth])
+        status, _, _, _ = self.response(call_id, "2 REGISTER")
+        assert int(status.split()[1]) == expected, status
+
+    def sdp(self):
+        port = self.media.getsockname()[1]
+        return "\r\n".join([
+            "v=0", f"o=- 1 1 IN IP4 {CLIENT_IP}", "s=LAN test",
+            f"c=IN IP4 {CLIENT_IP}", "t=0 0", f"m=audio {port} RTP/AVP 0",
+            "a=rtpmap:0 PCMU/8000", "a=sendrecv", "",
+        ])
+
+
+def media_peer(sdp):
+    address = re.search(r"c=IN IP4 ([^\s]+)", sdp)[1]
+    port = int(re.search(r"m=audio (\d+) RTP/AVP", sdp)[1])
+    return address, port
+
+
+def assert_media(caller, callee, caller_peer, callee_peer):
+    payloads = {caller.media: b"\x7f" * 160, callee.media: b"\xf0" * 160}
+    for seq in range(1, 16):
+        for ssrc, (phone, peer) in enumerate(((caller, caller_peer), (callee, callee_peer)), 1):
+            packet = struct.pack("!BBHII", 0x80, 0, seq, seq * 160, ssrc)
+            phone.media.sendto(packet + payloads[phone.media], peer)
+        time.sleep(0.02)
+    for phone, other in ((caller, callee), (callee, caller)):
+        packet, _ = phone.media.recvfrom(2048)
+        assert packet[12:] == payloads[other.media], "Unexpected RTP payload"
+
+
+def call(caller, callee):
+    for phone in (caller, callee):
+        if phone.media is not None:
+            phone.media.close()
+        phone.media = udp_socket()
+    call_id = token()
+    uri = f"sip:{callee.number}@{SERVER_IP}"
+    target = f"<{uri}>"
+    extra = ["Content-Type: application/sdp"]
+    branch = caller.request("INVITE", uri, target, call_id, 1, extra, caller.sdp())
+    status, headers, _, _ = caller.response(call_id, "1 INVITE")
+    assert status.startswith("SIP/2.0 401"), status
+    caller.request("ACK", uri, header(headers, "to"), call_id, 1, branch=branch)
+    auth = digest(header(headers, "www-authenticate"), "INVITE", uri,
+                  caller.number, caller.password)
+    caller.request("INVITE", uri, target, call_id, 2, [*extra, auth], caller.sdp())
+
+    _, incoming, offer, peer = receive(callee.signaling, lambda first, _: first.startswith("INVITE "))
+    answer_headers = [f"Via: {value}" for value in incoming["via"]]
+    answer_headers += [
+        f"From: {header(incoming, 'from')}", f"To: {header(incoming, 'to')};tag={token()}",
+        f"Call-ID: {header(incoming, 'call-id')}", f"CSeq: {header(incoming, 'cseq')}",
+        f"Contact: <{callee.contact}>", *extra,
+    ]
+    send(callee.signaling, peer, "SIP/2.0 200 OK", answer_headers, callee.sdp())
+    status, headers, answer, _ = caller.response(call_id, "2 INVITE")
+    assert status.startswith("SIP/2.0 200"), status
+    contact = re.search(r"<([^>]+)>", header(headers, "contact"))[1]
+    caller.request("ACK", contact, header(headers, "to"), call_id, 2)
+    receive(callee.signaling, lambda first, _: first.startswith("ACK "))
+    assert_media(caller, callee, media_peer(answer), media_peer(offer))
+    caller.request("BYE", contact, header(headers, "to"), call_id, 3)
+    status, _, _, _ = caller.response(call_id, "3 BYE")
+    assert status.startswith("SIP/2.0 200"), status
+
+
+def main():
+    caller = Phone(CALLER)
+    callee = Phone(CALLEE)
+    caller.register(password="incorrect_test_password", expected=401)
+    caller.register()
+    callee.register()
+    call(caller, callee)
+    call(callee, caller)
+    caller.register(expiry=0)
+    callee.register(expiry=0)
+    print("PASS: Digest, hai chiều gọi, RTP PCMU hai chiều, hủy đăng ký")
+
+
+if __name__ == "__main__":
+    main()

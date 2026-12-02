@@ -1,0 +1,125 @@
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+
+def render(options):
+    address = ipaddress.IPv4Address(options["lan_ip"])
+    network = ipaddress.IPv4Network(options["lan_subnet"])
+    private_networks = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    if (
+        not any(network.subnet_of(ipaddress.IPv4Network(net)) for net in private_networks)
+        or address not in network
+        or address in (network.network_address, network.broadcast_address)
+    ):
+        raise ValueError("Cần IP máy chủ và mạng LAN IPv4 riêng hợp lệ.")
+    accounts = options["extensions"]
+    if not isinstance(accounts, list) or len(accounts) < 2:
+        raise ValueError("Cấu hình ít nhất 2 máy lẻ.")
+    pjsip = [f"""[lan-udp]
+type=transport
+protocol=udp
+bind={address}:5060
+local_net={network}
+
+[phone](!)
+type=endpoint
+transport=lan-udp
+context=internal
+disallow=all
+allow=g722,alaw,ulaw
+direct_media=no
+media_address={address}
+bind_rtp_to_media_address=yes
+ice_support=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+deny=0.0.0.0/0
+permit={network}
+"""]
+    dialplan = ["[internal]"]
+    numbers = set()
+    for account in accounts:
+        number = account["number"]
+        password = account["password"]
+        if not re.fullmatch(r"[1-9][0-9]{2,5}", number) or number in numbers:
+            raise ValueError("Số máy lẻ phải có 3–6 chữ số và không trùng.")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,96}", password):
+            raise ValueError("Mật khẩu cần 20–96 ký tự chữ, số, dấu gạch hoặc gạch dưới.")
+        numbers.add(number)
+        pjsip.append(f"""[{number}](phone)
+auth=auth-{number}
+aors={number}
+callerid=<{number}>
+
+[auth-{number}]
+type=auth
+auth_type=userpass
+username={number}
+password={password}
+
+[{number}]
+type=aor
+max_contacts=1
+remove_existing=yes
+qualify_frequency=60
+""")
+        dialplan.append(f"exten => {number},1,Dial(PJSIP/{number},30)\n same => n,Hangup()")
+    return {
+        "pjsip.conf": "\n".join(pjsip),
+        "extensions.conf": "\n".join(dialplan) + "\n",
+        "rtp.conf": "[general]\nrtpstart=10000\nrtpend=10100\nstrictrtp=yes\nicesupport=no\n",
+        "manager.conf": "[general]\nenabled=no\n",
+        "http.conf": "[general]\nenabled=no\n",
+        "ari.conf": "[general]\nenabled=no\n",
+        "cdr.conf": "[general]\nenable=no\n",
+        "cel.conf": "[general]\nenable=no\n",
+        "logger.conf": "[logfiles]\nconsole => warning,error,notice\n",
+        "modules.conf": """[modules]
+autoload=yes
+noload=res_pjsip_endpoint_identifier_anonymous.so
+noload=res_pjsip_transport_websocket.so
+noload=res_http_websocket.so
+noload=chan_sip.so
+noload=chan_iax2.so
+noload=chan_mgcp.so
+noload=chan_skinny.so
+noload=chan_unistim.so
+noload=chan_ooh323.so
+noload=chan_motif.so
+noload=chan_dongle.so
+noload=res_snmp.so
+""",
+    }
+
+
+def main():
+    os.umask(0o077)
+    try:
+        configuration = render(json.loads(Path("/data/options.json").read_text()))
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit("Cấu hình VoIP không hợp lệ. Kiểm tra IP LAN, subnet và các máy lẻ.")
+    confdir = Path("/run/voip-server")
+    confdir.mkdir(mode=0o700, exist_ok=True)
+    for filename, content in configuration.items():
+        (confdir / filename).write_text(content)
+    (confdir / "asterisk.conf").write_text(f"""[directories]
+astetcdir => {confdir}
+astmoddir => /usr/lib/asterisk/modules
+astvarlibdir => /usr/share/asterisk
+astdatadir => /usr/share/asterisk
+astdbdir => /data
+astkeydir => {confdir}
+astspooldir => /var/spool/asterisk
+astrundir => {confdir}
+astlogdir => /var/log/asterisk
+""")
+    os.execvp("asterisk", ["asterisk", "-f", "-C", str(confdir / "asterisk.conf")])
+
+
+if __name__ == "__main__":
+    main()

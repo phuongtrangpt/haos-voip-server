@@ -1,0 +1,48 @@
+import importlib.util
+from pathlib import Path
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("voip", ROOT / "voip_server/run.py")
+voip = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(voip)
+
+
+class ConfigurationTest(unittest.TestCase):
+    def setUp(self):
+        self.options = {
+            "lan_ip": "192.168.88.10",
+            "lan_subnet": "192.168.88.0/24",
+            "extensions": [
+                {"number": "101", "password": "test_only_password_101"},
+                {"number": "102", "password": "test_only_password_102"},
+            ],
+        }
+
+    def test_exact_internal_extensions_and_lan_acl(self):
+        configs = voip.render(self.options)
+        self.assertIn("bind=192.168.88.10:5060", configs["pjsip.conf"])
+        self.assertIn("deny=0.0.0.0/0\npermit=192.168.88.0/24", configs["pjsip.conf"])
+        self.assertEqual(configs["extensions.conf"].count("exten => "), 2)
+        self.assertNotIn("exten => _", configs["extensions.conf"])
+
+    def test_rejects_config_injection(self):
+        self.options["extensions"][0]["password"] += "\n[anonymous]"
+        with self.assertRaises(ValueError):
+            voip.render(self.options)
+
+    def test_rejects_duplicate_extension(self):
+        self.options["extensions"][1]["number"] = "101"
+        with self.assertRaises(ValueError):
+            voip.render(self.options)
+
+    def test_rejects_non_lan_or_mismatched_server(self):
+        for subnet in ("0.0.0.0/0", "192.168.1.0/24", "192.168.88.8/31"):
+            with self.subTest(subnet=subnet), self.assertRaises(ValueError):
+                self.options["lan_subnet"] = subnet
+                voip.render(self.options)
+
+
+if __name__ == "__main__":
+    unittest.main()
