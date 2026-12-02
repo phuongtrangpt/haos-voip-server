@@ -7,10 +7,21 @@ public class WakeService extends FirebaseMessagingService {
     @Override public void onMessageReceived(RemoteMessage message) {
         String extension = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getString("extension", "");
         String call = message.getData().get("call");
+        var preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+        String result;
         if (!"incoming_call".equals(message.getData().get("event"))
                 || !extension.equals(message.getData().get("extension"))
-                || call == null || !call.matches("[a-f0-9]{32}")
-                || message.getSentTime() + CallAlerts.WINDOW_MS <= System.currentTimeMillis()) return;
-        CallAlerts.show(this, call, message.getSentTime() + CallAlerts.WINDOW_MS);
+                || call == null || !call.matches("[a-f0-9]{32}")) {
+            result = "Gói tin nhận được nhưng máy lẻ hoặc loại cuộc gọi không khớp.";
+        } else if (message.getSentTime() + CallAlerts.WINDOW_MS <= System.currentTimeMillis()) {
+            result = "Gói tin đã hết hạn. Kiểm tra giờ tự động trên điện thoại.";
+        } else if (!getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()) {
+            result = "Đã nhận Push nhưng quyền thông báo đang tắt.";
+        } else {
+            CallAlerts.show(this, call, message.getSentTime() + CallAlerts.WINDOW_MS);
+            result = "Đã nhận Push và yêu cầu Android hiển thị thông báo.";
+        }
+        preferences.edit().putString("push_status", result)
+                .putLong("push_time", System.currentTimeMillis()).apply();
     }
 }
