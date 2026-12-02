@@ -28,6 +28,7 @@ import org.linphone.core.CallParams;
 import org.linphone.core.Core;
 import org.linphone.core.CoreListenerStub;
 import org.linphone.core.Factory;
+import org.linphone.core.MediaEncryption;
 import org.linphone.core.Reason;
 import org.linphone.core.RegistrationState;
 import org.linphone.core.Transports;
@@ -202,16 +203,24 @@ public class AnswerActivity extends Activity {
     private void configureSip() {
         SharedPreferences preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
         String host = preferences.getString("host", "");
+        boolean tls = preferences.getBoolean("sip_tls", false);
+        String route = tls ? ":5061;transport=tls" : ":5060;transport=udp";
         String number = preferences.getString("extension", "");
         String password = preferences.getString("password", "");
         Factory factory = Factory.instance();
         core = factory.createCore(null, null, getApplicationContext());
         if (core == null) throw new IllegalStateException();
         Transports transports = factory.createTransports();
-        transports.setUdpPort(-1);
+        transports.setUdpPort(tls ? 0 : -1);
         transports.setTcpPort(0);
-        transports.setTlsPort(0);
-        core.setTransports(transports);
+        transports.setTlsPort(tls ? -1 : 0);
+        if (core.setTransports(transports) != 0) throw new IllegalStateException();
+        if (tls) {
+            core.verifyServerCertificates(true);
+            core.verifyServerCn(true);
+            if (core.setMediaEncryption(MediaEncryption.SRTP) != 0) throw new IllegalStateException();
+            core.setMediaEncryptionMandatory(true);
+        }
         core.setVideoCaptureEnabled(false);
         core.setVideoDisplayEnabled(false);
         core.addListener(new CoreListenerStub() {
@@ -222,7 +231,7 @@ public class AnswerActivity extends Activity {
                         status.setText(decline ? "Đang gửi từ chối…" : "Đã đăng ký. Đang nhận cuộc gọi…");
                     } else if (!dialStarted) {
                         dialStarted = true;
-                        Address destination = factory.createAddress("sip:" + outgoing + "@" + host);
+                        Address destination = factory.createAddress("sip:" + outgoing + "@" + host + route);
                         active = destination == null ? null : c.inviteAddress(destination);
                         status.setText(active == null ? "Không gọi được máy lẻ." : "Đang gọi " + outgoing + "…");
                     }
@@ -272,7 +281,7 @@ public class AnswerActivity extends Activity {
             }
         });
         Address identity = factory.createAddress("sip:" + number + "@" + host);
-        Address server = factory.createAddress("sip:" + host + ":5060;transport=udp");
+        Address server = factory.createAddress("sip:" + host + route);
         if (identity == null || server == null) throw new IllegalStateException();
         AccountParams params = core.createAccountParams();
         params.setIdentityAddress(identity);

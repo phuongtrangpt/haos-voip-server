@@ -38,16 +38,38 @@ def render(options):
     accounts = options["extensions"]
     if not isinstance(accounts, list) or len(accounts) < 2:
         raise ValueError("Cấu hình ít nhất 2 máy lẻ.")
+    public_host = options.get("internet_host", "").lower()
+    if public_host and not re.fullmatch(
+        r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}",
+        public_host,
+    ):
+        raise ValueError("internet_host phải là tên miền đầy đủ.")
+    transport = "internet-tls" if public_host else "lan-udp"
+    protocol = "tls" if public_host else "udp"
+    port = 5061 if public_host else 5060
+    transport_options = (
+        "method=tlsv1_2\n"
+        "cert_file=/ssl/voip-fullchain.pem\n"
+        "priv_key_file=/ssl/voip-privkey.pem\n"
+        f"external_signaling_address={public_host}\n"
+        f"external_media_address={public_host}\n"
+        if public_host else ""
+    )
+    endpoint_options = (
+        "media_encryption=sdes\nmedia_encryption_optimistic=no"
+        if public_host else f"deny=0.0.0.0/0\npermit={network}"
+    )
     push_tokens = configured_push_tokens(options)
-    pjsip = [f"""[lan-udp]
+    pjsip = [f"""[{transport}]
 type=transport
-protocol=udp
-bind={address}:5060
+protocol={protocol}
+bind={address}:{port}
 local_net={network}
+{transport_options}
 
 [phone](!)
 type=endpoint
-transport=lan-udp
+transport={transport}
 context=internal
 disallow=all
 allow=g722,alaw,ulaw
@@ -58,11 +80,11 @@ ice_support=no
 rtp_symmetric=yes
 force_rport=yes
 rewrite_contact=yes
-deny=0.0.0.0/0
-permit={network}
+{endpoint_options}
 """]
     dialplan = ["[internal]"]
     numbers = set()
+    passwords = set()
     for account in accounts:
         number = account["number"]
         password = account["password"]
@@ -70,6 +92,12 @@ permit={network}
             raise ValueError("Số máy lẻ phải có 3–6 chữ số và không trùng.")
         if not re.fullmatch(r"[A-Za-z0-9_-]{20,96}", password):
             raise ValueError("Mật khẩu cần 20–96 ký tự chữ, số, dấu gạch hoặc gạch dưới.")
+        if public_host and (
+            len(password) < 24 or not re.search(r"[A-Za-z]", password)
+            or not re.search(r"[0-9]", password) or password in passwords
+        ):
+            raise ValueError("Internet yêu cầu mật khẩu SIP riêng cho từng máy lẻ, dài ít nhất 24 ký tự có chữ và số.")
+        passwords.add(password)
         numbers.add(number)
         pjsip.append(f"""[{number}](phone)
 auth=auth-{number}
@@ -153,8 +181,16 @@ def push_route(extension):
 def main():
     os.umask(0o077)
     try:
-        configuration = render(json.loads(Path("/data/options.json").read_text()))
-    except (OSError, ValueError, KeyError, TypeError):
+        options = json.loads(Path("/data/options.json").read_text())
+        configuration = render(options)
+        if options.get("internet_host"):
+            for certificate in ("voip-fullchain.pem", "voip-privkey.pem"):
+                if not (Path("/ssl") / certificate).is_file():
+                    sys.exit(f"Thiếu file /ssl/{certificate} để bật SIP TLS.")
+    except ValueError as error:
+        sys.exit(f"Cấu hình VoIP không hợp lệ: {error}" if str(error).startswith(("Internet yêu cầu", "internet_host"))
+                 else "Cấu hình VoIP không hợp lệ. Kiểm tra IP LAN, subnet và các máy lẻ.")
+    except (OSError, KeyError, TypeError):
         sys.exit("Cấu hình VoIP không hợp lệ. Kiểm tra IP LAN, subnet và các máy lẻ.")
     confdir = Path("/run/voip-server")
     confdir.mkdir(mode=0o700, exist_ok=True)

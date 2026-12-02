@@ -19,6 +19,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.Button;
+import android.widget.Switch;
 import android.widget.Toast;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -32,11 +33,12 @@ public class MainActivity extends Activity {
     static final String PREFS = "voip";
     private static final String[] KEYS = {"host", "extension", "password", "project", "app_id", "api_key"};
     private static final String[] LABELS = {
-        "IP LAN của tổng đài", "Máy lẻ", "Mật khẩu SIP", "Firebase Project ID",
+        "IP LAN hoặc tên miền tổng đài", "Máy lẻ", "Mật khẩu SIP", "Firebase Project ID",
         "Firebase App ID", "Firebase API key"
     };
     private final EditText[] fields = new EditText[KEYS.length];
     private TextView status;
+    private Switch secureTransport;
     private TextView pushStatus;
     private final SharedPreferences.OnSharedPreferenceChangeListener pushListener =
             (preferences, key) -> { if ("push_time".equals(key)) refreshPushStatus(); };
@@ -204,6 +206,10 @@ public class MainActivity extends Activity {
             form.addView(fieldLabel);
             form.addView(field);
         }
+        secureTransport = new Switch(this);
+        secureTransport.setText("Kết nối Internet (TLS + SRTP)");
+        secureTransport.setChecked(preferences.getBoolean("sip_tls", false));
+        form.addView(secureTransport);
         Button save = new Button(this);
         save.setText("Lưu và sao chép mã thiết bị");
         save.setOnClickListener(view -> save(preferences));
@@ -317,10 +323,19 @@ public class MainActivity extends Activity {
         pushStatus.setText(stamp + preferences.getString("push_status", "Chưa nhận được gói Push nào."));
     }
 
+    private boolean validHost(String host, boolean tls) {
+        if (tls) {
+            return host.matches("(?i)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}");
+        }
+        if (!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) return false;
+        for (String part : host.split("\\.")) if (Integer.parseInt(part) > 255) return false;
+        return true;
+    }
+
     private void save(SharedPreferences preferences) {
         String[] values = new String[KEYS.length];
         for (int i = 0; i < KEYS.length; i++) values[i] = fields[i].getText().toString().trim();
-        if (!values[0].matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")
+        if (!validHost(values[0], secureTransport.isChecked())
                 || !values[1].matches("[1-9][0-9]{2,5}")
                 || !values[2].matches("[A-Za-z0-9_-]{20,96}")
                 || !values[3].matches("[a-z][a-z0-9-]{4,29}")
@@ -339,6 +354,7 @@ public class MainActivity extends Activity {
         }
         SharedPreferences.Editor editor = preferences.edit();
         for (int i = 0; i < KEYS.length; i++) editor.putString(KEYS[i], values[i]);
+        editor.putBoolean("sip_tls", secureTransport.isChecked());
         editor.apply();
         if (FirebaseApp.getApps(this).isEmpty()) FirebaseApp.initializeApp(this, options);
         status.setText("Đang lấy mã thiết bị…");
