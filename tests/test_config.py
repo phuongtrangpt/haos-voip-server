@@ -43,6 +43,23 @@ class ConfigurationTest(unittest.TestCase):
         self.assertIn("AGI(/push.py,102,${VOIP_CALL})", dialplan)
         self.assertEqual(dialplan.count("[voip-push-header]"), 1)
 
+    def test_internet_uses_tls_and_requires_encrypted_media(self):
+        self.options["internet_host"] = "sip.example.net"
+        self.options["extensions"][0]["password"] += "_safe"
+        self.options["extensions"][1]["password"] += "_safe"
+        config = voip.render(self.options)["pjsip.conf"]
+        self.assertIn("protocol=tls\nbind=192.168.88.10:5061", config)
+        self.assertIn("external_media_address=sip.example.net", config)
+        self.assertIn("media_encryption=sdes", config)
+        self.assertNotIn("protocol=udp", config)
+
+    def test_internet_rejects_shared_passwords(self):
+        self.options["internet_host"] = "sip.example.net"
+        for account in self.options["extensions"]:
+            account["password"] = "same_password_1234567890_abcdef"
+        with self.assertRaises(ValueError):
+            voip.render(self.options)
+
     def test_rejects_invalid_push_configuration(self):
         self.options.update(push_extension="999", push_device_token="test_token_102_abcdEF012345")
         with self.assertRaises(ValueError):
