@@ -22,16 +22,17 @@ final class CallAlerts {
         Intent answer = new Intent(context, AnswerActivity.class)
                 .setData(Uri.parse("voip:answer/" + call))
                 .putExtra("call", call).putExtra("deadline", deadline);
-        Intent dismiss = new Intent(context, DismissCall.class)
-                .setData(Uri.parse("voip:dismiss/" + call)).putExtra("call", call);
+        Intent dismiss = new Intent(context, AnswerActivity.class)
+                .setData(Uri.parse("voip:dismiss/" + call))
+                .putExtra("call", call).putExtra("deadline", deadline).putExtra("decline", true);
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         PendingIntent answerAction = PendingIntent.getActivity(context, 0, answer, flags);
-        PendingIntent dismissAction = PendingIntent.getBroadcast(context, 0, dismiss, flags);
+        PendingIntent dismissAction = PendingIntent.getActivity(context, 0, dismiss, flags);
         Notification notification = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.sym_action_call)
                 .setContentTitle("Cuộc gọi VoIP đến")
                 .setContentText("Máy lẻ nội bộ đang gọi")
-                .addAction(new Notification.Action.Builder(null, "Bỏ qua", dismissAction).build())
+                .addAction(new Notification.Action.Builder(null, "Từ chối", dismissAction).build())
                 .addAction(new Notification.Action.Builder(null, "Nghe", answerAction).build())
                 .setAutoCancel(true)
                 .setContentIntent(answerAction).setCategory(Notification.CATEGORY_CALL)
