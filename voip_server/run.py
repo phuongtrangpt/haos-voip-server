@@ -6,6 +6,25 @@ import re
 import sys
 
 
+def configured_push_tokens(options):
+    accounts = options["extensions"]
+    numbers = {account["number"] for account in accounts}
+    tokens = {}
+    legacy_number = options.get("push_extension", "")
+    legacy_token = options.get("push_device_token", "")
+    if legacy_number or legacy_token:
+        tokens[legacy_number] = legacy_token
+    for account in accounts:
+        if account.get("push_token"):
+            tokens[account["number"]] = account["push_token"]
+    for number, token in tokens.items():
+        if number not in numbers or not re.fullmatch(r"[A-Za-z0-9_:-]{20,4096}", token or ""):
+            raise ValueError("Cấu hình Push cần số máy lẻ và mã FCM hợp lệ.")
+    if len(set(tokens.values())) != len(tokens):
+        raise ValueError("Mỗi máy lẻ cần mã FCM riêng.")
+    return tokens
+
+
 def render(options):
     address = ipaddress.IPv4Address(options["lan_ip"])
     network = ipaddress.IPv4Network(options["lan_subnet"])
@@ -19,6 +38,7 @@ def render(options):
     accounts = options["extensions"]
     if not isinstance(accounts, list) or len(accounts) < 2:
         raise ValueError("Cấu hình ít nhất 2 máy lẻ.")
+    push_tokens = configured_push_tokens(options)
     pjsip = [f"""[lan-udp]
 type=transport
 protocol=udp
@@ -68,15 +88,15 @@ max_contacts=1
 remove_existing=yes
 qualify_frequency=60
 """)
-        dialplan.append(f"exten => {number},1,Dial(PJSIP/{number},30)\n same => n,Hangup()")
-    push_extension = options.get("push_extension", "")
-    token = options.get("push_device_token", "")
-    if push_extension or token:
-        if push_extension not in numbers or not re.fullmatch(r"[A-Za-z0-9_:-]{20,4096}", token):
-            raise ValueError("Cấu hình Push cần số máy lẻ và mã FCM hợp lệ.")
-        regular_route = f"exten => {push_extension},1,Dial(PJSIP/{push_extension},30)\n same => n,Hangup()"
-        dialplan.remove(regular_route)
-        dialplan.append(push_route(push_extension))
+        if number in push_tokens:
+            dialplan.append(push_route(number))
+        else:
+            dialplan.append(f"exten => {number},1,Dial(PJSIP/{number},30)\n same => n,Hangup()")
+    if push_tokens:
+        dialplan.append("""[voip-push-header]
+exten => s,1,Set(PJSIP_HEADER(add,X-VoIP-Call)=${ARG1})
+ same => n,Return()
+""")
     return {
         "pjsip.conf": "\n".join(pjsip),
         "extensions.conf": "\n".join(dialplan) + "\n",
@@ -127,10 +147,6 @@ def push_route(extension):
  same => n,Hangup(19)
  same => n(dial),Dial(PJSIP/{extension},8,b(voip-push-header^s^1(${{VOIP_CALL}})))
  same => n,Hangup()
-
-[voip-push-header]
-exten => s,1,Set(PJSIP_HEADER(add,X-VoIP-Call)=${{ARG1}})
- same => n,Return()
 """
 
 

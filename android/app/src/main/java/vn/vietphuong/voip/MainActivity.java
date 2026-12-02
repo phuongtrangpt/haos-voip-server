@@ -41,9 +41,27 @@ public class MainActivity extends Activity {
         form.setPadding(32, 32, 32, 32);
         scroll.addView(form);
         TextView heading = new TextView(this);
-        heading.setText("VoIP Server — thử nghiệm nhận cuộc gọi");
+        heading.setText("VoIP Server");
         heading.setTextSize(24);
         form.addView(heading);
+        EditText destination = new EditText(this);
+        destination.setSingleLine(true);
+        destination.setInputType(InputType.TYPE_CLASS_NUMBER);
+        destination.setHint("Số máy lẻ cần gọi");
+        form.addView(destination);
+        Button dial = new Button(this);
+        dial.setText("Gọi");
+        dial.setOnClickListener(view -> {
+            String number = destination.getText().toString().trim();
+            if (!number.matches("[1-9][0-9]{2,5}")) {
+                status.setText("Nhập số máy lẻ từ 3 đến 6 chữ số.");
+            } else if (preferences.getString("host", "").isEmpty()) {
+                status.setText("Lưu cấu hình máy lẻ trước khi gọi.");
+            } else {
+                startActivity(new Intent(this, AnswerActivity.class).putExtra("outgoing", number));
+            }
+        });
+        form.addView(dial);
         for (int i = 0; i < KEYS.length; i++) {
             EditText field = new EditText(this);
             field.setSingleLine(true);

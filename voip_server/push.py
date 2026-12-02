@@ -2,6 +2,7 @@
 """Asterisk AGI sends an expiring wake message to the configured Android handset."""
 
 import json
+from run import configured_push_tokens
 from pathlib import Path
 import re
 import sys
@@ -30,7 +31,8 @@ def send(extension, call_id):
     from google.oauth2 import service_account
 
     options = json.loads(Path("/data/options.json").read_text())
-    if extension != options.get("push_extension") or not re.fullmatch("[a-f0-9]{32}", call_id):
+    token = configured_push_tokens(options).get(extension)
+    if not token or not re.fullmatch("[a-f0-9]{32}", call_id):
         raise ValueError("Invalid push target")
     credentials = service_account.Credentials.from_service_account_file(
         "/ssl/voip-firebase.json", scopes=["https://www.googleapis.com/auth/firebase.messaging"]
@@ -42,7 +44,7 @@ def send(extension, call_id):
     credentials.refresh(lambda **kwargs: auth_request(**{**kwargs, "timeout": 4}))
     request = Request(
         f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
-        data=json.dumps(message(options["push_device_token"], extension, call_id)).encode(),
+        data=json.dumps(message(token, extension, call_id)).encode(),
         headers={"Authorization": f"Bearer {credentials.token}", "Content-Type": "application/json"},
         method="POST",
     )

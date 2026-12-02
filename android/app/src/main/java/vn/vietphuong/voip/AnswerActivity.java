@@ -28,6 +28,10 @@ public class AnswerActivity extends Activity {
     private Call active;
     private TextView status;
     private String wakeId;
+    private String outgoing;
+    private boolean decline;
+    private boolean dialStarted;
+    private boolean completed;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -43,27 +47,33 @@ public class AnswerActivity extends Activity {
         layout.addView(end);
         setContentView(layout);
 
+        decline = getIntent().getBooleanExtra("decline", false);
+        outgoing = getIntent().getStringExtra("outgoing");
         wakeId = getIntent().getStringExtra("call");
         long deadline = getIntent().getLongExtra("deadline", 0);
         long remaining = deadline - System.currentTimeMillis();
-        if (wakeId == null || !wakeId.matches("[a-f0-9]{32}") || remaining <= 0) {
+        if (outgoing != null && !outgoing.matches("[1-9][0-9]{2,5}")) {
+            status.setText("Số máy lẻ không hợp lệ.");
+            return;
+        }
+        if (outgoing == null && (wakeId == null || !wakeId.matches("[a-f0-9]{32}") || remaining <= 0)) {
             status.setText("Cuộc gọi đã hết thời gian chờ.");
             return;
         }
-        CallAlerts.cancel(this, wakeId);
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (wakeId != null) CallAlerts.cancel(this, wakeId);
+        if (!decline && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             status.setText("Mở VoIP Server và cấp quyền micro trước khi nhận cuộc gọi.");
             return;
         }
-        status.setText("Đang kết nối tổng đài…");
+        status.setText(decline ? "Đang gửi từ chối…" : "Đang kết nối tổng đài…");
         try {
             configureSip();
             handler.postDelayed(() -> {
-                if (active == null) {
+                if (!completed && active == null) {
                     stopCore();
                     status.setText("Hết thời gian chờ. Kiểm tra Wi-Fi nhà hoặc VPN và gọi lại.");
                 }
-            }, remaining + 5_000);
+            }, outgoing == null ? remaining + 5_000 : 15_000);
         } catch (IllegalStateException error) {
             stopCore();
             status.setText("Không khởi tạo được SIP. Kiểm tra cấu hình VoIP Server.");
@@ -88,15 +98,31 @@ public class AnswerActivity extends Activity {
         core.addListener(new CoreListenerStub() {
             @Override public void onAccountRegistrationStateChanged(Core c, Account account,
                     RegistrationState state, String message) {
-                if (state == RegistrationState.Ok) status.setText("Đã đăng ký. Đang nhận cuộc gọi…");
+                if (state == RegistrationState.Ok) {
+                    if (outgoing == null) {
+                        status.setText(decline ? "Đang gửi từ chối…" : "Đã đăng ký. Đang nhận cuộc gọi…");
+                    } else if (!dialStarted) {
+                        dialStarted = true;
+                        Address destination = factory.createAddress("sip:" + outgoing + "@" + host);
+                        active = destination == null ? null : c.inviteAddress(destination);
+                        status.setText(active == null ? "Không gọi được máy lẻ." : "Đang gọi " + outgoing + "…");
+                    }
+                }
                 if (state == RegistrationState.Failed) status.setText("Đăng ký SIP thất bại. Kiểm tra mạng và mật khẩu.");
             }
 
             @Override public void onCallStateChanged(Core c, Call call, Call.State state, String message) {
                 if (state == Call.State.IncomingReceived) {
                     CallParams remote = call.getRemoteParams();
-                    if (active != null || remote == null || !wakeId.equals(remote.getCustomHeader("X-VoIP-Call"))) {
+                    if (active != null || remote == null || wakeId == null || !wakeId.equals(remote.getCustomHeader("X-VoIP-Call"))) {
                         call.decline(Reason.Declined);
+                        return;
+                    }
+                    if (decline) {
+                        int result = call.decline(Reason.Declined);
+                        completed = true;
+                        status.setText(result == 0 ? "Đã từ chối cuộc gọi." : "Không gửi được từ chối.");
+                        handler.postDelayed(AnswerActivity.this::finish, 1_500);
                         return;
                     }
                     active = call;
@@ -108,6 +134,7 @@ public class AnswerActivity extends Activity {
                     if (state == Call.State.StreamsRunning) status.setText("Đang đàm thoại");
                     if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
                         active = null;
+                        completed = true;
                         status.setText("Cuộc gọi đã kết thúc.");
                         handler.post(AnswerActivity.this::stopCore);
                     }
