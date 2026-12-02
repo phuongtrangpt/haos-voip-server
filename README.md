@@ -2,6 +2,12 @@
 
 Bản `0.1.0-alpha.1` triển khai nền tảng tổng đài nội bộ bằng Asterisk 22 LTS và PJSIP. Add-on hỗ trợ cấu hình các máy lẻ qua mục Cấu hình của Home Assistant. Mục tiêu kiểm thử đầu tiên là hai điện thoại gọi được cho nhau trong cùng mạng LAN khi đường truyền FPT bị ngắt.
 
+## Cài từ cửa hàng Home Assistant
+
+[![Thêm kho VoIP Server vào Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fphuongtrangpt%2Fhaos-voip-server)
+
+Mở nút trên, chọn Home Assistant của bạn rồi xác nhận thêm kho. Trong cửa hàng, chọn **VoIP Server → Install**. Sau khi cài, cấu hình IP LAN và máy lẻ theo mẫu bên dưới trước khi bấm **Start**.
+
 ## Kiến trúc
 
 Android/Linphone → Wi-Fi LAN của RB3011 → Raspberry Pi/HAOS → Asterisk.
