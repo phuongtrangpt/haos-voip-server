@@ -1,0 +1,44 @@
+package vn.vietphuong.voip;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Person;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+
+final class CallAlerts {
+    static final long WINDOW_MS = 30_000;
+    private static final String CHANNEL = "incoming_calls";
+
+    static void createChannel(Context context) {
+        context.getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel(CHANNEL, "Cuộc gọi đến", NotificationManager.IMPORTANCE_HIGH));
+    }
+
+    static void show(Context context, String call, long deadline) {
+        createChannel(context);
+        Intent answer = new Intent(context, AnswerActivity.class)
+                .setData(Uri.parse("voip:answer/" + call))
+                .putExtra("call", call).putExtra("deadline", deadline);
+        Intent dismiss = new Intent(context, DismissCall.class)
+                .setData(Uri.parse("voip:dismiss/" + call)).putExtra("call", call);
+        int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
+        PendingIntent answerAction = PendingIntent.getActivity(context, 0, answer, flags);
+        PendingIntent dismissAction = PendingIntent.getBroadcast(context, 0, dismiss, flags);
+        Person caller = new Person.Builder().setName("Máy lẻ nội bộ").build();
+        Notification notification = new Notification.Builder(context, CHANNEL)
+                .setSmallIcon(android.R.drawable.sym_action_call)
+                .setStyle(Notification.CallStyle.forIncomingCall(caller, dismissAction, answerAction))
+                .setContentIntent(answerAction).setCategory(Notification.CATEGORY_CALL)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setTimeoutAfter(Math.max(1, deadline - System.currentTimeMillis())).build();
+        context.getSystemService(NotificationManager.class).notify(call, 1, notification);
+    }
+
+    static void cancel(Context context, String call) {
+        context.getSystemService(NotificationManager.class).cancel(call, 1);
+    }
+}
