@@ -7,7 +7,7 @@ public class WakeService extends FirebaseMessagingService {
     @Override public void onMessageReceived(RemoteMessage message) {
         String extension = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getString("extension", "");
         String call = message.getData().get("call");
-        var preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+        android.content.SharedPreferences preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
         String result;
         if (!"incoming_call".equals(message.getData().get("event"))
                 || !extension.equals(message.getData().get("extension"))
