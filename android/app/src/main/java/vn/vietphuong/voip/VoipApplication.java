@@ -10,11 +10,17 @@ public class VoipApplication extends Application {
         super.onCreate();
         SharedPreferences preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
         String appId = preferences.getString("app_id", "");
-        if (!appId.isEmpty() && FirebaseApp.getApps(this).isEmpty()) {
-            FirebaseApp.initializeApp(this, new FirebaseOptions.Builder()
-                    .setApplicationId(appId).setProjectId(preferences.getString("project", ""))
-                    .setApiKey(preferences.getString("api_key", "")).setGcmSenderId(appId.split(":")[1])
-                    .build());
+        String project = preferences.getString("project", "");
+        String apiKey = preferences.getString("api_key", "");
+        if (appId.matches("1:[0-9]+:android:[A-Za-z0-9]+") && !project.isEmpty()
+                && !apiKey.isEmpty() && FirebaseApp.getApps(this).isEmpty()) {
+            try {
+                FirebaseApp.initializeApp(this, new FirebaseOptions.Builder()
+                        .setApplicationId(appId).setProjectId(project).setApiKey(apiKey)
+                        .setGcmSenderId(appId.split(":")[1]).build());
+            } catch (IllegalArgumentException | IllegalStateException error) {
+                android.util.Log.w("VoipApplication", "Firebase startup failed: " + error.getClass().getSimpleName());
+            }
         }
     }
 }
