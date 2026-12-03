@@ -47,11 +47,11 @@ jobs:
                   raise SystemExit("The configured Firebase client API key has an invalid format.")
               with zipfile.ZipFile("android/app/build/outputs/apk/debug/app-debug.apk") as apk:
                   if not any(key.encode() in apk.read(name) for name in apk.namelist()
-                             if re.fullmatch(r"classes[0-9]*\\.dex", name)):
+                             if re.fullmatch(r"classes[0-9]*\.dex", name)):
                       raise SystemExit("Firebase client configuration was not packaged in the APK.")
               suffix = "-firebase"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"suffix={suffix}\\n")
+              output.write(f"suffix={suffix}\n")
           PY
       - name: Allow runner access to KVM
         run: sudo chmod a+rw /dev/kvm
