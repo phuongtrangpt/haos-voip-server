@@ -38,17 +38,21 @@ final class PhoneBook extends SQLiteOpenHelper {
     }
 
     PhoneBook(Context context) {
-        super(context, "phonebook.db", null, 3);
+        super(context, "phonebook.db", null, 4);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE contacts (number TEXT PRIMARY KEY, name TEXT NOT NULL, avatar TEXT NOT NULL)");
         db.execSQL("CREATE TABLE calls (id INTEGER PRIMARY KEY, number TEXT NOT NULL,"
-                + " incoming INTEGER NOT NULL, time INTEGER NOT NULL, seconds INTEGER NOT NULL, status TEXT NOT NULL)");
+                + " incoming INTEGER NOT NULL, time INTEGER NOT NULL, seconds INTEGER NOT NULL, status TEXT NOT NULL, event_key TEXT UNIQUE)");
         createMessages(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE calls ADD COLUMN event_key TEXT");
+            db.execSQL("CREATE UNIQUE INDEX call_events ON calls (event_key)");
+        }
         if (oldVersion < 2) createMessages(db);
         else if (oldVersion < 3) db.execSQL("ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'sent'");
         db.execSQL("CREATE INDEX IF NOT EXISTS message_threads ON messages (peer, time)");
@@ -142,6 +146,15 @@ final class PhoneBook extends SQLiteOpenHelper {
     }
 
     void log(String number, boolean incoming, long time, long seconds, String status) {
+        writeCall(number, incoming, time, seconds, status, null);
+    }
+
+    boolean logMissed(String id, String number, long time) {
+        return writeCall(number, true, time, 0, "Gọi nhỡ khi đang bận", id);
+    }
+
+    private boolean writeCall(String number, boolean incoming, long time, long seconds,
+                              String status, String pushedId) {
         SQLiteDatabase db = getWritableDatabase();
         ContentValues values = new ContentValues();
         values.put("number", number == null ? "" : number);
@@ -149,11 +162,13 @@ final class PhoneBook extends SQLiteOpenHelper {
         values.put("time", time);
         values.put("seconds", seconds);
         values.put("status", status);
+        values.put("event_key", pushedId);
         db.beginTransaction();
         try {
-            db.insertOrThrow("calls", null, values);
+            if (db.insertWithOnConflict("calls", null, values, SQLiteDatabase.CONFLICT_IGNORE) == -1) return false;
             db.execSQL("DELETE FROM calls WHERE id NOT IN (SELECT id FROM calls ORDER BY time DESC, id DESC LIMIT 200)");
             db.setTransactionSuccessful();
+            return true;
         } finally {
             db.endTransaction();
         }

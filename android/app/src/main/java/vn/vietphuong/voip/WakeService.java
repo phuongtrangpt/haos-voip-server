@@ -9,6 +9,10 @@ public class WakeService extends FirebaseMessagingService {
         String call = message.getData().get("call");
         android.content.SharedPreferences preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
         String event = message.getData().get("event");
+        if ("busy_missed".equals(event)) {
+            if (extension.equals(message.getData().get("extension"))) receiveMissedCall(message);
+            return;
+        }
         if ("chat_message".equals(event)) {
             if (extension.equals(message.getData().get("extension"))) receiveChat(message);
             return;
@@ -43,6 +47,31 @@ public class WakeService extends FirebaseMessagingService {
         preferences.edit().putString("push_status", result)
                 .putLong("push_time", System.currentTimeMillis()).apply();
     }
+    private void receiveMissedCall(RemoteMessage message) {
+        String id = message.getData().get("id");
+        String sender = message.getData().get("sender");
+        if (id == null || !id.matches("[a-f0-9]{32}")
+                || sender == null || !sender.matches("[1-9][0-9]{2,5}")) return;
+        try (PhoneBook book = new PhoneBook(this)) {
+            if (!book.logMissed(id, sender, message.getSentTime())) return;
+        }
+        android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
+        if (!manager.areNotificationsEnabled()) return;
+        String channel = "missed_calls";
+        manager.createNotificationChannel(new android.app.NotificationChannel(channel,
+                "Cuộc gọi nhỡ", android.app.NotificationManager.IMPORTANCE_LOW));
+        android.content.Intent open = new android.content.Intent(this, MainActivity.class)
+                .setData(android.net.Uri.parse("voip:missed/" + sender)).putExtra("open_history", true)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        android.app.PendingIntent click = android.app.PendingIntent.getActivity(this, 0, open,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        manager.notify("missed-" + sender, 1, new android.app.Notification.Builder(this, channel)
+                .setSmallIcon(android.R.drawable.sym_action_call)
+                .setContentTitle("Cuộc gọi nhỡ")
+                .setContentText("Máy lẻ " + sender + " gọi khi bạn đang bận")
+                .setContentIntent(click).setAutoCancel(true).setSilent(true).build());
+    }
+
     private void receiveChat(RemoteMessage message) {
         String sender = message.getData().get("sender");
         String body = message.getData().get("body");

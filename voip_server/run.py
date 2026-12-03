@@ -126,7 +126,7 @@ exten => _X.,1,Set(VOIP_CHAT_BODY=${{BASE64_ENCODE(${{MESSAGE(body)}})}})
         if number in push_tokens:
             dialplan.append(push_route(number))
         else:
-            dialplan.append(f"exten => {number},1,Dial(PJSIP/{number},60)\n same => n,Hangup()")
+            dialplan.append(f"exten => {number},1,Gosub(voip-claim,s,1({number},0))\n same => n,Dial(PJSIP/{number},60)\n same => n,Hangup()")
     if push_tokens:
         dialplan.append("""[voip-push-header]
 exten => s,1,Set(PJSIP_HEADER(add,X-VoIP-Call)=${ARG1})
@@ -135,6 +135,15 @@ exten => s,1,Set(PJSIP_HEADER(add,X-VoIP-Call)=${ARG1})
 [voip-push-cancel]
 exten => s,1,AGI(/push.py,cancel,${ARG1},${ARG2})
  same => n,Return()
+""")
+    dialplan.append("""[voip-claim]
+exten => s,1,Set(VOIP_CALLER=${CHANNEL(endpoint)})
+ same => n,GotoIf($["${VOIP_CALLER}" = "${ARG1}"]?busy)
+ same => n,GotoIf($[${TRYLOCK(voip-line-${VOIP_CALLER})} = 0]?busy)
+ same => n,GotoIf($[${TRYLOCK(voip-line-${ARG1})} = 1]?available)
+ same => n,ExecIf($["${ARG2}" = "1"]?AGI(/push.py,missed,${VOIP_CALLER},${ARG1}))
+ same => n(busy),Hangup(17)
+ same => n(available),Return()
 """)
     dialplan.extend(chat_routes)
     return {
@@ -210,9 +219,8 @@ noload=app_queue.so
 
 
 def push_route(extension):
-    return f"""exten => {extension},1,GotoIf($[${{TRYLOCK(voip-push-{extension})}} = 1]?ring)
- same => n,Hangup(17)
- same => n(ring),Ringing()
+    return f"""exten => {extension},1,Gosub(voip-claim,s,1({extension},1))
+ same => n,Ringing()
  same => n,Set(VOIP_BASE=${{SHA1(contact:${{PJSIP_DIAL_CONTACTS({extension})}})}})
  same => n,Set(VOIP_CALL=${{MD5(${{UNIQUEID}}-${{RAND(100000,999999)}})}})
  same => n,Set(VOIP_PUSH_SENT=0)

@@ -10,7 +10,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cat > "$test_dir/options.json" <<'JSON'
-{"lan_ip":"192.168.230.10","lan_subnet":"192.168.230.0/24","extensions":[{"number":"101","password":"test_only_password_101"},{"number":"102","password":"test_only_password_102"}]}
+{"lan_ip":"192.168.230.10","lan_subnet":"192.168.230.0/24","extensions":[{"number":"101","password":"test_only_password_101"},{"number":"102","password":"test_only_password_102"},{"number":"103","password":"test_only_password_103"}]}
 JSON
 server_mounts=(-v "$test_dir:/data")
 client_environment=()
@@ -34,7 +34,7 @@ network=$(docker network create --subnet 192.168.230.0/24 "voip-test-$$")
 trap 'cleanup; docker network rm "$network" >/dev/null' EXIT
 container=$(docker run -d --network "$network" --ip 192.168.230.10 "${server_mounts[@]}" voip-server-test)
 for attempt in {1..30}; do
-    if docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "pjsip show endpoints" | grep -F 'Objects found: 2' >/dev/null; then
+    if docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "pjsip show endpoints" | grep -F 'Objects found: 3' >/dev/null; then
         docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "module show like res_srtp.so" \
             | grep -E 'res_srtp\.so[[:space:]].*Running' >/dev/null
         if docker logs "$container" 2>&1 | grep -E 'load_modules:.*(res_ari|res_aeap|chan_websocket|res_hep|app_confbridge|app_queue|res_parking)' >/dev/null; then

@@ -16,6 +16,11 @@ if sys.argv[1] == "chat":
     target.write_text(json.dumps([*sys.argv[2:], base64.b64decode(body[1]).decode()]))
     target.rename("/data/chat")
     sys.exit(0)
+if sys.argv[1] == "missed":
+    target = Path("/data/missed.tmp")
+    target.write_text(json.dumps(sys.argv[2:]))
+    target.rename("/data/missed")
+    sys.exit(0)
 if sys.argv[1] == "cancel":
     target = Path("/data/cancel.tmp")
     target.write_text(sys.argv[3])

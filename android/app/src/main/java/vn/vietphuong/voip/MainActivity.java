@@ -596,7 +596,8 @@ public class MainActivity extends Activity {
 
     private void openLaunchIntent(Intent intent) {
         String peer = intent.getStringExtra("chat_peer");
-        if (peer != null && peer.matches("[1-9][0-9]{2,5}")) showChat(peer);
+        if (intent.getBooleanExtra("open_history", false)) showHistory();
+        else if (peer != null && peer.matches("[1-9][0-9]{2,5}")) showChat(peer);
         else openIncomingCall(intent);
     }
 
