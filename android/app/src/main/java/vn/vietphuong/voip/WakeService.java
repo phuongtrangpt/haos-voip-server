@@ -1,5 +1,6 @@
 package vn.vietphuong.voip;
 
+import android.util.Log;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 
@@ -20,10 +21,17 @@ public class WakeService extends FirebaseMessagingService {
         if ("cancel_call".equals(event)
                 && extension.equals(message.getData().get("extension"))
                 && call != null && call.matches("[a-f0-9]{32}")) {
+            Log.i("CallGiaDinh", "PUSH_CANCEL_RECEIVED call=" + call);
             CallAlerts.markCancelled(this, call);
             preferences.edit().putString("push_status", "Đã nhận tín hiệu hủy cuộc gọi.")
                     .putLong("push_time", System.currentTimeMillis()).apply();
             return;
+        }
+        if ("incoming_call".equals(event) && extension.equals(message.getData().get("extension"))
+                && call != null && call.matches("[a-f0-9]{32}")) {
+            long sentAt = message.getSentTime();
+            Log.i("CallGiaDinh", "PUSH_RECEIVED call=" + call + " sentMs=" + sentAt
+                    + " receivedMs=" + System.currentTimeMillis());
         }
         String result;
         if (!"incoming_call".equals(message.getData().get("event"))
@@ -38,7 +46,8 @@ public class WakeService extends FirebaseMessagingService {
             result = "Đã nhận Push nhưng quyền thông báo đang tắt.";
         } else {
             try {
-                CallAlerts.show(this, call, message.getSentTime() + CallAlerts.WINDOW_MS);
+                CallAlerts.show(this, call, message.getSentTime() + CallAlerts.WINDOW_MS,
+                        message.getData().get("caller"));
                 result = "Đã nhận Push và yêu cầu Android hiển thị thông báo.";
             } catch (RuntimeException error) {
                 result = "Đã nhận Push. Android từ chối thông báo: " + error.getClass().getSimpleName();

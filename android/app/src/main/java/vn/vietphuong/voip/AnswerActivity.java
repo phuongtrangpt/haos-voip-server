@@ -103,6 +103,11 @@ public class AnswerActivity extends Activity {
         historyNumber = outgoing;
         callStarted = System.currentTimeMillis();
         createCallScreen();
+        String caller = getIntent().getStringExtra("caller");
+        if (outgoing == null && caller != null && caller.matches("[1-9][0-9]{2,5}")) showPeer(caller);
+        if (wakeId != null && wakeId.matches("[a-f0-9]{32}")) {
+            Log.i("CallGiaDinh", "CALL_SCREEN_OPENED call=" + wakeId + " preview=" + awaitingAnswer);
+        }
         long deadline = getIntent().getLongExtra("deadline", 0);
         long remaining = deadline - System.currentTimeMillis();
         if (outgoing != null && !outgoing.matches("[1-9][0-9]{2,5}")) {
@@ -251,6 +256,7 @@ public class AnswerActivity extends Activity {
         CallAlerts.cancel(this, wakeId);
         answerButton.setVisibility(View.GONE);
         endButton.setText("Kết thúc");
+        Log.i("CallGiaDinh", "ANSWER_TAPPED call=" + wakeId);
         status.setText("Đang kết nối cuộc gọi…");
         if (active != null) acceptIncoming(active);
     }
@@ -372,6 +378,11 @@ public class AnswerActivity extends Activity {
             core.setMediaEncryptionMandatory(true);
         }
         if (outgoing != null) core.setRingback(null);
+        else {
+            core.getConfig().setBool("sound", "use_native_ringing", false);
+            core.setRing(null);
+            core.setRingDuringIncomingEarlyMedia(false);
+        }
         core.setVideoCaptureEnabled(false);
         core.setVideoDisplayEnabled(false);
         core.addListener(new CoreListenerStub() {
@@ -383,7 +394,8 @@ public class AnswerActivity extends Activity {
                 }
                 if (ending || completed) return;
                 if (state == RegistrationState.Ok) {
-                    Log.i("CallGiaDinh", "SIP registered in " + (SystemClock.elapsedRealtime() - setupStarted) + "ms");
+                    Log.i("CallGiaDinh", "SIP_REGISTERED call=" + (wakeId == null ? "-" : wakeId)
+                            + " elapsedMs=" + (SystemClock.elapsedRealtime() - setupStarted));
                     if (outgoing == null) {
                         if (!awaitingAnswer) status.setText(decline ? "Đang gửi từ chối…" : "Đã đăng ký. Đang nhận cuộc gọi…");
                     } else if (!dialStarted) {
@@ -428,7 +440,8 @@ public class AnswerActivity extends Activity {
                         status.setText("Đang chờ nghe máy…");
                     } else if (state == Call.State.Connected && !ending) {
                         answered = true;
-                        Log.i("CallGiaDinh", "SIP connected in " + (SystemClock.elapsedRealtime() - setupStarted) + "ms");
+                        Log.i("CallGiaDinh", "SIP_CONNECTED call=" + (wakeId == null ? "-" : wakeId)
+                                + " elapsedMs=" + (SystemClock.elapsedRealtime() - setupStarted));
                         stopRingback();
                         status.setText("Đang thiết lập âm thanh…");
                     } else if (state == Call.State.StreamsRunning && answered) {
