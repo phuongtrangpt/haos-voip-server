@@ -26,6 +26,7 @@ def create_apps(data, ingress_ip="172.30.32.2"):
     def db():
         connection = sqlite3.connect(data / "directory.db")
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
         try:
             with connection:
                 yield connection
@@ -33,24 +34,50 @@ def create_apps(data, ingress_ip="172.30.32.2"):
             connection.close()
 
     with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        legacy = any(column["name"] == "team" for column in connection.execute("PRAGMA table_info(contacts)"))
+        if legacy:
+            connection.execute("ALTER TABLE contacts RENAME TO legacy_contacts")
         connection.execute("""CREATE TABLE IF NOT EXISTS contacts (
             number TEXT PRIMARY KEY, name TEXT NOT NULL, digest TEXT NOT NULL, avatar BLOB,
-            team TEXT NOT NULL, token TEXT NOT NULL UNIQUE, restricted INTEGER NOT NULL DEFAULT 0
+            token TEXT NOT NULL UNIQUE
         )""")
-        connection.execute("""CREATE TABLE IF NOT EXISTS permissions (
-            viewer TEXT NOT NULL, visible TEXT NOT NULL, PRIMARY KEY (viewer, visible)
+        connection.execute("""CREATE TABLE IF NOT EXISTS groups (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE
         )""")
+        connection.execute("INSERT OR IGNORE INTO groups (id,name) VALUES (1,'Admin')")
+        connection.execute("""CREATE TABLE IF NOT EXISTS membership (
+            number TEXT REFERENCES contacts(number) ON DELETE CASCADE,
+            group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE,
+            PRIMARY KEY (number, group_id)
+        )""")
+        if legacy:
+            connection.execute("INSERT INTO contacts SELECT number,name,digest,avatar,token FROM legacy_contacts")
+            for row in connection.execute("SELECT number,team FROM legacy_contacts").fetchall():
+                name = row["team"].strip() or "Chưa phân nhóm"
+                if name.casefold() == "admin":
+                    name = "Admin (cũ)"
+                connection.execute("INSERT OR IGNORE INTO groups (name) VALUES (?)", (name,))
+                connection.execute("""INSERT INTO membership SELECT ?,id FROM groups WHERE name=?""",
+                                   (row["number"], name))
+            connection.execute("DROP TABLE IF EXISTS permissions")
+            connection.execute("DROP TABLE legacy_contacts")
 
     def visible_contacts(connection):
         return connection.execute("""
             SELECT member.number, member.name, member.digest AS avatar
-            FROM contacts AS viewer JOIN contacts AS member ON member.team = viewer.team
-            WHERE viewer.number = ? AND member.number != viewer.number
-              AND (viewer.restricted = 0 OR EXISTS (
-                SELECT 1 FROM permissions AS p
-                WHERE p.viewer = viewer.number AND p.visible = member.number))
+            FROM contacts AS member
+            WHERE member.number != ?
+              AND EXISTS (
+                SELECT 1 FROM membership AS mine WHERE mine.number = ? AND (
+                  mine.group_id = 1 OR EXISTS (
+                    SELECT 1 FROM membership AS theirs
+                    WHERE theirs.number = member.number AND theirs.group_id = mine.group_id
+                  )
+                )
+              )
             ORDER BY member.number
-        """, (g.viewer,)).fetchall()
+        """, (g.viewer, g.viewer)).fetchall()
 
     @admin.before_request
     def protect_admin():
@@ -85,7 +112,19 @@ def create_apps(data, ingress_ip="172.30.32.2"):
     def manage():
         with db() as connection:
             if request.method == "POST":
+                connection.execute("BEGIN IMMEDIATE")
                 action = request.form.get("action")
+                if action == "group_add":
+                    name = request.form.get("group_name", "").strip()
+                    if not 1 <= len(name) <= 60:
+                        abort(400, "Tên nhóm phải có từ 1 đến 60 ký tự.")
+                    if connection.execute("SELECT COUNT(*) FROM groups").fetchone()[0] >= 100:
+                        abort(400, "Đã đủ 100 nhóm.")
+                    try:
+                        connection.execute("INSERT INTO groups (name) VALUES (?)", (name,))
+                    except sqlite3.IntegrityError:
+                        abort(409, "Tên nhóm đã tồn tại.")
+                    return redirect("./", code=303)
                 number = request.form.get("number", "").strip()
                 if not NUMBER.fullmatch(number):
                     abort(400, "Số máy lẻ phải có từ 3 đến 6 chữ số.")
@@ -95,26 +134,13 @@ def create_apps(data, ingress_ip="172.30.32.2"):
                                        (secrets.token_urlsafe(32), number))
                     return redirect("./", code=303)
                 if action == "delete":
-                    connection.execute("DELETE FROM permissions WHERE viewer=? OR visible=?", (number, number))
                     connection.execute("DELETE FROM contacts WHERE number=?", (number,))
                     return redirect("./", code=303)
-                if action == "permissions" and existing:
-                    allowed = set(request.form.getlist("visible"))
-                    candidates = {row["number"] for row in connection.execute(
-                        "SELECT number FROM contacts WHERE team=? AND number!=?", (existing["team"], number))}
-                    if not allowed <= candidates:
-                        abort(400, "Danh bạ phải thuộc cùng nhóm.")
-                    connection.execute("DELETE FROM permissions WHERE viewer=?", (number,))
-                    connection.executemany("INSERT INTO permissions VALUES (?,?)",
-                                           [(number, member) for member in allowed])
-                    connection.execute("UPDATE contacts SET restricted=? WHERE number=?",
-                                       (int(request.form.get("restricted") == "yes"), number))
-                    return redirect("./", code=303)
-
                 name = request.form.get("name", "").strip()
-                team = request.form.get("team", "").strip()
-                if action != "save" or not 1 <= len(name) <= 100 or not 1 <= len(team) <= 60:
-                    abort(400, "Kiểm tra lại tên hiển thị và tên nhóm.")
+                group_ids = set(request.form.getlist("groups"))
+                known = {str(row["id"]) for row in connection.execute("SELECT id FROM groups")}
+                if action != "save" or not 1 <= len(name) <= 100 or not group_ids or not group_ids <= known:
+                    abort(400, "Kiểm tra tên hiển thị và chọn ít nhất một nhóm.")
                 if not existing and connection.execute("SELECT COUNT(*) FROM contacts").fetchone()[0] >= 200:
                     abort(400, "Danh bạ đã đủ 200 thành viên.")
                 upload = request.files.get("avatar")
@@ -127,21 +153,22 @@ def create_apps(data, ingress_ip="172.30.32.2"):
                 elif request.form.get("clear") == "yes":
                     photo = None
                 digest = hashlib.sha256(photo).hexdigest() if photo else ""
-                if existing and existing["team"] != team:
-                    connection.execute("DELETE FROM permissions WHERE viewer=? OR visible=?", (number, number))
-                    connection.execute("UPDATE contacts SET restricted=1 WHERE number=?", (number,))
                 connection.execute("""
-                    INSERT INTO contacts (number,name,digest,avatar,team,token,restricted)
-                    VALUES (?,?,?,?,?,?,1) ON CONFLICT(number) DO UPDATE SET
-                    name=excluded.name,digest=excluded.digest,avatar=excluded.avatar,team=excluded.team
-                """, (number, name, digest, photo, team, secrets.token_urlsafe(32)))
+                    INSERT INTO contacts (number,name,digest,avatar,token)
+                    VALUES (?,?,?,?,?) ON CONFLICT(number) DO UPDATE SET
+                    name=excluded.name,digest=excluded.digest,avatar=excluded.avatar
+                """, (number, name, digest, photo, secrets.token_urlsafe(32)))
+                connection.execute("DELETE FROM membership WHERE number=?", (number,))
+                connection.executemany("INSERT INTO membership VALUES (?,?)",
+                                       [(number, group_id) for group_id in group_ids])
                 return redirect("./", code=303)
             rows = connection.execute(
-                "SELECT number,name,digest,team,token,restricted FROM contacts ORDER BY team,number").fetchall()
-            grants = {}
-            for permission in connection.execute("SELECT viewer,visible FROM permissions"):
-                grants.setdefault(permission["viewer"], set()).add(permission["visible"])
-        return render_template("index.html", contacts=rows, grants=grants, csrf=csrf)
+                "SELECT number,name,digest,token FROM contacts ORDER BY name COLLATE NOCASE,number").fetchall()
+            groups = connection.execute("SELECT id,name FROM groups ORDER BY name COLLATE NOCASE").fetchall()
+            memberships = {}
+            for row in connection.execute("SELECT number,group_id FROM membership"):
+                memberships.setdefault(row["number"], set()).add(row["group_id"])
+        return render_template("index.html", contacts=rows, groups=groups, memberships=memberships, csrf=csrf)
 
     def photo_response(digest):
         if not DIGEST.fullmatch(digest):

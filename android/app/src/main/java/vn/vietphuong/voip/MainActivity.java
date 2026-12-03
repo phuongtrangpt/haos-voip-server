@@ -351,7 +351,7 @@ public class MainActivity extends Activity {
         form.addView(back);
         form.addView(label("Đồng bộ danh bạ", 26, INK, true));
         EditText address = directoryField(form, "Địa chỉ HTTPS danh bạ", InputType.TYPE_TEXT_VARIATION_URI);
-        address.setText(preferences.getString(DirectorySync.URL_KEY, ""));
+        address.setText(preferences.getString(DirectorySync.URL_KEY, "https://danhba.vietphuong.io.vn"));
         EditText code = directoryField(form, "Mã đồng bộ", InputType.TYPE_TEXT_VARIATION_PASSWORD);
         code.setText(preferences.getString(DirectorySync.TOKEN_KEY, ""));
         Button save = new Button(this);
@@ -453,7 +453,7 @@ public class MainActivity extends Activity {
             EditText field = new EditText(this);
             field.setSingleLine(true);
             field.setId(View.generateViewId());
-            String fallback = i == 0 ? "192.168.12.116" : "";
+            String fallback = i == 0 ? "sip.vietphuong.io.vn" : "";
             field.setText(preferences.getString(KEYS[i], fallback));
             if (i == 2) field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
             fields[i] = field;
@@ -466,7 +466,7 @@ public class MainActivity extends Activity {
         }
         secureTransport = new Switch(this);
         secureTransport.setText("Kết nối Internet (TLS + SRTP)");
-        secureTransport.setChecked(preferences.getBoolean("sip_tls", false));
+        secureTransport.setChecked(preferences.getBoolean("sip_tls", !preferences.contains("host")));
         form.addView(secureTransport);
         Button save = new Button(this);
         save.setText("Lưu và sao chép mã thiết bị");
