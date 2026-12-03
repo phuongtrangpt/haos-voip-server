@@ -124,6 +124,10 @@ qualify_frequency=60
         dialplan.append("""[voip-push-header]
 exten => s,1,Set(PJSIP_HEADER(add,X-VoIP-Call)=${ARG1})
  same => n,Return()
+
+[voip-push-cancel]
+exten => s,1,AGI(/push.py,cancel,${ARG1},${ARG2})
+ same => n,Return()
 """)
     return {
         "pjsip.conf": "\n".join(pjsip),
@@ -161,6 +165,7 @@ def push_route(extension):
  same => n,Set(VOIP_CALL=${{MD5(${{UNIQUEID}}-${{RAND(100000,999999)}})}})
  same => n,Set(VOIP_PUSH_SENT=0)
  same => n,Set(VOIP_PUSH_RESULT=AGI_NO_RESULT)
+ same => n,Set(CHANNEL(hangup_handler_push)=voip-push-cancel,s,1({extension},${{VOIP_CALL}}))
  same => n,AGI(/push.py,{extension},${{VOIP_CALL}})
  same => n,Log(NOTICE,VoIP Push {extension}: ${{VOIP_PUSH_RESULT}})
  same => n,GotoIf($[${{VOIP_PUSH_SENT}} = 1]?wait)
