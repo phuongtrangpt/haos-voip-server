@@ -1,6 +1,7 @@
 """Exercise two simulated LAN handsets against the real Asterisk process."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -210,6 +211,26 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
     assert status.startswith("SIP/2.0 200"), status
 
 
+def verify_chat(caller, callee, receipt):
+    uri = f"sip:{callee.number}@{SERVER_IP}"
+    target = f"<{uri}>"
+    call_id = token()
+    body = "Chào cả nhà! (kiểm thử)"
+    headers = ["Content-Type: text/plain"]
+    caller.request("MESSAGE", uri, target, call_id, 1, headers, body)
+    status, response, _, _ = caller.response(call_id, "1 MESSAGE")
+    assert status.startswith("SIP/2.0 401"), status
+    auth = digest(header(response, "www-authenticate"), "MESSAGE", uri, caller.number, caller.password)
+    caller.request("MESSAGE", uri, target, call_id, 2, [*headers, auth], body)
+    status, _, _, _ = caller.response(call_id, "2 MESSAGE")
+    assert status.startswith(("SIP/2.0 202", "SIP/2.0 200")), status
+    deadline = time.monotonic() + 8
+    while not receipt.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert json.loads(receipt.read_text()) == [caller.number, callee.number, body]
+    print("PASS: SIP MESSAGE authenticates and routes Unicode text to the correct extensions")
+
+
 def main():
     caller = Phone(CALLER)
     callee = Phone(CALLEE)
@@ -217,6 +238,7 @@ def main():
     caller.register()
     push_file = os.environ.get("VOIP_TEST_PUSH_FILE")
     if push_file:
+        verify_chat(caller, callee, Path(push_file).with_name("chat"))
         call(caller, callee, Path(push_file), cancel_before_answer=True)
         print("PASS: bỏ cuộc gọi khi chưa nghe gửi hủy Push đúng mã")
         call(caller, callee, Path(push_file))
