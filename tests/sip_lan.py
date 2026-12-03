@@ -238,6 +238,18 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
     caller.request("BYE", contact, header(headers, "to"), call_id, 3)
     status, _, _, _ = caller.response(call_id, "3 BYE")
     assert status.startswith("SIP/2.0 200"), status
+    _, bye, _, endpoint = receive(callee.signaling, lambda first, _: first.startswith("BYE "))
+    headers = [f"Via: {value}" for value in bye["via"]]
+    names = {"from": "From", "to": "To", "call-id": "Call-ID", "cseq": "CSeq"}
+    headers.extend(f"{title}: {header(bye, name)}" for name, title in names.items())
+    send(callee.signaling, endpoint, "SIP/2.0 200 OK", headers)
+    if push_file is not None:
+        # Wait for the current call's hangup handler rather than reuse the line during teardown.
+        cancelled = push_file.with_name("cancel")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and cancelled.read_text().strip() != expected_wake_id:
+            time.sleep(0.05)
+        assert cancelled.read_text().strip() == expected_wake_id
 
 
 def verify_chat(caller, callee, receipt):
