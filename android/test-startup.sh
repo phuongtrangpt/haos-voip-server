@@ -20,7 +20,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 for node in ET.parse(sys.argv[1]).iter("node"):
-    if sys.argv[2] in (node.get("text"), node.get("content-desc")):
+    if sys.argv[2].casefold() in (node.get("text", "").casefold(), node.get("content-desc", "").casefold()):
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
         print((x1+x2)//2, (y1+y2)//2)
         break
@@ -75,6 +75,26 @@ wait_node "Chưa có liên hệ" >/dev/null
 test "$(wait_node "Lịch sử")" = "$nav_before"
 tap_node "Gia đình"
 wait_node "Call Gia đình" >/dev/null
+
+echo "Verify the directory form survives Activity recreation"
+tap_node "Cài đặt"
+tap_node "Đồng bộ danh bạ"
+tap_node "https://danhba.vietphuong.io.vn"
+adb shell input keyevent KEYCODE_MOVE_END
+adb shell input text .test
+adb shell input keyevent KEYCODE_BACK
+wait_node "https://danhba.vietphuong.io.vn.test" >/dev/null
+adb shell cmd uimode night yes >/dev/null
+wait_node "Lưu và đồng bộ" >/dev/null
+wait_node "https://danhba.vietphuong.io.vn.test" >/dev/null
+adb shell cmd uimode night no >/dev/null
+tap_node "‹ Cài đặt"
+tap_node "Tài khoản"
+wait_node "Lưu và sao chép mã thiết bị" >/dev/null
+adb shell cmd uimode night yes >/dev/null
+wait_node "Lưu và sao chép mã thiết bị" >/dev/null
+adb shell cmd uimode night no >/dev/null
+tap_node "Gia đình"
 
 # Seed the database created by the app, then restart to verify persisted conversations.
 adb shell am force-stop "$package"

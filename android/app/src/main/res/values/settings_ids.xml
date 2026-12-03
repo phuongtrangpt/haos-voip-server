@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="directory_address" type="id" />
+    <item name="directory_code" type="id" />
+    <item name="account_host" type="id" />
+    <item name="account_extension" type="id" />
+    <item name="account_password" type="id" />
+    <item name="account_firebase_project" type="id" />
+    <item name="account_firebase_app" type="id" />
+    <item name="account_firebase_key" type="id" />
+    <item name="account_secure_transport" type="id" />
+</resources>
