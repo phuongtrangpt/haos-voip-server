@@ -58,7 +58,12 @@ public class MainActivity extends Activity {
     private static final int INK = 0xfff4f8fc;
     private static final int MUTED = 0xffacc0d0;
     private static final int GREEN = 0xff4be192;
-    private boolean settingsOpen;
+    private enum SettingsPage { NONE, ROOT, DIRECTORY, ACCOUNT }
+    private SettingsPage settingsPage = SettingsPage.NONE;
+    private static final int[] ACCOUNT_FIELD_IDS = {
+            R.id.account_host, R.id.account_extension, R.id.account_password,
+            R.id.account_firebase_project, R.id.account_firebase_app, R.id.account_firebase_key
+    };
     private TextView sipStatus;
     private PhoneBook book;
     private LinearLayout shell;
@@ -77,7 +82,10 @@ public class MainActivity extends Activity {
         book = new PhoneBook(this);
         CallAlerts.createChannel(this);
         createShell();
-        if (state != null && state.getBoolean("settings")) showSettings();
+        String page = state == null ? "" : state.getString("settings_page", "");
+        if (SettingsPage.DIRECTORY.name().equals(page)) showDirectorySettings();
+        else if (SettingsPage.ACCOUNT.name().equals(page)) showAccountSettings();
+        else if (SettingsPage.ROOT.name().equals(page) || (state != null && state.getBoolean("settings"))) showSettings();
         else if (state != null && "Chat".equals(state.getString("tab"))) showChat(state.getString("peer"));
         else if (state != null && "Danh bạ".equals(state.getString("tab"))) showContacts();
         else if (state != null && "Lịch sử".equals(state.getString("tab"))) showHistory();
@@ -91,7 +99,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
-        state.putBoolean("settings", settingsOpen);
+        state.putString("settings_page", settingsPage.name());
         state.putString("tab", currentTab);
         if (chat != null) state.putString("peer", chat.peer());
         super.onSaveInstanceState(state);
@@ -99,12 +107,13 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if ("Chat".equals(currentTab) && chat != null && chat.backToThreads()) return;
-        if (settingsOpen || !"Gia đình".equals(currentTab)) showFamily();
+        if (settingsPage == SettingsPage.DIRECTORY || settingsPage == SettingsPage.ACCOUNT) showSettings();
+        else if (settingsPage == SettingsPage.ROOT || !"Gia đình".equals(currentTab)) showFamily();
         else super.onBackPressed();
     }
 
     private void showFamily() {
-        settingsOpen = false;
+        settingsPage = SettingsPage.NONE;
         currentTab = "Gia đình";
         status = null;
         pushStatus = null;
@@ -188,6 +197,7 @@ public class MainActivity extends Activity {
 
     private void showContent(View content, int color) {
         if (chat != null) chat.setActive(started && "Chat".equals(currentTab));
+        if (settingsPage != SettingsPage.DIRECTORY) directoryStatus = null;
         contentArea.removeAllViews();
         if (content.getParent() != null) ((android.view.ViewGroup) content.getParent()).removeView(content);
         contentArea.addView(content, new FrameLayout.LayoutParams(-1, -1));
@@ -206,7 +216,7 @@ public class MainActivity extends Activity {
 
     private void showChat(String peer) {
         currentTab = "Chat";
-        settingsOpen = false;
+        settingsPage = SettingsPage.NONE;
         pushStatus = null;
         status = null;
         if (chat == null) chat = new ChatPanel(this, book);
@@ -215,7 +225,7 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout openList(String tab) {
-        settingsOpen = false;
+        settingsPage = SettingsPage.NONE;
         status = null;
         pushStatus = null;
         currentTab = tab;
@@ -304,7 +314,7 @@ public class MainActivity extends Activity {
         super.onResume();
         syncDirectory();
         if ("Lịch sử".equals(currentTab)) showHistory();
-        else if (!settingsOpen && "Gia đình".equals(currentTab)) showFamily();
+        else if (settingsPage == SettingsPage.NONE && "Gia đình".equals(currentTab)) showFamily();
     }
 
     @Override protected void onDestroy() {
@@ -314,7 +324,7 @@ public class MainActivity extends Activity {
     }
 
     private void showSettings() {
-        settingsOpen = true;
+        settingsPage = SettingsPage.ROOT;
         currentTab = "";
         LinearLayout panel = screen(BACKGROUND);
         TextView back = action("‹  Gia đình", 16, INK, KEY, 20);
@@ -349,7 +359,7 @@ public class MainActivity extends Activity {
     }
 
     private void showDirectorySettings() {
-        settingsOpen = true;
+        settingsPage = SettingsPage.DIRECTORY;
         currentTab = "";
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         LinearLayout form = screen(BACKGROUND);
@@ -359,8 +369,10 @@ public class MainActivity extends Activity {
         form.addView(back);
         form.addView(label("Đồng bộ danh bạ", 26, INK, true));
         EditText address = directoryField(form, "Địa chỉ HTTPS danh bạ", InputType.TYPE_TEXT_VARIATION_URI);
+        address.setId(R.id.directory_address);
         address.setText(preferences.getString(DirectorySync.URL_KEY, "https://danhba.vietphuong.io.vn"));
         EditText code = directoryField(form, "Mã đồng bộ", InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        code.setId(R.id.directory_code);
         code.setText(preferences.getString(DirectorySync.TOKEN_KEY, ""));
         Button save = new Button(this);
         save.setText("Lưu và đồng bộ");
@@ -445,7 +457,7 @@ public class MainActivity extends Activity {
     }
 
     private void showAccountSettings() {
-        settingsOpen = true;
+        settingsPage = SettingsPage.ACCOUNT;
         currentTab = "";
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         LinearLayout form = screen(0xfff4f7fa);
@@ -460,7 +472,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < KEYS.length; i++) {
             EditText field = new EditText(this);
             field.setSingleLine(true);
-            field.setId(View.generateViewId());
+            field.setId(ACCOUNT_FIELD_IDS[i]);
             String fallback = i == 0 ? "sip.vietphuong.io.vn" : "";
             field.setText(preferences.getString(KEYS[i], fallback));
             if (i == 2) field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -473,6 +485,7 @@ public class MainActivity extends Activity {
             }
         }
         secureTransport = new Switch(this);
+        secureTransport.setId(R.id.account_secure_transport);
         secureTransport.setText("Kết nối Internet (TLS + SRTP)");
         secureTransport.setChecked(preferences.getBoolean("sip_tls", !preferences.contains("host")));
         form.addView(secureTransport);
