@@ -5,6 +5,7 @@ import json
 from run import configured_push_tokens
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from urllib.error import HTTPError
@@ -20,13 +21,13 @@ def message(token, extension, call_id):
                 "event": "incoming_call", "extension": extension, "call": call_id,
                 "deadline": str(int(time.time() * 1000) + 60_000),
             },
-            "android": {"priority": "high", "ttl": "60s",
+            "android": {"priority": "high", "ttl": "12s",
                         "notification": {"channel_id": "incoming_calls_ringtone", "tag": call_id}},
         }
     }
 
 
-def send(extension, call_id):
+def send(extension, call_id, cancel=False):
     from google.auth.transport.requests import Request as AuthRequest
     from google.oauth2 import service_account
 
@@ -42,9 +43,15 @@ def send(extension, call_id):
         raise ValueError("Invalid Firebase project")
     auth_request = AuthRequest()
     credentials.refresh(lambda **kwargs: auth_request(**{**kwargs, "timeout": 4}))
+    payload = message(token, extension, call_id)
+    if cancel:
+        payload["message"].pop("notification")
+        payload["message"]["data"]["event"] = "cancel_call"
+        payload["message"]["android"].pop("notification")
+        payload["message"]["android"]["ttl"] = "30s"
     request = Request(
         f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
-        data=json.dumps(message(token, extension, call_id)).encode(),
+        data=json.dumps(payload).encode(),
         headers={"Authorization": f"Bearer {credentials.token}", "Content-Type": "application/json"},
         method="POST",
     )
@@ -54,9 +61,23 @@ def send(extension, call_id):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--cancel":
+        try:
+            send(sys.argv[2], sys.argv[3], cancel=True)
+        except Exception as error:
+            print(f"VoIP cancel push failed: {type(error).__name__}", file=sys.stderr)
+        return
     for line in sys.stdin:
         if not line.strip():
             break
+    if len(sys.argv) == 4 and sys.argv[1] == "cancel":
+        subprocess.Popen(
+            [sys.executable, "/push.py", "--cancel", *sys.argv[2:]],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=sys.stderr,
+            start_new_session=True,
+        )
+        return
+    started = time.monotonic()
     try:
         extension, call_id = sys.argv[1:]
         send(extension, call_id)
@@ -69,7 +90,7 @@ def main():
     except Exception as error:
         result = type(error).__name__
     else:
-        result = "FCM_ACCEPTED"
+        result = f"FCM_ACCEPTED {int((time.monotonic() - started) * 1000)}ms"
         print("SET VARIABLE VOIP_PUSH_SENT 1", flush=True)
         sys.stdin.readline()
     print(f"SET VARIABLE VOIP_PUSH_RESULT {result}", flush=True)
