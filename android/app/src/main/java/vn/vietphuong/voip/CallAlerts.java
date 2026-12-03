@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.media.AudioAttributes;
 import android.os.Build;
+import android.util.Log;
 import android.media.RingtoneManager;
 
 final class CallAlerts {
@@ -53,10 +54,12 @@ final class CallAlerts {
                 .setContentIntent(screen).setCategory(Notification.CATEGORY_CALL)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setTimeoutAfter(Math.max(1, deadline - System.currentTimeMillis()));
-        if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
+        boolean fullscreen = Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent();
+        if (fullscreen) {
             builder.setFullScreenIntent(screen, true);
         }
         manager.notify(call, 1, builder.build());
+        Log.i("CallGiaDinh", "NOTIFICATION_POSTED call=" + call + " fullscreenAllowed=" + fullscreen);
     }
 
     static void markCancelled(Context context, String call) {
