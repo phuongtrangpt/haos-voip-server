@@ -9,8 +9,8 @@ android {
         applicationId 'vn.vietphuong.voip'
         minSdk 31
         targetSdk 35
-        versionCode 16
-        versionName '0.1.0-alpha.16'
+        versionCode 17
+        versionName '0.1.0-alpha.17'
         def projectId = System.getenv('VOIP_FIREBASE_PROJECT') ?: 'ipphone-21931'
         def firebaseId = System.getenv('VOIP_FIREBASE_APP_ID') ?: '1:366113579477:android:0fc3dc987f742d04641d5c'
         def apiKey = System.getenv('VOIP_FIREBASE_API_KEY') ?: ''
@@ -21,6 +21,9 @@ android {
     }
 }
 dependencies {
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.recyclerview:recyclerview:1.4.0'
+    implementation 'com.github.bumptech.glide:glide:4.16.0'
     implementation 'com.google.firebase:firebase-messaging:24.1.2'
     implementation 'org.linphone:linphone-sdk-android:5.4.100'
 }
