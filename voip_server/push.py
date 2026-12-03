@@ -37,9 +37,8 @@ def message(token, extension, call_id, caller=None):
 
 
 def firebase_access(key_file=Path("/ssl/voip-firebase.json"),
-                    cache_file=Path("/run/voip-server/firebase-token.json")):
-    from google.auth.transport.requests import Request as AuthRequest
-    from google.oauth2 import service_account
+                    cache_file=Path("/run/voip-server/firebase-token.json"), timings=None):
+    started = time.monotonic()
 
     key = key_file.read_bytes()
     identity = hashlib.sha256(key).hexdigest()
@@ -52,10 +51,18 @@ def firebase_access(key_file=Path("/ssl/voip-firebase.json"),
             if (cached["key"] == identity and cached["expires"] > time.time() + 90
                     and re.fullmatch("[a-z][a-z0-9-]{4,29}", cached["project"])
                     and cached["token"]):
+                if timings is not None:
+                    timings.update(cache="hit", auth_ms=elapsed_ms(started))
                 return cached["project"], cached["token"]
         except (OSError, ValueError, TypeError, KeyError):
             pass
 
+        imports_started = time.monotonic()
+        from google.auth.transport.requests import Request as AuthRequest
+        from google.oauth2 import service_account
+
+        if timings is not None:
+            timings.update(cache="miss", auth_import_ms=elapsed_ms(imports_started))
         credentials = service_account.Credentials.from_service_account_info(
             json.loads(key), scopes=["https://www.googleapis.com/auth/firebase.messaging"]
         )
@@ -63,7 +70,10 @@ def firebase_access(key_file=Path("/ssl/voip-firebase.json"),
         if not re.fullmatch("[a-z][a-z0-9-]{4,29}", project or ""):
             raise ValueError("Invalid Firebase project")
         auth_request = AuthRequest()
+        refresh_started = time.monotonic()
         credentials.refresh(lambda **kwargs: auth_request(**{**kwargs, "timeout": 4}))
+        if timings is not None:
+            timings["refresh_ms"] = elapsed_ms(refresh_started)
         if credentials.expiry is not None:
             expiry = credentials.expiry
             if expiry.tzinfo is None:
@@ -74,15 +84,21 @@ def firebase_access(key_file=Path("/ssl/voip-firebase.json"),
                 json.dump({"key": identity, "expires": math.floor(expiry.timestamp()),
                            "project": project, "token": credentials.token}, output)
             temporary.replace(cache_file)
+        if timings is not None:
+            timings["auth_ms"] = elapsed_ms(started)
         return project, credentials.token
 
 
-def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None):
+def elapsed_ms(started):
+    return int((time.monotonic() - started) * 1000)
+
+
+def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None, timings=None):
     options = json.loads(Path("/data/options.json").read_text())
     token = configured_push_tokens(options).get(extension)
     if not token or not re.fullmatch("[a-f0-9]{32}", call_id):
         raise ValueError("Invalid push target")
-    project, access_token = firebase_access()
+    project, access_token = firebase_access(timings=timings)
     payload = message(token, extension, call_id, caller)
     if chat is not None:
         sender, body = chat
@@ -103,9 +119,14 @@ def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None):
         headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
         method="POST",
     )
-    with urlopen(request, timeout=4) as response:
-        if response.status != 200:
-            raise RuntimeError("FCM delivery request failed")
+    http_started = time.monotonic()
+    try:
+        with urlopen(request, timeout=4) as response:
+            if response.status != 200:
+                raise RuntimeError("FCM delivery request failed")
+    finally:
+        if timings is not None:
+            timings["http_ms"] = elapsed_ms(http_started)
 
 
 def main():
@@ -155,9 +176,10 @@ def main():
                 print(f"VoIP chat push failed: {type(error).__name__}", file=sys.stderr)
         return
     started = time.monotonic()
+    timings = {}
     try:
         extension, call_id, *caller = sys.argv[1:]
-        send(extension, call_id, caller=caller[0] if caller else None)
+        send(extension, call_id, caller=caller[0] if caller else None, timings=timings)
     except FileNotFoundError:
         result = "KEY_FILE_MISSING"
     except PermissionError:
@@ -167,10 +189,11 @@ def main():
     except Exception as error:
         result = type(error).__name__
     else:
-        result = f"FCM_ACCEPTED {int((time.monotonic() - started) * 1000)}ms"
+        result = f"FCM_ACCEPTED {elapsed_ms(started)}ms"
         print("SET VARIABLE VOIP_PUSH_SENT 1", flush=True)
         sys.stdin.readline()
-    print(f'SET VARIABLE VOIP_PUSH_RESULT "{result}"', flush=True)
+    details = "".join(f" {name}={value}" for name, value in timings.items())
+    print(f'SET VARIABLE VOIP_PUSH_RESULT "{result}{details}"', flush=True)
     sys.stdin.readline()
 
 
