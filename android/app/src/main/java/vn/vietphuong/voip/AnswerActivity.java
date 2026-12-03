@@ -44,6 +44,7 @@ public class AnswerActivity extends Activity {
     private boolean dialStarted;
     private boolean completed;
     private boolean talking;
+    private boolean showingActiveCall;
     private String historyNumber;
     private boolean historySaved;
     private long callStarted;
@@ -55,6 +56,11 @@ public class AnswerActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if ("vn.vietphuong.voip.SHOW_ACTIVE_CALL".equals(getIntent().getAction())) {
+            ActiveCallService.hide(this);
+            finish();
+            return;
+        }
         decline = getIntent().getBooleanExtra("decline", false);
         outgoing = getIntent().getStringExtra("outgoing");
         wakeId = getIntent().getStringExtra("call");
@@ -181,7 +187,9 @@ public class AnswerActivity extends Activity {
     }
 
     private void minimizeCall() {
-        if (talking && supportsMinimize()) enterPictureInPictureMode(pipParams(true));
+        if (!talking) return;
+        if (!supportsMinimize() || (!isInPictureInPictureMode()
+                && !enterPictureInPictureMode(pipParams(true)))) moveTaskToBack(true);
     }
 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
@@ -201,8 +209,10 @@ public class AnswerActivity extends Activity {
         timer.setBase(SystemClock.elapsedRealtime());
         timer.setVisibility(View.VISIBLE);
         timer.start();
+        showingActiveCall = true;
+        ActiveCallService.show(this, peer.getText().toString(), System.currentTimeMillis());
+        ((View) timer.getTag()).setVisibility(View.VISIBLE);
         if (supportsMinimize()) {
-            ((View) timer.getTag()).setVisibility(View.VISIBLE);
             setPictureInPictureParams(pipParams(true));
         }
     }
@@ -281,6 +291,7 @@ public class AnswerActivity extends Activity {
                         completed = true;
                         saveHistory(connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
                         talking = false;
+                        hideActiveCall();
                         timer.stop();
                         if (supportsMinimize()) setPictureInPictureParams(pipParams(false));
                         ((View) timer.getTag()).setVisibility(View.GONE);
@@ -323,8 +334,15 @@ public class AnswerActivity extends Activity {
         }
     }
 
+    private void hideActiveCall() {
+        if (!showingActiveCall) return;
+        showingActiveCall = false;
+        ActiveCallService.hide(this);
+    }
+
     @Override public void onDestroy() {
-        if (isFinishing()) saveHistory(connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
+        hideActiveCall();
+        if (isFinishing() && callStarted != 0) saveHistory(connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
         handler.removeCallbacksAndMessages(null);
         stopCore();
         super.onDestroy();
