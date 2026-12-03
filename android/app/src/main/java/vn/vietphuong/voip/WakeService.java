@@ -69,7 +69,7 @@ public class WakeService extends FirebaseMessagingService {
                 .setSmallIcon(android.R.drawable.sym_action_call)
                 .setContentTitle("Cuộc gọi nhỡ")
                 .setContentText("Máy lẻ " + sender + " gọi khi bạn đang bận")
-                .setContentIntent(click).setAutoCancel(true).setSilent(true).build());
+                .setContentIntent(click).setAutoCancel(true).build());
     }
 
     private void receiveChat(RemoteMessage message) {
