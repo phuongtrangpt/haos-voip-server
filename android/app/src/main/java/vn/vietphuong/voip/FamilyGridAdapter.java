@@ -25,6 +25,7 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
     private final Consumer<String> call;
     private final Runnable add;
     private int viewport;
+    private int gridWidth;
 
     FamilyGridAdapter(List<PhoneBook.Contact> contacts, int capacity, Consumer<String> call, Runnable add) {
         this.contacts = contacts;
@@ -44,8 +45,9 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
         return columns;
     }
 
-    void setViewport(int height) {
-        if (height <= 0 || height == viewport) return;
+    void setViewport(int width, int height) {
+        if (width <= 0 || height <= 0 || (width == gridWidth && height == viewport)) return;
+        gridWidth = width;
         viewport = height;
         notifyItemRangeChanged(0, getItemCount());
     }
@@ -66,10 +68,15 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
         int row = (position / columns) % rows;
         ViewGroup.MarginLayoutParams size = (ViewGroup.MarginLayoutParams) item.card.getLayoutParams();
         int rowHeight = viewport == 0 ? dp(context, 110) : viewport / rows + (row < viewport % rows ? 1 : 0);
-        size.height = Math.max(1, rowHeight - size.topMargin - size.bottomMargin);
+        int columnWidth = (gridWidth + columns - 1) / columns;
+        int squareHeight = columnWidth - size.leftMargin - size.rightMargin
+                + size.topMargin + size.bottomMargin;
+        size.height = Math.max(1, Math.max(rowHeight, squareHeight) - size.topMargin - size.bottomMargin);
         item.card.setLayoutParams(size);
 
         item.name.setTextSize(columns == 3 ? 15 : 16);
+        item.name.setBackgroundResource(rowHeight - squareHeight >= dp(context, 40)
+                ? 0 : R.drawable.family_card_scrim);
         Glide.with(item.photo).clear(item.photo);
         item.photo.setImageDrawable(null);
         if (position >= contacts.size()) {

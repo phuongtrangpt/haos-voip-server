@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
     private EditText contactNumber;
     private String editingNumber;
     private String avatarUri;
+    private android.graphics.Bitmap croppedAvatar;
     private ImageView avatarPreview;
     private static final int PICK_AVATAR = 32;
 
@@ -127,7 +128,8 @@ public class MainActivity extends Activity {
         cards.setAdapter(adapter);
         cards.setItemAnimator(null);
         cards.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                adapter.setViewport(bottom - top - cards.getPaddingTop() - cards.getPaddingBottom()));
+                adapter.setViewport(right - left - cards.getPaddingLeft() - cards.getPaddingRight(),
+                        bottom - top - cards.getPaddingTop() - cards.getPaddingBottom()));
 
         View layoutButton = family.findViewById(R.id.family_layout_menu);
         layoutButton.setOnClickListener(anchor -> {
@@ -313,6 +315,7 @@ public class MainActivity extends Activity {
         currentTab = "Sửa liên hệ";
         editingNumber = contact == null ? null : contact.number;
         avatarUri = contact == null ? "" : contact.avatar;
+        croppedAvatar = null;
         avatarPreview = new ImageView(this);
         setAvatar(avatarPreview, avatarUri);
         panel.addView(avatarPreview, new LinearLayout.LayoutParams(dp(86), dp(86)));
@@ -327,6 +330,7 @@ public class MainActivity extends Activity {
         TextView clear = action("Bỏ ảnh", 14, MUTED, BACKGROUND, 20);
         clear.setOnClickListener(view -> {
             avatarUri = "";
+            croppedAvatar = null;
             setAvatar(avatarPreview, avatarUri);
         });
         panel.addView(clear, new LinearLayout.LayoutParams(-1, dp(42)));
@@ -352,10 +356,8 @@ public class MainActivity extends Activity {
             String number = contactNumber.getText().toString().trim();
             if (name.isEmpty() || name.length() > 100 || !number.matches("[1-9][0-9]{2,5}")) {
                 Toast.makeText(this, "Nhập tên và số máy lẻ từ 3 đến 6 chữ số.", Toast.LENGTH_SHORT).show();
-            } else if (book.save(editingNumber, new PhoneBook.Contact(number, name, avatarUri))) {
-                showContacts();
             } else {
-                Toast.makeText(this, "Số này đã có trong danh bạ.", Toast.LENGTH_SHORT).show();
+                saveContactWithAvatar(number, name);
             }
         });
     }
@@ -364,13 +366,28 @@ public class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request != PICK_AVATAR || result != RESULT_OK || data == null
                 || data.getData() == null || !"Sửa liên hệ".equals(currentTab)) return;
-        Uri uri = data.getData();
+        ImageView preview = avatarPreview;
+        AvatarCrop.open(this, data.getData(), bitmap -> {
+            if (preview != avatarPreview || !"Sửa liên hệ".equals(currentTab)) return;
+            croppedAvatar = bitmap;
+            preview.setImageBitmap(bitmap);
+        });
+    }
+
+    private void saveContactWithAvatar(String number, String name) {
+        java.io.File photo = null;
         try {
-            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            avatarUri = uri.toString();
-            setAvatar(avatarPreview, avatarUri);
-        } catch (SecurityException error) {
-            Toast.makeText(this, "Không giữ được quyền đọc ảnh này. Hãy chọn ảnh khác.", Toast.LENGTH_SHORT).show();
+            if (croppedAvatar != null) photo = AvatarCrop.save(this, croppedAvatar);
+            String uri = photo == null ? avatarUri : Uri.fromFile(photo).toString();
+            if (book.save(editingNumber, new PhoneBook.Contact(number, name, uri))) {
+                croppedAvatar = null;
+                showContacts();
+                return;
+            }
+            if (photo != null) photo.delete();
+            Toast.makeText(this, "Số này đã có trong danh bạ.", Toast.LENGTH_SHORT).show();
+        } catch (java.io.IOException error) {
+            Toast.makeText(this, "Không lưu được ảnh. Hãy thử lại.", Toast.LENGTH_SHORT).show();
         }
     }
 
