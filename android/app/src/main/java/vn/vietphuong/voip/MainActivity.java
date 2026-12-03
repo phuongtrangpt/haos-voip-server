@@ -432,11 +432,6 @@ public class MainActivity extends Activity {
     private LinearLayout screen(int color) {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(color);
-        getWindow().getInsetsController().setSystemBarsAppearance(color == BACKGROUND ? 0 :
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         scroll.setFillViewport(true);
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -449,6 +444,10 @@ public class MainActivity extends Activity {
         content.setPadding(dp(22), dp(14), dp(22), dp(24));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
         setContentView(scroll);
+        int barFlags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        WindowInsetsController controller = scroll.getWindowInsetsController();
+        if (controller != null) controller.setSystemBarsAppearance(color == BACKGROUND ? 0 : barFlags, barFlags);
         scroll.requestApplyInsets();
         return content;
     }
