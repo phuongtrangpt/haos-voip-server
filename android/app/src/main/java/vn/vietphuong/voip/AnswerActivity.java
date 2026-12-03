@@ -5,6 +5,10 @@ import android.app.Activity;
 import android.content.Intent;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.net.Uri;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import com.bumptech.glide.Glide;
 import android.app.PictureInPictureParams;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
@@ -61,6 +65,8 @@ public class AnswerActivity extends Activity {
     private Chronometer timer;
     private LinearLayout controls;
     private TextView avatar;
+    private FrameLayout avatarFrame;
+    private ImageView avatarPhoto;
     private Button speakerButton;
     private Button micButton;
     private Button endButton;
@@ -158,12 +164,20 @@ public class AnswerActivity extends Activity {
                 new int[]{0xff427a99, 0xff223954});
         circle.setShape(GradientDrawable.OVAL);
         circle.setStroke(dp(2), 0xff80bbcf);
-        avatar.setBackground(circle);
-        layout.addView(avatar, new LinearLayout.LayoutParams(dp(118), dp(118)));
+        avatarFrame = new FrameLayout(this);
+        avatarFrame.setBackground(circle);
+        avatarFrame.setClipToOutline(true);
+        avatarFrame.addView(avatar, new FrameLayout.LayoutParams(-1, -1));
+        avatarPhoto = new ImageView(this);
+        avatarPhoto.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        avatarPhoto.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        avatarFrame.addView(avatarPhoto, new FrameLayout.LayoutParams(-1, -1));
+        layout.addView(avatarFrame, new LinearLayout.LayoutParams(dp(118), dp(118)));
 
         peer = label(outgoing == null ? "Cuộc gọi nội bộ" : "Máy lẻ " + outgoing, 26, 0xfff4f8fc);
         peer.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         layout.addView(peer, new LinearLayout.LayoutParams(-1, dp(55)));
+        if (outgoing != null && outgoing.matches("[1-9][0-9]{2,5}")) showPeer(outgoing);
         status = label("", 15, 0xffb9cfdf);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         layout.addView(status, new LinearLayout.LayoutParams(-1, -2));
@@ -206,6 +220,17 @@ public class AnswerActivity extends Activity {
         timer.setTag(minimize);
         setContentView(layout);
         layout.requestApplyInsets();
+    }
+
+    private void showPeer(String number) {
+        try (PhoneBook book = new PhoneBook(this)) {
+            PhoneBook.Contact contact = book.contact(number);
+            peer.setText(contact == null ? "Máy lẻ " + number : contact.name);
+            avatar.setText(number);
+            if (contact != null && !contact.avatar.isEmpty()) {
+                Glide.with(this).load(Uri.parse(contact.avatar)).centerCrop().dontAnimate().into(avatarPhoto);
+            }
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -297,7 +322,7 @@ public class AnswerActivity extends Activity {
 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
         super.onPictureInPictureModeChanged(inPip, configuration);
-        avatar.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        avatarFrame.setVisibility(inPip ? View.GONE : View.VISIBLE);
         controls.setVisibility(inPip ? View.GONE : View.VISIBLE);
         audioControls.setVisibility(!inPip && talking && !ending ? View.VISIBLE : View.GONE);
         status.setVisibility(inPip ? View.GONE : View.VISIBLE);
@@ -388,8 +413,7 @@ public class AnswerActivity extends Activity {
                     Address remoteAddress = call.getRemoteAddress();
                     String caller = remoteAddress == null ? null : remoteAddress.getUsername();
                     if (caller != null && caller.matches("[1-9][0-9]{2,5}")) {
-                        peer.setText("Máy lẻ " + caller);
-                        avatar.setText(caller);
+                        showPeer(caller);
                     }
                     if (decline) declineIncoming();
                     else if (!awaitingAnswer) acceptIncoming(call);
@@ -541,7 +565,10 @@ public class AnswerActivity extends Activity {
         if (ending) return;
         endButton.setText("Đóng");
         if (isInPictureInPictureMode()) handler.post(this::finish);
-        handler.postDelayed(this::stopCore, 1_200);
+        handler.postDelayed(() -> {
+            stopCore();
+            finish();
+        }, 1_200);
     }
 
     private void stopCallDisplay() {
