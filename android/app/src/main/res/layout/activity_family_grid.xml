@@ -32,7 +32,7 @@
                 android:id="@+id/family_sip_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:compoundDrawablePadding="7dp"
+                android:drawablePadding="7dp"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:textColor="#B8C9DA"
