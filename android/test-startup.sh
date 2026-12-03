@@ -33,6 +33,7 @@ wait_node() {
     for attempt in {1..6}; do
         if snapshot && find_node "$1"; then return 0; fi
     done
+    echo "Missing UI element: $1" >&2
     adb logcat -d AndroidRuntime:E '*:S' >&2
     return 1
 }
@@ -48,21 +49,25 @@ start_app() {
     adb shell am start -W -n "$package/.MainActivity" >/dev/null
 }
 
+echo "Verify the navigation position across tabs"
 start_app
 wait_node "Nhập số máy lẻ" >/dev/null
-nav_before=$(wait_node "Bàn phím")
+nav_before=$(wait_node "Lịch sử")
 tap_node "Chat"
 wait_node "Chưa có đoạn chat" >/dev/null
-test "$(wait_node "Bàn phím")" = "$nav_before"
+test "$(wait_node "Lịch sử")" = "$nav_before"
 tap_node "Danh bạ"
 wait_node "Chưa có liên hệ" >/dev/null
-test "$(wait_node "Bàn phím")" = "$nav_before"
+test "$(wait_node "Lịch sử")" = "$nav_before"
 tap_node "Bàn phím"
 wait_node "Nhập số máy lẻ" >/dev/null
 
 # Seed the database created by the app, then restart to verify persisted conversations.
 adb shell am force-stop "$package"
 adb exec-out run-as "$package" cat databases/phonebook.db > "$work/phonebook.db"
+if adb shell -T "run-as $package test -s databases/phonebook.db-wal"; then
+    adb exec-out run-as "$package" cat databases/phonebook.db-wal > "$work/phonebook.db-wal"
+fi
 python3 - "$work/phonebook.db" <<'PY'
 from contextlib import closing
 import sqlite3
@@ -73,6 +78,7 @@ with closing(sqlite3.connect(sys.argv[1])) as db, db:
     db.execute("INSERT INTO messages (id, peer, incoming, time, body, status) VALUES (?, ?, ?, ?, ?, ?)",
                ("smoke-test", "102", 1, 1700000000000, "Chào cả nhà!", "sent"))
 PY
+adb shell -T "run-as $package rm -f databases/phonebook.db-wal databases/phonebook.db-shm"
 adb shell -T "run-as $package sh -c 'cat > databases/phonebook.db'" < "$work/phonebook.db"
 start_app
 wait_node "Gia đình" >/dev/null
