@@ -26,6 +26,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.Switch;
 import android.widget.Toast;
 import android.widget.EditText;
@@ -60,6 +61,13 @@ public class MainActivity extends Activity {
     private boolean settingsOpen;
     private TextView numberDisplay;
     private PhoneBook book;
+    private LinearLayout shell;
+    private FrameLayout contentArea;
+    private LinearLayout tabBar;
+    private final TextView[] tabs = new TextView[4];
+    private final String[] tabNames = {"Bàn phím", "Danh bạ", "Lịch sử", "Chat"};
+    private ChatPanel chat;
+    private boolean started;
     private String currentTab = "";
     private EditText contactName;
     private EditText contactNumber;
@@ -73,9 +81,13 @@ public class MainActivity extends Activity {
         if (state != null) digits.append(state.getString("digits", ""));
         book = new PhoneBook(this);
         CallAlerts.createChannel(this);
+        createShell();
         if (state != null && state.getBoolean("settings")) showSettings();
+        else if (state != null && "Chat".equals(state.getString("tab"))) showChat(state.getString("peer"));
+        else if (state != null && "Danh bạ".equals(state.getString("tab"))) showContacts();
+        else if (state != null && "Lịch sử".equals(state.getString("tab"))) showHistory();
         else showDialer();
-        if (state == null) openIncomingCall(getIntent());
+        if (state == null) openLaunchIntent(getIntent());
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO}, 1);
         } else {
@@ -86,17 +98,20 @@ public class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString("digits", digits.toString());
         state.putBoolean("settings", settingsOpen);
+        state.putString("tab", currentTab);
+        if (chat != null) state.putString("peer", chat.peer());
         super.onSaveInstanceState(state);
     }
 
     @Override public void onBackPressed() {
-        if (settingsOpen || !currentTab.isEmpty()) showDialer();
+        if ("Chat".equals(currentTab) && chat != null && chat.backToThreads()) return;
+        if (settingsOpen || !"Bàn phím".equals(currentTab)) showDialer();
         else super.onBackPressed();
     }
 
     private void showDialer() {
         settingsOpen = false;
-        currentTab = "";
+        currentTab = "Bàn phím";
         status = null;
         pushStatus = null;
         LinearLayout screen = screen(BACKGROUND);
@@ -185,7 +200,7 @@ public class MainActivity extends Activity {
             return true;
         });
         controls.addView(erase, new LinearLayout.LayoutParams(0, -1, 1f));
-        addTabs(screen);
+
     }
 
     private void addQuickCalls(LinearLayout panel) {
@@ -205,22 +220,12 @@ public class MainActivity extends Activity {
         }
         if (suggestions.isEmpty()) return;
         panel.addView(label("Gọi nhanh", 15, MUTED, true), new LinearLayout.LayoutParams(-1, dp(36)));
-        LinearLayout band = row();
-        panel.addView(band, new LinearLayout.LayoutParams(-1, dp(56)));
         for (Map.Entry<String, PhoneBook.Contact> item : suggestions.entrySet()) {
             String number = item.getKey();
-            PhoneBook.Contact contact = item.getValue();
-            TextView quick = action(contact == null ? number : contact.name, 15, INK, KEY, 18);
-            quick.setSingleLine();
-            quick.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            quick.setPadding(dp(8), 0, dp(8), 0);
-            quick.setContentDescription("Gọi " + quick.getText());
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(50), 1);
-            size.setMargins(dp(3), 0, dp(3), 0);
-            band.addView(quick, size);
-            quick.setOnClickListener(view -> callNumber(number));
+            addPerson(panel, item.getValue(), number, "Máy lẻ " + number, () -> callNumber(number));
         }
     }
+
 
     private void refreshDigits() {
         boolean empty = digits.length() == 0;
@@ -241,22 +246,62 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void addTabs(LinearLayout panel) {
-        LinearLayout bar = row();
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, dp(48));
-        layout.topMargin = dp(10);
-        panel.addView(bar, layout);
-        String[] titles = {"Bàn phím", "Danh bạ", "Lịch sử", "Chat"};
-        Runnable[] actions = {this::showDialer, this::showContacts, this::showHistory,
-                () -> startActivity(new Intent(this, ChatActivity.class))};
-        for (int i = 0; i < titles.length; i++) {
-            TextView button = action(titles[i], 14, INK, KEY, 18);
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(42), 1);
+    private void createShell() {
+        shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(BACKGROUND);
+        shell.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            view.setPadding(safe.left, safe.top, safe.right,
+                    Math.max(safe.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom));
+            return insets;
+        });
+        contentArea = new FrameLayout(this);
+        shell.addView(contentArea, new LinearLayout.LayoutParams(-1, 0, 1));
+        tabBar = row();
+        tabBar.setBackgroundColor(0xff17263b);
+        tabBar.setPadding(dp(7), dp(6), dp(7), dp(6));
+        shell.addView(tabBar, new LinearLayout.LayoutParams(-1, dp(60)));
+        Runnable[] actions = {this::showDialer, this::showContacts, this::showHistory, () -> showChat(null)};
+        for (int i = 0; i < tabNames.length; i++) {
+            TextView button = action(tabNames[i], 13, INK, KEY, 16);
+            tabs[i] = button;
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
             size.setMargins(dp(3), 0, dp(3), 0);
-            bar.addView(button, size);
+            tabBar.addView(button, size);
             Runnable callback = actions[i];
             button.setOnClickListener(view -> callback.run());
         }
+        setContentView(shell);
+        shell.requestApplyInsets();
+    }
+
+    private void showContent(View content, int color) {
+        if (chat != null) chat.setActive(started && "Chat".equals(currentTab));
+        contentArea.removeAllViews();
+        if (content.getParent() != null) ((android.view.ViewGroup) content.getParent()).removeView(content);
+        contentArea.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        for (int i = 0; i < tabs.length; i++) {
+            boolean active = tabNames[i].equals(currentTab)
+                    || (i == 1 && "Sửa liên hệ".equals(currentTab));
+            tabs[i].setSelected(active);
+            tabs[i].setTextColor(active ? 0xff84edd1 : INK);
+            tabs[i].setBackground(surface(active ? 0xff0c1424 : KEY, 16));
+            tabs[i].setTranslationY(active ? dp(2) : 0);
+        }
+        int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+        WindowInsetsController controller = shell.getWindowInsetsController();
+        if (controller != null) controller.setSystemBarsAppearance(color == BACKGROUND ? 0 : flags, flags);
+    }
+
+    private void showChat(String peer) {
+        currentTab = "Chat";
+        settingsOpen = false;
+        pushStatus = null;
+        status = null;
+        if (chat == null) chat = new ChatPanel(this, book);
+        if (peer != null) chat.openConversation(peer);
+        showContent(chat, BACKGROUND);
     }
 
     private LinearLayout openList(String tab) {
@@ -265,7 +310,6 @@ public class MainActivity extends Activity {
         pushStatus = null;
         currentTab = tab;
         LinearLayout panel = screen(BACKGROUND);
-        addTabs(panel);
         panel.addView(label(tab, 28, INK, true), new LinearLayout.LayoutParams(-1, dp(62)));
         return panel;
     }
@@ -424,10 +468,11 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if ("Lịch sử".equals(currentTab)) showHistory();
-        else if (!settingsOpen && currentTab.isEmpty()) showDialer();
+        else if (!settingsOpen && "Bàn phím".equals(currentTab)) showDialer();
     }
 
     @Override protected void onDestroy() {
+        if (chat != null) chat.close();
         book.close();
         super.onDestroy();
     }
@@ -502,22 +547,11 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(color);
         scroll.setFillViewport(true);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
-            Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            view.setPadding(safe.left, safe.top, safe.right,
-                    Math.max(safe.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom));
-            return insets;
-        });
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(22), dp(14), dp(22), dp(24));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        setContentView(scroll);
-        int barFlags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-        WindowInsetsController controller = scroll.getWindowInsetsController();
-        if (controller != null) controller.setSystemBarsAppearance(color == BACKGROUND ? 0 : barFlags, barFlags);
-        scroll.requestApplyInsets();
+        showContent(scroll, color);
         return content;
     }
 
@@ -557,7 +591,13 @@ public class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        openIncomingCall(intent);
+        openLaunchIntent(intent);
+    }
+
+    private void openLaunchIntent(Intent intent) {
+        String peer = intent.getStringExtra("chat_peer");
+        if (peer != null && peer.matches("[1-9][0-9]{2,5}")) showChat(peer);
+        else openIncomingCall(intent);
     }
 
     private void openIncomingCall(Intent intent) {
@@ -586,11 +626,15 @@ public class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        started = true;
+        if (chat != null) chat.setActive("Chat".equals(currentTab));
         getSharedPreferences(PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(pushListener);
         refreshPushStatus();
     }
 
     @Override protected void onStop() {
+        started = false;
+        if (chat != null) chat.setActive(false);
         getSharedPreferences(PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(pushListener);
         super.onStop();
     }

@@ -1,16 +1,91 @@
 #!/usr/bin/env bash
 set -euo pipefail
 package=vn.vietphuong.voip
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 adb install -g android/app/build/outputs/apk/debug/app-debug.apk
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
-adb shell am start -W -n "$package/.MainActivity"
-for attempt in {1..8}; do
+
+snapshot() {
     adb shell uiautomator dump /sdcard/voip-start.xml >/dev/null
-    if adb shell cat /sdcard/voip-start.xml | grep -F 'text="Nhập số máy lẻ"' >/dev/null; then
-        exit 0
-    fi
-done
-adb logcat -d AndroidRuntime:E '*:S'
-exit 1
+    adb exec-out cat /sdcard/voip-start.xml > "$work/screen.xml"
+}
+
+find_node() {
+    python3 - "$work/screen.xml" "$1" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+for node in ET.parse(sys.argv[1]).iter("node"):
+    if sys.argv[2] in (node.get("text"), node.get("content-desc")):
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+        print((x1+x2)//2, (y1+y2)//2)
+        break
+else:
+    raise SystemExit(1)
+PY
+}
+
+wait_node() {
+    for attempt in {1..6}; do
+        if snapshot && find_node "$1"; then return 0; fi
+    done
+    echo "Missing UI element: $1" >&2
+    adb logcat -d AndroidRuntime:E '*:S' >&2
+    return 1
+}
+
+tap_node() {
+    local point
+    point=$(wait_node "$1")
+    read -r x y <<< "$point"
+    adb shell input tap "$x" "$y"
+}
+
+start_app() {
+    adb shell am start -W -n "$package/.MainActivity" >/dev/null
+}
+
+echo "Verify the navigation position across tabs"
+start_app
+wait_node "Nhập số máy lẻ" >/dev/null
+nav_before=$(wait_node "Lịch sử")
+tap_node "Chat"
+wait_node "Chưa có đoạn chat" >/dev/null
+test "$(wait_node "Lịch sử")" = "$nav_before"
+tap_node "Danh bạ"
+wait_node "Chưa có liên hệ" >/dev/null
+test "$(wait_node "Lịch sử")" = "$nav_before"
+tap_node "Bàn phím"
+wait_node "Nhập số máy lẻ" >/dev/null
+
+# Seed the database created by the app, then restart to verify persisted conversations.
+adb shell am force-stop "$package"
+adb exec-out run-as "$package" cat databases/phonebook.db > "$work/phonebook.db"
+if adb shell -T "run-as $package test -s databases/phonebook.db-wal"; then
+    adb exec-out run-as "$package" cat databases/phonebook.db-wal > "$work/phonebook.db-wal"
+fi
+python3 - "$work/phonebook.db" <<'PY'
+from contextlib import closing
+import sqlite3
+import sys
+
+with closing(sqlite3.connect(sys.argv[1])) as db, db:
+    db.execute("INSERT INTO contacts VALUES (?, ?, ?)", ("102", "Gia đình", ""))
+    db.execute("INSERT INTO messages (id, peer, incoming, time, body, status) VALUES (?, ?, ?, ?, ?, ?)",
+               ("smoke-test", "102", 1, 1700000000000, "Chào cả nhà!", "sent"))
+PY
+adb shell -T "run-as $package rm -f databases/phonebook.db-wal databases/phonebook.db-shm"
+adb shell -T "run-as $package sh -c 'cat > databases/phonebook.db'" < "$work/phonebook.db"
+start_app
+wait_node "Gia đình" >/dev/null
+tap_node "Chat"
+tap_node "Gia đình · 102"
+wait_node "Chào cả nhà!" >/dev/null
+tap_node "Bàn phím"
+tap_node "Chat"
+wait_node "Chào cả nhà!" >/dev/null
+echo "PASS: tabs stay fixed, quick contacts display, saved chat reloads after restart"

@@ -57,8 +57,9 @@ public class WakeService extends FirebaseMessagingService {
         String channel = "family_messages";
         manager.createNotificationChannel(new android.app.NotificationChannel(
                 channel, "Tin nhắn", android.app.NotificationManager.IMPORTANCE_DEFAULT));
-        android.content.Intent open = new android.content.Intent(this, ChatActivity.class)
-                .setData(android.net.Uri.parse("voip:chat/" + sender)).putExtra("peer", sender);
+        android.content.Intent open = new android.content.Intent(this, MainActivity.class)
+                .setData(android.net.Uri.parse("voip:chat/" + sender)).putExtra("chat_peer", sender)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
         android.app.PendingIntent click = android.app.PendingIntent.getActivity(this, 0, open,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
         manager.notify("chat-" + sender, 1, new android.app.Notification.Builder(this, channel)

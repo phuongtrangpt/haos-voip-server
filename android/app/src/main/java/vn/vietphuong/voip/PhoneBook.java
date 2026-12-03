@@ -38,7 +38,7 @@ final class PhoneBook extends SQLiteOpenHelper {
     }
 
     PhoneBook(Context context) {
-        super(context, "phonebook.db", null, 2);
+        super(context, "phonebook.db", null, 3);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -50,28 +50,49 @@ final class PhoneBook extends SQLiteOpenHelper {
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         if (oldVersion < 2) createMessages(db);
+        else if (oldVersion < 3) db.execSQL("ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'sent'");
+        db.execSQL("CREATE INDEX IF NOT EXISTS message_threads ON messages (peer, time)");
     }
 
     private void createMessages(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE messages (id TEXT PRIMARY KEY, peer TEXT NOT NULL,"
-                + " incoming INTEGER NOT NULL, time INTEGER NOT NULL, body TEXT NOT NULL)");
+                + " incoming INTEGER NOT NULL, time INTEGER NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'sent')");
+        db.execSQL("CREATE INDEX IF NOT EXISTS message_threads ON messages (peer, time)");
     }
 
     boolean saveMessage(String id, String peer, boolean incoming, String body) {
+        return saveMessage(id, peer, incoming, body, "sent");
+    }
+
+    boolean saveMessage(String id, String peer, boolean incoming, String body, String status) {
         ContentValues value = new ContentValues();
         value.put("id", id);
         value.put("peer", peer);
         value.put("incoming", incoming ? 1 : 0);
         value.put("time", System.currentTimeMillis());
         value.put("body", body);
+        value.put("status", status);
         return getWritableDatabase().insertWithOnConflict("messages", null, value,
                 SQLiteDatabase.CONFLICT_IGNORE) != -1;
     }
 
+    void markMessage(String id, String status) {
+        ContentValues value = new ContentValues();
+        value.put("status", status);
+        getWritableDatabase().update("messages", value, "id = ?", new String[]{id});
+    }
+
     Cursor messages(String peer) {
-        return getReadableDatabase().rawQuery("SELECT incoming, body, time FROM"
-                + " (SELECT incoming, body, time FROM messages WHERE peer = ? ORDER BY time DESC LIMIT 100)"
-                + " ORDER BY time", new String[]{peer});
+        return getReadableDatabase().rawQuery("SELECT incoming, body, time, status, id FROM"
+                + " (SELECT incoming, body, time, status, id, rowid AS message_row FROM messages WHERE peer = ?"
+                + " ORDER BY time DESC, rowid DESC LIMIT 100) ORDER BY time, message_row", new String[]{peer});
+    }
+
+    Cursor threads() {
+        return getReadableDatabase().rawQuery(
+                "SELECT peer, body, time, id FROM messages AS latest WHERE rowid ="
+                + " (SELECT rowid FROM messages WHERE peer = latest.peer ORDER BY time DESC, rowid DESC LIMIT 1)"
+                + " ORDER BY time DESC, rowid DESC", null);
     }
 
     List<Contact> contacts() {
