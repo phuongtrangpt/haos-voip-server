@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.provider.Settings;
+import android.provider.MediaStore;
+import android.content.ActivityNotFoundException;
 import android.app.NotificationManager;
 import android.content.ClipData;
 import android.content.Intent;
@@ -320,12 +322,7 @@ public class MainActivity extends Activity {
         panel.addView(avatarPreview, new LinearLayout.LayoutParams(dp(86), dp(86)));
         TextView choose = action("Chọn ảnh đại diện", 15, INK, KEY, 20);
         panel.addView(choose, new LinearLayout.LayoutParams(-1, dp(46)));
-        choose.setOnClickListener(view -> {
-            Intent image = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
-            image.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-            startActivityForResult(image, PICK_AVATAR);
-        });
+        choose.setOnClickListener(view -> chooseAvatar());
         TextView clear = action("Bỏ ảnh", 14, MUTED, BACKGROUND, 20);
         clear.setOnClickListener(view -> {
             avatarUri = "";
@@ -359,6 +356,25 @@ public class MainActivity extends Activity {
                 saveContactWithAvatar(number, name);
             }
         });
+    }
+
+    private void chooseAvatar() {
+        Intent[] pickers = {
+                new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"),
+                new Intent(Intent.ACTION_PICK)
+                        .setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*"),
+                new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+        };
+        for (Intent picker : pickers) {
+            try {
+                startActivityForResult(picker, PICK_AVATAR);
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // Try the next picker supported by this device.
+            }
+        }
+        Toast.makeText(this, "Máy này không có trình chọn ảnh.", Toast.LENGTH_SHORT).show();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
