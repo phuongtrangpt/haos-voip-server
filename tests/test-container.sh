@@ -34,9 +34,9 @@ network=$(docker network create --subnet 192.168.230.0/24 "voip-test-$$")
 trap 'cleanup; docker network rm "$network" >/dev/null' EXIT
 container=$(docker run -d --network "$network" --ip 192.168.230.10 "${server_mounts[@]}" voip-server-test)
 for attempt in {1..30}; do
-    if docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "pjsip show endpoints" | grep -q 'Objects found: 2'; then
+    if docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "pjsip show endpoints" | grep -F 'Objects found: 2' >/dev/null; then
         docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "module show like res_srtp.so" \
-            | grep -Eq 'res_srtp\.so[[:space:]].*Running'
+            | grep -E 'res_srtp\.so[[:space:]].*Running' >/dev/null
         docker run --rm --entrypoint python3 --network "$network" --ip 192.168.230.11 \
             -v "$PWD/tests:/tests:ro" "${client_environment[@]}" voip-server-test /tests/sip_lan.py 192.168.230.10 192.168.230.11
         exit
