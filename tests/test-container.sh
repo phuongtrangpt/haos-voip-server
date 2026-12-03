@@ -38,7 +38,7 @@ for attempt in {1..30}; do
         docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "module show like res_srtp.so" \
             | grep -E 'res_srtp\.so[[:space:]].*Running' >/dev/null
         test "$(docker exec "$container" date +%z)" = "+0700"
-        docker logs "$container" 2>&1 | grep -E '\\[[0-9-]+ [0-9:]+ \\+0700\\]' >/dev/null
+        docker logs "$container" 2>&1 | grep -E '\[[0-9-]+ [0-9:]+ \+0700\]' >/dev/null
         docker run --rm --entrypoint python3 --network "$network" --ip 192.168.230.11 \
             -v "$PWD/tests:/tests:ro" "${client_environment[@]}" voip-server-test /tests/sip_lan.py 192.168.230.10 192.168.230.11
         exit
