@@ -30,6 +30,15 @@ jobs:
       - run: gradle -p android :app:assembleDebug --stacktrace
         env:
           VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
+      - name: Allow runner access to KVM
+        run: sudo chmod a+rw /dev/kvm
+      - name: Verify APK launches on Android 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: bash android/test-startup.sh
       - uses: actions/upload-artifact@v4
         with:
           name: VoIP-Server-Android-alpha
