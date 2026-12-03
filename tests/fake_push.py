@@ -6,6 +6,11 @@ import sys
 for line in sys.stdin:
     if not line.strip():
         break
+if sys.argv[1] == "cancel":
+    target = Path("/data/cancel.tmp")
+    target.write_text(sys.argv[3])
+    target.rename("/data/cancel")
+    sys.exit(0)
 target = Path("/data/wake.tmp")
 target.write_text(sys.argv[2])
 target.rename("/data/wake")
