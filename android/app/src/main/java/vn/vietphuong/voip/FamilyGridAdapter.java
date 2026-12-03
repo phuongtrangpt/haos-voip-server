@@ -7,7 +7,6 @@ import android.view.ContextThemeWrapper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.FrameLayout;
 import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
@@ -18,7 +17,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Card> {
-    private static final int[] PASTELS = {0xffe5defc, 0xffd6f1e5, 0xfff8dfeb, 0xffdceaff};
+    private static final int[] BACKGROUNDS = {0xff31204e, 0xff272854, 0xff43204e, 0xff27203d};
     private static final int[] PORTRAITS = {0xff7358b7, 0xff397961, 0xffa34c74, 0xff496ca3};
     private final List<PhoneBook.Contact> contacts;
     private final int columns;
@@ -70,28 +69,18 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
         size.height = Math.max(1, rowHeight - size.topMargin - size.bottomMargin);
         item.card.setLayoutParams(size);
 
-        ViewGroup.LayoutParams portraitSize = item.portrait.getLayoutParams();
-        int ideal = rows == 2 ? 72 : rows == 3 ? 64 : 56;
-        portraitSize.width = portraitSize.height =
-                Math.max(dp(context, 17), Math.min(dp(context, ideal), size.height - dp(context, 48)));
-        item.portrait.setLayoutParams(portraitSize);
         item.name.setTextSize(columns == 3 ? 15 : 16);
-
         Glide.with(item.photo).clear(item.photo);
         item.photo.setImageDrawable(null);
-        int palette = position % PASTELS.length;
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(PORTRAITS[palette]);
-        item.initial.setBackground(circle);
         if (position >= contacts.size()) {
             boolean addCard = position == contacts.size();
             item.card.setCardBackgroundColor(addCard ? 0xff2d415d : 0xff1b2a40);
-            item.portrait.setVisibility(addCard ? View.VISIBLE : View.INVISIBLE);
+            item.glow.setVisibility(addCard ? View.VISIBLE : View.GONE);
+            item.name.setVisibility(addCard ? View.VISIBLE : View.GONE);
+            item.initial.setBackground(null);
             item.initial.setText(addCard ? "+" : "");
             item.name.setTextColor(0xffd5e3f6);
             item.name.setText(addCard ? "Thêm thành viên" : "");
-            item.number.setText("");
             item.card.setContentDescription(addCard ? "Thêm thành viên" : null);
             item.card.setOnClickListener(addCard ? view -> add.run() : null);
             item.card.setClickable(addCard);
@@ -101,18 +90,21 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
         }
 
         PhoneBook.Contact contact = contacts.get(position);
-        item.card.setCardBackgroundColor(PASTELS[palette]);
+        int palette = position % BACKGROUNDS.length;
+        item.card.setCardBackgroundColor(BACKGROUNDS[palette]);
+        item.initial.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[] {PORTRAITS[palette], BACKGROUNDS[palette]}));
         item.card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        item.portrait.setVisibility(View.VISIBLE);
-        item.name.setTextColor(0xff20324c);
+        item.glow.setVisibility(View.VISIBLE);
+        item.name.setVisibility(View.VISIBLE);
+        item.name.setTextColor(0xfffff8e9);
         item.name.setText(contact.name);
-        item.number.setText("Máy lẻ " + contact.number);
         String name = contact.name.trim();
         item.initial.setText(name.isEmpty() ? "?" :
                 new String(Character.toChars(Character.toUpperCase(name.codePointAt(0)))));
         if (!contact.avatar.isEmpty()) {
             Glide.with(item.photo).load(Uri.parse(contact.avatar)).centerCrop()
-                    .override(portraitSize.width, portraitSize.height).into(item.photo);
+                    .dontAnimate().into(item.photo);
         }
         item.card.setContentDescription("Gọi " + contact.name + ", máy lẻ " + contact.number);
         item.card.setOnClickListener(view -> call.accept(contact.number));
@@ -130,20 +122,18 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
 
     static final class Card extends RecyclerView.ViewHolder {
         final MaterialCardView card;
-        final FrameLayout portrait;
+        final View glow;
         final ShapeableImageView photo;
         final TextView initial;
         final TextView name;
-        final TextView number;
 
         Card(View item) {
             super(item);
             card = (MaterialCardView) item;
-            portrait = item.findViewById(R.id.family_portrait);
+            glow = item.findViewById(R.id.family_glow);
             photo = item.findViewById(R.id.family_photo);
             initial = item.findViewById(R.id.family_initial);
             name = item.findViewById(R.id.family_name);
-            number = item.findViewById(R.id.family_number);
         }
     }
 }
