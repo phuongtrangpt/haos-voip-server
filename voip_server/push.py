@@ -93,7 +93,7 @@ def main():
         result = f"FCM_ACCEPTED {int((time.monotonic() - started) * 1000)}ms"
         print("SET VARIABLE VOIP_PUSH_SENT 1", flush=True)
         sys.stdin.readline()
-    print(f"SET VARIABLE VOIP_PUSH_RESULT {result}", flush=True)
+    print(f'SET VARIABLE VOIP_PUSH_RESULT "{result}"', flush=True)
     sys.stdin.readline()
 
 
