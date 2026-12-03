@@ -102,6 +102,8 @@ public class AnswerActivity extends Activity {
         awaitingAnswer = outgoing == null && getIntent().getBooleanExtra("preview", false);
         historyNumber = outgoing;
         callStarted = System.currentTimeMillis();
+        setupStarted = SystemClock.elapsedRealtime();
+        if (outgoing != null) traceSip("OUTGOING_SCREEN_OPENED");
         createCallScreen();
         String caller = getIntent().getStringExtra("caller");
         if (outgoing == null && caller != null && caller.matches("[1-9][0-9]{2,5}")) showPeer(caller);
@@ -133,7 +135,7 @@ public class AnswerActivity extends Activity {
         }
         status.setText(awaitingAnswer ? "Cuộc gọi đến" : decline ? "Đang gửi từ chối…" : "Đang kết nối tổng đài…");
         try {
-            setupStarted = SystemClock.elapsedRealtime();
+            traceSip("SIP_SETUP_STARTED");
             configureSip();
             handler.postDelayed(() -> {
                 if (!completed && awaitingAnswer) {
@@ -262,6 +264,7 @@ public class AnswerActivity extends Activity {
     }
 
     private void acceptIncoming(Call call) {
+        traceSip("SIP_ACCEPT_CALLED");
         if (call.accept() != 0) status.setText("Không kết nối được cuộc gọi.");
     }
 
@@ -347,6 +350,7 @@ public class AnswerActivity extends Activity {
         audioControls.setVisibility(isInPictureInPictureMode() ? View.GONE : View.VISIBLE);
         updateAudioControls();
         awaitingMedia = true;
+        handler.post(this::sampleFirstRtp);
         handler.postDelayed(this::checkAudio, 5_000);
         showingActiveCall = true;
         ActiveCallService.show(this, peer.getText().toString(), System.currentTimeMillis());
@@ -364,8 +368,10 @@ public class AnswerActivity extends Activity {
         String number = preferences.getString("extension", "");
         String password = preferences.getString("password", "");
         Factory factory = Factory.instance();
+        traceSip("SIP_FACTORY_READY");
         core = factory.createCore(null, null, getApplicationContext());
         if (core == null) throw new IllegalStateException();
+        traceSip("SIP_CORE_CREATED");
         Transports transports = factory.createTransports();
         transports.setUdpPort(tls ? 0 : -1);
         transports.setTcpPort(0);
@@ -393,19 +399,23 @@ public class AnswerActivity extends Activity {
                     SipIndicator.setRegistered(c, false);
                 }
                 if (ending || completed) return;
+                if (state == RegistrationState.Progress) traceSip("SIP_REGISTER_PROGRESS");
                 if (state == RegistrationState.Ok) {
-                    Log.i("CallGiaDinh", "SIP_REGISTERED call=" + (wakeId == null ? "-" : wakeId)
-                            + " elapsedMs=" + (SystemClock.elapsedRealtime() - setupStarted));
+                    traceSip("SIP_REGISTERED");
                     if (outgoing == null) {
                         if (!awaitingAnswer) status.setText(decline ? "Đang gửi từ chối…" : "Đã đăng ký. Đang nhận cuộc gọi…");
                     } else if (!dialStarted) {
                         dialStarted = true;
                         Address destination = factory.createAddress("sip:" + outgoing + "@" + host + route);
+                        if (destination != null) traceSip("SIP_INVITE_REQUESTED");
                         active = destination == null ? null : c.inviteAddress(destination);
                         status.setText(active == null ? "Không gọi được máy lẻ." : "Đang gọi " + outgoing + "…");
                     }
                 }
-                if (state == RegistrationState.Failed) status.setText("Đăng ký SIP thất bại. Kiểm tra mạng và mật khẩu.");
+                if (state == RegistrationState.Failed) {
+                    traceSip("SIP_REGISTER_FAILED");
+                    status.setText("Đăng ký SIP thất bại. Kiểm tra mạng và mật khẩu.");
+                }
             }
 
             @Override public void onCallStateChanged(Core c, Call call, Call.State state, String message) {
@@ -422,6 +432,7 @@ public class AnswerActivity extends Activity {
                     Address address = call.getRemoteAddress();
                     historyNumber = address == null ? "" : address.getUsername();
                     active = call;
+                    traceSip("SIP_INVITE_RECEIVED");
                     Address remoteAddress = call.getRemoteAddress();
                     String caller = remoteAddress == null ? null : remoteAddress.getUsername();
                     if (caller != null && caller.matches("[1-9][0-9]{2,5}")) {
@@ -434,14 +445,14 @@ public class AnswerActivity extends Activity {
                     if (active == null) active = call;
                     if (state == Call.State.OutgoingRinging && !ending) {
                         status.setText("Đang đổ chuông…");
+                        traceSip("SIP_OUTGOING_RINGING");
                         startRingback();
                     } else if (state == Call.State.OutgoingEarlyMedia && !ending) {
                         stopRingback();
                         status.setText("Đang chờ nghe máy…");
                     } else if (state == Call.State.Connected && !ending) {
                         answered = true;
-                        Log.i("CallGiaDinh", "SIP_CONNECTED call=" + (wakeId == null ? "-" : wakeId)
-                                + " elapsedMs=" + (SystemClock.elapsedRealtime() - setupStarted));
+                        traceSip("SIP_CONNECTED");
                         stopRingback();
                         status.setText("Đang thiết lập âm thanh…");
                     } else if (state == Call.State.StreamsRunning && answered) {
@@ -465,7 +476,9 @@ public class AnswerActivity extends Activity {
         Account account = core.createAccount(params);
         if (core.addAccount(account) != 0) throw new IllegalStateException();
         core.setDefaultAccount(account);
+        traceSip("SIP_CORE_START_REQUESTED");
         if (core.start() != 0) throw new IllegalStateException();
+        traceSip("SIP_CORE_STARTED");
     }
 
     private void startRingback() {
@@ -528,6 +541,22 @@ public class AnswerActivity extends Activity {
                 || findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) != null
                 : findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) != null);
         micButton.setText(active.getMicrophoneMuted() ? "Mở mic" : "Tắt mic");
+    }
+
+    private void traceSip(String phase) {
+        Log.i("CallGiaDinh", phase + " call=" + (wakeId == null ? "-" : wakeId)
+                + " elapsedMs=" + (SystemClock.elapsedRealtime() - setupStarted));
+    }
+
+    private void sampleFirstRtp() {
+        if (!awaitingMedia || active == null || ending || completed
+                || SystemClock.elapsedRealtime() - connectedAt >= 5_000) return;
+        CallStats stats = active.getAudioStats();
+        if (stats != null && stats.getRtpPacketRecv() > 0) {
+            traceSip("SIP_RTP_FIRST_OBSERVED");
+            return;
+        }
+        handler.postDelayed(this::sampleFirstRtp, 100);
     }
 
     private void checkAudio() {
