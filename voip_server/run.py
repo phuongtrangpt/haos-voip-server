@@ -220,6 +220,7 @@ astspooldir => /var/spool/asterisk
 astrundir => {confdir}
 astlogdir => /var/log/asterisk
 """)
+    os.environ["TZ"] = "Asia/Ho_Chi_Minh"
     os.execvp("asterisk", ["asterisk", "-f", "-C", str(confdir / "asterisk.conf")])
 
 
