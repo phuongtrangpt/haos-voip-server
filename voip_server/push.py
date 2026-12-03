@@ -19,8 +19,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
-def message(token, extension, call_id):
-    return {
+def message(token, extension, call_id, caller=None):
+    payload = {
         "message": {
             "token": token,
             "data": {
@@ -30,6 +30,10 @@ def message(token, extension, call_id):
             "android": {"priority": "high", "ttl": "30s"},
         }
     }
+
+    if caller and re.fullmatch(r"[1-9][0-9]{2,5}", caller):
+        payload["message"]["data"]["caller"] = caller
+    return payload
 
 
 def firebase_access(key_file=Path("/ssl/voip-firebase.json"),
@@ -73,13 +77,13 @@ def firebase_access(key_file=Path("/ssl/voip-firebase.json"),
         return project, credentials.token
 
 
-def send(extension, call_id, cancel=False, chat=None, missed=None):
+def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None):
     options = json.loads(Path("/data/options.json").read_text())
     token = configured_push_tokens(options).get(extension)
     if not token or not re.fullmatch("[a-f0-9]{32}", call_id):
         raise ValueError("Invalid push target")
     project, access_token = firebase_access()
-    payload = message(token, extension, call_id)
+    payload = message(token, extension, call_id, caller)
     if chat is not None:
         sender, body = chat
         payload = {"message": {"token": token, "data": {
@@ -152,8 +156,8 @@ def main():
         return
     started = time.monotonic()
     try:
-        extension, call_id = sys.argv[1:]
-        send(extension, call_id)
+        extension, call_id, *caller = sys.argv[1:]
+        send(extension, call_id, caller=caller[0] if caller else None)
     except FileNotFoundError:
         result = "KEY_FILE_MISSING"
     except PermissionError:

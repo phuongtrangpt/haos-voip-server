@@ -25,31 +25,32 @@ final class CallAlerts {
         context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
     }
 
-    static void show(Context context, String call, long deadline) {
+    static void show(Context context, String call, long deadline, String caller) {
+        String number = caller != null && caller.matches("[1-9][0-9]{2,5}") ? caller : "";
         createChannel(context);
         Intent answer = new Intent(context, AnswerActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .setData(Uri.parse("voip:answer/" + call))
-                .putExtra("call", call).putExtra("deadline", deadline);
+                .putExtra("call", call).putExtra("deadline", deadline).putExtra("caller", number);
         Intent dismiss = new Intent(context, AnswerActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .setData(Uri.parse("voip:dismiss/" + call))
-                .putExtra("call", call).putExtra("deadline", deadline).putExtra("decline", true);
+                .putExtra("call", call).putExtra("deadline", deadline).putExtra("caller", number).putExtra("decline", true);
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         PendingIntent answerAction = PendingIntent.getActivity(context, 0, answer, flags);
         PendingIntent dismissAction = PendingIntent.getActivity(context, 0, dismiss, flags);
         Intent incoming = new Intent(context, AnswerActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .setData(Uri.parse("voip:ringing/" + call))
-                .putExtra("call", call).putExtra("deadline", deadline).putExtra("preview", true);
+                .putExtra("call", call).putExtra("deadline", deadline).putExtra("caller", number).putExtra("preview", true);
         PendingIntent screen = PendingIntent.getActivity(context, 0, incoming, flags);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         Notification.Builder builder = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.sym_action_call)
                 .setContentTitle("Cuộc gọi VoIP đến")
-                .setContentText("Máy lẻ nội bộ đang gọi")
+                .setContentText(number.isEmpty() ? "Máy lẻ nội bộ đang gọi" : "Máy lẻ " + number)
                 .setStyle(Notification.CallStyle.forIncomingCall(
-                        new android.app.Person.Builder().setName("Máy lẻ nội bộ").build(),
+                        new android.app.Person.Builder().setName(number.isEmpty() ? "Máy lẻ nội bộ" : "Máy lẻ " + number).build(),
                         dismissAction, answerAction))
                 .setContentIntent(screen).setCategory(Notification.CATEGORY_CALL)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)

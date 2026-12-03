@@ -32,7 +32,7 @@ class ConfigurationTest(unittest.TestCase):
         self.options.update(push_extension="102", push_device_token="test_token_102_abcdEF012345")
         dialplan = voip.render(self.options)["extensions.conf"]
         self.assertIn("exten => 101,1,Gosub(voip-claim,s,1(101,0))", dialplan)
-        self.assertIn("AGI(/push.py,102,${VOIP_CALL})", dialplan)
+        self.assertIn("AGI(/push.py,102,${VOIP_CALL},${VOIP_CALLER})", dialplan)
         self.assertIn("X-VoIP-Call", dialplan)
         self.assertNotIn(self.options["push_device_token"], dialplan)
 
@@ -40,8 +40,8 @@ class ConfigurationTest(unittest.TestCase):
         self.options.update(push_extension="101", push_device_token="test_token_101_abcdEF012345")
         self.options["extensions"][1]["push_token"] = "test_token_102_abcdEF012345"
         dialplan = voip.render(self.options)["extensions.conf"]
-        self.assertIn("AGI(/push.py,101,${VOIP_CALL})", dialplan)
-        self.assertIn("AGI(/push.py,102,${VOIP_CALL})", dialplan)
+        self.assertIn("AGI(/push.py,101,${VOIP_CALL},${VOIP_CALLER})", dialplan)
+        self.assertIn("AGI(/push.py,102,${VOIP_CALL},${VOIP_CALLER})", dialplan)
         self.assertEqual(dialplan.count("[voip-push-header]"), 1)
 
     def test_internet_uses_tls_and_requires_encrypted_media(self):

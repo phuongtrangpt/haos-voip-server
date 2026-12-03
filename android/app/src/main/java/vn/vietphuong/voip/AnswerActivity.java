@@ -103,6 +103,8 @@ public class AnswerActivity extends Activity {
         historyNumber = outgoing;
         callStarted = System.currentTimeMillis();
         createCallScreen();
+        String caller = getIntent().getStringExtra("caller");
+        if (outgoing == null && caller != null && caller.matches("[1-9][0-9]{2,5}")) showPeer(caller);
         if (wakeId != null && wakeId.matches("[a-f0-9]{32}")) {
             Log.i("CallGiaDinh", "CALL_SCREEN_OPENED call=" + wakeId + " preview=" + awaitingAnswer);
         }
@@ -376,6 +378,11 @@ public class AnswerActivity extends Activity {
             core.setMediaEncryptionMandatory(true);
         }
         if (outgoing != null) core.setRingback(null);
+        else {
+            core.getConfig().setBool("sound", "use_native_ringing", false);
+            core.setRing(null);
+            core.setRingDuringIncomingEarlyMedia(false);
+        }
         core.setVideoCaptureEnabled(false);
         core.setVideoDisplayEnabled(false);
         core.addListener(new CoreListenerStub() {

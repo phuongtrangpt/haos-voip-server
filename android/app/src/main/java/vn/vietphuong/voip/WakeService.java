@@ -46,7 +46,8 @@ public class WakeService extends FirebaseMessagingService {
             result = "Đã nhận Push nhưng quyền thông báo đang tắt.";
         } else {
             try {
-                CallAlerts.show(this, call, message.getSentTime() + CallAlerts.WINDOW_MS);
+                CallAlerts.show(this, call, message.getSentTime() + CallAlerts.WINDOW_MS,
+                        message.getData().get("caller"));
                 result = "Đã nhận Push và yêu cầu Android hiển thị thông báo.";
             } catch (RuntimeException error) {
                 result = "Đã nhận Push. Android từ chối thông báo: " + error.getClass().getSimpleName();
