@@ -24,8 +24,9 @@ class ConfigurationTest(unittest.TestCase):
         configs = voip.render(self.options)
         self.assertIn("bind=192.168.88.10:5060", configs["pjsip.conf"])
         self.assertIn("deny=0.0.0.0/0\npermit=192.168.88.0/24", configs["pjsip.conf"])
-        self.assertEqual(configs["extensions.conf"].count("exten => "), 2)
-        self.assertNotIn("exten => _", configs["extensions.conf"])
+        self.assertEqual(configs["extensions.conf"].split("[family-chat-", 1)[0].count("exten => "), 2)
+        self.assertNotIn("exten => _", configs["extensions.conf"].split("[family-chat-", 1)[0])
+        self.assertIn("message_context=family-chat-101", configs["pjsip.conf"])
 
     def test_only_selected_extension_uses_push(self):
         self.options.update(push_extension="102", push_device_token="test_token_102_abcdEF012345")

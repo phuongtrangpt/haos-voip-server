@@ -38,17 +38,40 @@ final class PhoneBook extends SQLiteOpenHelper {
     }
 
     PhoneBook(Context context) {
-        super(context, "phonebook.db", null, 1);
+        super(context, "phonebook.db", null, 2);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE contacts (number TEXT PRIMARY KEY, name TEXT NOT NULL, avatar TEXT NOT NULL)");
         db.execSQL("CREATE TABLE calls (id INTEGER PRIMARY KEY, number TEXT NOT NULL,"
                 + " incoming INTEGER NOT NULL, time INTEGER NOT NULL, seconds INTEGER NOT NULL, status TEXT NOT NULL)");
+        createMessages(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        throw new IllegalStateException("Unsupported phone book schema");
+        if (oldVersion < 2) createMessages(db);
+    }
+
+    private void createMessages(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE messages (id TEXT PRIMARY KEY, peer TEXT NOT NULL,"
+                + " incoming INTEGER NOT NULL, time INTEGER NOT NULL, body TEXT NOT NULL)");
+    }
+
+    boolean saveMessage(String id, String peer, boolean incoming, String body) {
+        ContentValues value = new ContentValues();
+        value.put("id", id);
+        value.put("peer", peer);
+        value.put("incoming", incoming ? 1 : 0);
+        value.put("time", System.currentTimeMillis());
+        value.put("body", body);
+        return getWritableDatabase().insertWithOnConflict("messages", null, value,
+                SQLiteDatabase.CONFLICT_IGNORE) != -1;
+    }
+
+    Cursor messages(String peer) {
+        return getReadableDatabase().rawQuery("SELECT incoming, body, time FROM"
+                + " (SELECT incoming, body, time FROM messages WHERE peer = ? ORDER BY time DESC LIMIT 100)"
+                + " ORDER BY time", new String[]{peer});
     }
 
     List<Contact> contacts() {

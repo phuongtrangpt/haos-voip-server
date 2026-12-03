@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Asterisk AGI sends an expiring wake message to the configured Android handset."""
 
+import base64
+import secrets
 import json
 from run import configured_push_tokens
 from pathlib import Path
@@ -27,7 +29,7 @@ def message(token, extension, call_id):
     }
 
 
-def send(extension, call_id, cancel=False):
+def send(extension, call_id, cancel=False, chat=None):
     from google.auth.transport.requests import Request as AuthRequest
     from google.oauth2 import service_account
 
@@ -44,7 +46,13 @@ def send(extension, call_id, cancel=False):
     auth_request = AuthRequest()
     credentials.refresh(lambda **kwargs: auth_request(**{**kwargs, "timeout": 4}))
     payload = message(token, extension, call_id)
-    if cancel:
+    if chat is not None:
+        sender, body = chat
+        payload = {"message": {"token": token, "data": {
+            "event": "chat_message", "extension": extension, "id": call_id,
+            "sender": sender, "body": body,
+        }, "android": {"priority": "high", "ttl": "86400s"}}}
+    elif cancel:
         payload["message"].pop("notification")
         payload["message"]["data"]["event"] = "cancel_call"
         payload["message"]["android"].pop("notification")
@@ -76,6 +84,21 @@ def main():
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=sys.stderr,
             start_new_session=True,
         )
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "chat":
+        sender, destination = sys.argv[2:]
+        if not all(re.fullmatch(r"[1-9][0-9]{2,5}", value) for value in (sender, destination)):
+            return
+        print("GET VARIABLE VOIP_CHAT_BODY", flush=True)
+        answer = sys.stdin.readline()
+        match = re.fullmatch(r"200 result=1 \(([A-Za-z0-9+/=]{1,2000})\)\s*", answer)
+        if match:
+            try:
+                body = base64.b64decode(match[1], validate=True).decode("utf-8").strip()
+                if body and len(body.encode()) <= 1000:
+                    send(destination, secrets.token_hex(16), chat=(sender, body))
+            except Exception as error:
+                print(f"VoIP chat push failed: {type(error).__name__}", file=sys.stderr)
         return
     started = time.monotonic()
     try:

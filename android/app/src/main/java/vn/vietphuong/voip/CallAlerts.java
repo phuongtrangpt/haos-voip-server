@@ -12,7 +12,7 @@ import android.media.RingtoneManager;
 
 final class CallAlerts {
     static final long WINDOW_MS = 60_000;
-    private static final String CHANNEL = "incoming_calls_ringtone";
+    static final String CHANNEL = "incoming_calls_ringtone";
 
     static void createChannel(Context context) {
         NotificationChannel channel = new NotificationChannel(

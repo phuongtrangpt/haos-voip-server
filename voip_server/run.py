@@ -83,6 +83,7 @@ rewrite_contact=yes
 {endpoint_options}
 """]
     dialplan = ["[internal]"]
+    chat_routes = []
     numbers = set()
     passwords = set()
     for account in accounts:
@@ -103,6 +104,7 @@ rewrite_contact=yes
 auth=auth-{number}
 aors={number}
 callerid=<{number}>
+message_context=family-chat-{number}
 
 [auth-{number}]
 type=auth
@@ -115,6 +117,11 @@ type=aor
 max_contacts=1
 remove_existing=yes
 qualify_frequency=60
+""")
+        chat_routes.append(f"""[family-chat-{number}]
+exten => _X.,1,Set(VOIP_CHAT_BODY=${{BASE64_ENCODE(${{MESSAGE(body)}})}})
+ same => n,AGI(/push.py,chat,{number},${{EXTEN}})
+ same => n,Hangup()
 """)
         if number in push_tokens:
             dialplan.append(push_route(number))
@@ -129,6 +136,7 @@ exten => s,1,Set(PJSIP_HEADER(add,X-VoIP-Call)=${ARG1})
 exten => s,1,AGI(/push.py,cancel,${ARG1},${ARG2})
  same => n,Return()
 """)
+    dialplan.extend(chat_routes)
     return {
         "pjsip.conf": "\n".join(pjsip),
         "extensions.conf": "\n".join(dialplan) + "\n",

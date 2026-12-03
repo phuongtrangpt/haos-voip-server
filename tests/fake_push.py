@@ -1,11 +1,21 @@
 #!/usr/bin/env python3
 """Signal wake delivery in tests without using a live FCM service."""
+import base64
+import json
+import re
 from pathlib import Path
 import sys
 
 for line in sys.stdin:
     if not line.strip():
         break
+if sys.argv[1] == "chat":
+    print("GET VARIABLE VOIP_CHAT_BODY", flush=True)
+    body = re.fullmatch(r"200 result=1 \(([^)]+)\)\s*", sys.stdin.readline())
+    target = Path("/data/chat.tmp")
+    target.write_text(json.dumps([*sys.argv[2:], base64.b64decode(body[1]).decode()]))
+    target.rename("/data/chat")
+    sys.exit(0)
 if sys.argv[1] == "cancel":
     target = Path("/data/cancel.tmp")
     target.write_text(sys.argv[3])

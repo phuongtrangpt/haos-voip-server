@@ -9,6 +9,10 @@ public class WakeService extends FirebaseMessagingService {
         String call = message.getData().get("call");
         android.content.SharedPreferences preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
         String event = message.getData().get("event");
+        if ("chat_message".equals(event)) {
+            if (extension.equals(message.getData().get("extension"))) receiveChat(message);
+            return;
+        }
         if ("cancel_call".equals(event)
                 && extension.equals(message.getData().get("extension"))
                 && call != null && call.matches("[a-f0-9]{32}")) {
@@ -38,5 +42,29 @@ public class WakeService extends FirebaseMessagingService {
         }
         preferences.edit().putString("push_status", result)
                 .putLong("push_time", System.currentTimeMillis()).apply();
+    }
+    private void receiveChat(RemoteMessage message) {
+        String sender = message.getData().get("sender");
+        String body = message.getData().get("body");
+        String id = message.getData().get("id");
+        if (sender == null || !sender.matches("[1-9][0-9]{2,5}") || body == null
+                || body.isEmpty() || body.length() > 1000 || id == null || !id.matches("[a-f0-9]{32}")) return;
+        try (PhoneBook book = new PhoneBook(this)) {
+            if (!book.saveMessage(id, sender, true, body)) return;
+        }
+        android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
+        if (!manager.areNotificationsEnabled()) return;
+        String channel = "family_messages";
+        manager.createNotificationChannel(new android.app.NotificationChannel(
+                channel, "Tin nhắn", android.app.NotificationManager.IMPORTANCE_DEFAULT));
+        android.content.Intent open = new android.content.Intent(this, ChatActivity.class)
+                .setData(android.net.Uri.parse("voip:chat/" + sender)).putExtra("peer", sender);
+        android.app.PendingIntent click = android.app.PendingIntent.getActivity(this, 0, open,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        manager.notify("chat-" + sender, 1, new android.app.Notification.Builder(this, channel)
+                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setContentTitle("Tin nhắn từ " + sender)
+                .setContentText(body).setContentIntent(click).setAutoCancel(true)
+                .setVisibility(android.app.Notification.VISIBILITY_PRIVATE).build());
     }
 }
