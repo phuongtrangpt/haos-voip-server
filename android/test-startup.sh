@@ -51,7 +51,7 @@ start_app() {
 
 echo "Verify the navigation position across tabs"
 start_app
-wait_node "Nhập số máy lẻ" >/dev/null
+wait_node "Call Gia đình" >/dev/null
 nav_before=$(wait_node "Lịch sử")
 tap_node "Chat"
 wait_node "Chưa có đoạn chat" >/dev/null
@@ -59,8 +59,8 @@ test "$(wait_node "Lịch sử")" = "$nav_before"
 tap_node "Danh bạ"
 wait_node "Chưa có liên hệ" >/dev/null
 test "$(wait_node "Lịch sử")" = "$nav_before"
-tap_node "Bàn phím"
-wait_node "Nhập số máy lẻ" >/dev/null
+tap_node "Gia đình"
+wait_node "Call Gia đình" >/dev/null
 
 # Seed the database created by the app, then restart to verify persisted conversations.
 adb shell am force-stop "$package"
@@ -74,18 +74,34 @@ import sqlite3
 import sys
 
 with closing(sqlite3.connect(sys.argv[1])) as db, db:
-    db.execute("INSERT INTO contacts VALUES (?, ?, ?)", ("102", "Gia đình", ""))
+    db.execute("INSERT INTO contacts VALUES (?, ?, ?)", ("102", "Máy bàn", ""))
     db.execute("INSERT INTO messages (id, peer, incoming, time, body, status) VALUES (?, ?, ?, ?, ?, ?)",
                ("smoke-test", "102", 1, 1700000000000, "Chào cả nhà!", "sent"))
 PY
 adb shell -T "run-as $package rm -f databases/phonebook.db-wal databases/phonebook.db-shm"
 adb shell -T "run-as $package sh -c 'cat > databases/phonebook.db'" < "$work/phonebook.db"
 start_app
-wait_node "Gia đình" >/dev/null
+wait_node "Gọi Máy bàn, máy lẻ 102" >/dev/null
+tap_node "Chọn bố cục lưới"
+tap_node "12 ô · 3 × 4"
+wait_node "Gọi Máy bàn, máy lẻ 102" >/dev/null
+adb shell am force-stop "$package"
+start_app
+tap_node "Chọn bố cục lưới"
+wait_node "12 ô · 3 × 4" >/dev/null
+adb exec-out run-as "$package" cat shared_prefs/voip.xml > "$work/prefs.xml"
+python3 - "$work/prefs.xml" <<'PYTHON'
+import sys
+import xml.etree.ElementTree as ET
+
+settings = ET.parse(sys.argv[1])
+assert settings.find("./int[@name='family_grid_capacity']").get("value") == "12"
+PYTHON
+adb shell input keyevent KEYCODE_BACK
 tap_node "Chat"
-tap_node "Gia đình · 102"
+tap_node "Máy bàn · 102"
 wait_node "Chào cả nhà!" >/dev/null
-tap_node "Bàn phím"
+tap_node "Gia đình"
 tap_node "Chat"
 wait_node "Chào cả nhà!" >/dev/null
-echo "PASS: tabs stay fixed, quick contacts display, saved chat reloads after restart"
+echo "PASS: contact grid, saved layout, fixed tabs and persisted chat"

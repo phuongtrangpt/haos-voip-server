@@ -252,6 +252,10 @@ public class AnswerActivity extends Activity {
         core.addListener(new CoreListenerStub() {
             @Override public void onAccountRegistrationStateChanged(Core c, Account account,
                     RegistrationState state, String message) {
+                if (state == RegistrationState.Ok) SipIndicator.setRegistered(c, true);
+                else if (state == RegistrationState.Failed || state == RegistrationState.Cleared) {
+                    SipIndicator.setRegistered(c, false);
+                }
                 if (state == RegistrationState.Ok) {
                     if (outgoing == null) {
                         status.setText(decline ? "Đang gửi từ chối…" : "Đã đăng ký. Đang nhận cuộc gọi…");
@@ -332,6 +336,7 @@ public class AnswerActivity extends Activity {
         if (core == null) return;
         if (active != null) active.terminate();
         active = null;
+        SipIndicator.setRegistered(core, false);
         core.stop();
         core = null;
     }

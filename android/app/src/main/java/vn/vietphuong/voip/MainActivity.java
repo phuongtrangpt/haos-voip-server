@@ -5,8 +5,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.provider.Settings;
 import android.app.NotificationManager;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.ClipboardManager;
@@ -27,6 +25,9 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.PopupMenu;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 import android.widget.Switch;
 import android.widget.Toast;
 import android.widget.EditText;
@@ -57,15 +58,14 @@ public class MainActivity extends Activity {
     private static final int INK = 0xfff4f8fc;
     private static final int MUTED = 0xffacc0d0;
     private static final int GREEN = 0xff4be192;
-    private final StringBuilder digits = new StringBuilder();
     private boolean settingsOpen;
-    private TextView numberDisplay;
+    private TextView sipStatus;
     private PhoneBook book;
     private LinearLayout shell;
     private FrameLayout contentArea;
     private LinearLayout tabBar;
     private final TextView[] tabs = new TextView[4];
-    private final String[] tabNames = {"Bàn phím", "Danh bạ", "Lịch sử", "Chat"};
+    private final String[] tabNames = {"Gia đình", "Danh bạ", "Lịch sử", "Chat"};
     private ChatPanel chat;
     private boolean started;
     private String currentTab = "";
@@ -78,7 +78,6 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null) digits.append(state.getString("digits", ""));
         book = new PhoneBook(this);
         CallAlerts.createChannel(this);
         createShell();
@@ -86,7 +85,7 @@ public class MainActivity extends Activity {
         else if (state != null && "Chat".equals(state.getString("tab"))) showChat(state.getString("peer"));
         else if (state != null && "Danh bạ".equals(state.getString("tab"))) showContacts();
         else if (state != null && "Lịch sử".equals(state.getString("tab"))) showHistory();
-        else showDialer();
+        else showFamily();
         if (state == null) openLaunchIntent(getIntent());
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO}, 1);
@@ -96,7 +95,6 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
-        state.putString("digits", digits.toString());
         state.putBoolean("settings", settingsOpen);
         state.putString("tab", currentTab);
         if (chat != null) state.putString("peer", chat.peer());
@@ -105,145 +103,62 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if ("Chat".equals(currentTab) && chat != null && chat.backToThreads()) return;
-        if (settingsOpen || !"Bàn phím".equals(currentTab)) showDialer();
+        if (settingsOpen || !"Gia đình".equals(currentTab)) showFamily();
         else super.onBackPressed();
     }
 
-    private void showDialer() {
+    private void showFamily() {
         settingsOpen = false;
-        currentTab = "Bàn phím";
+        currentTab = "Gia đình";
         status = null;
         pushStatus = null;
-        LinearLayout screen = screen(BACKGROUND);
-        LinearLayout header = row();
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.call_family_logo);
-        LinearLayout.LayoutParams logoSize = new LinearLayout.LayoutParams(dp(42), dp(42));
-        logoSize.rightMargin = dp(10);
-        header.addView(logo, logoSize);
-        TextView title = label("Call Gia đình", 23, INK, true);
-        header.addView(title, new LinearLayout.LayoutParams(0, dp(52), 1f));
-        TextView settings = action("Cài đặt", 14, INK, KEY, 22);
-        settings.setPadding(dp(16), 0, dp(16), 0);
-        settings.setOnClickListener(view -> showSettings());
-        header.addView(settings, new LinearLayout.LayoutParams(-2, dp(46)));
-        screen.addView(header);
+        View family = getLayoutInflater().inflate(R.layout.activity_family_grid, contentArea, false);
+        sipStatus = family.findViewById(R.id.family_sip_status);
+        refreshSipStatus();
 
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
-        String extension = preferences.getString("extension", "");
-        TextView identity = label(extension.isEmpty() ? "Chưa cấu hình máy lẻ" : "Máy lẻ " + extension,
-                15, MUTED, false);
-        screen.addView(identity);
-        addQuickCalls(screen);
-
-        numberDisplay = label("", 42, INK, true);
-        numberDisplay.setGravity(Gravity.CENTER);
-        numberDisplay.setSingleLine(true);
-        numberDisplay.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        LinearLayout.LayoutParams display = new LinearLayout.LayoutParams(-1, dp(100));
-        display.topMargin = dp(10);
-        screen.addView(numberDisplay, display);
-        refreshDigits();
-
-        String[] keyLetters = {"", "", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"};
-        String[] rows = {"123", "456", "789", " 0 "};
-        for (String keys : rows) {
-            LinearLayout band = row();
-            for (int i = 0; i < keys.length(); i++) {
-                char digit = keys.charAt(i);
-                LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, dp(66), 1f);
-                cell.setMargins(dp(6), dp(5), dp(6), dp(5));
-                if (digit == ' ') {
-                    band.addView(new View(this), cell);
-                    continue;
-                }
-                String text = String.valueOf(digit);
-                LinearLayout key = new LinearLayout(this);
-                key.setOrientation(LinearLayout.VERTICAL);
-                key.setGravity(Gravity.CENTER);
-                key.setBackground(surface(KEY, 30));
-                key.setContentDescription(text);
-                TextView numeral = label(text, 25, INK, true);
-                numeral.setGravity(Gravity.CENTER);
-                key.addView(numeral);
-                TextView letters = label(keyLetters[digit - '0'], 10, MUTED, true);
-                letters.setGravity(Gravity.CENTER);
-                letters.setLetterSpacing(0.14f);
-                key.addView(letters);
-                key.setOnClickListener(view -> {
-                    if (digits.length() < 6) digits.append(digit);
-                    refreshDigits();
-                });
-                band.addView(key, cell);
-            }
-            screen.addView(band);
-        }
-
-        LinearLayout controls = row();
-        LinearLayout.LayoutParams controlsLayout = new LinearLayout.LayoutParams(-1, dp(59));
-        controlsLayout.topMargin = dp(16);
-        screen.addView(controls, controlsLayout);
-        controls.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1f));
-        TextView dial = action("☎  Gọi", 20, BACKGROUND, GREEN, 32);
-        dial.setContentDescription("Gọi máy lẻ");
-        dial.setOnClickListener(view -> dial(preferences));
-        controls.addView(dial, new LinearLayout.LayoutParams(0, -1, 2f));
-        TextView erase = action("⌫", 24, INK, BACKGROUND, 26);
-        erase.setContentDescription("Xóa một chữ số. Giữ để xóa hết.");
-        erase.setOnClickListener(view -> {
-            if (digits.length() > 0) digits.deleteCharAt(digits.length() - 1);
-            refreshDigits();
-        });
-        erase.setOnLongClickListener(view -> {
-            digits.setLength(0);
-            refreshDigits();
-            return true;
-        });
-        controls.addView(erase, new LinearLayout.LayoutParams(0, -1, 1f));
-
-    }
-
-    private void addQuickCalls(LinearLayout panel) {
         List<PhoneBook.Contact> contacts = book.contacts();
-        Map<String, Integer> counts = new LinkedHashMap<>();
-        for (PhoneBook.CallEntry entry : book.history()) {
-            if (!entry.incoming && entry.number.matches("[1-9][0-9]{2,5}")) {
-                counts.merge(entry.number, 1, Integer::sum);
+        int selected = preferences.getInt("family_grid_capacity", 0);
+        int capacity = selected == 0 ? FamilyGridAdapter.autoCapacity(contacts.size()) : selected;
+        FamilyGridAdapter adapter = new FamilyGridAdapter(contacts, capacity, this::callNumber,
+                () -> editContact(null));
+        RecyclerView cards = family.findViewById(R.id.family_cards);
+        cards.setLayoutManager(new GridLayoutManager(this, adapter.columns()));
+        cards.setAdapter(adapter);
+        cards.setItemAnimator(null);
+        cards.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                adapter.setViewport(bottom - top - cards.getPaddingTop() - cards.getPaddingBottom()));
+
+        View layoutButton = family.findViewById(R.id.family_layout_menu);
+        layoutButton.setOnClickListener(anchor -> {
+            PopupMenu menu = new PopupMenu(this, anchor);
+            int[] values = {0, 4, 6, 8, 12};
+            String[] labels = {"Tự động", "4 ô · 2 × 2", "6 ô · 2 × 3", "8 ô · 2 × 4", "12 ô · 3 × 4"};
+            for (int i = 0; i < values.length; i++) {
+                menu.getMenu().add(1, values[i], i, labels[i]).setChecked(selected == values[i]);
             }
-        }
-        Map<String, PhoneBook.Contact> suggestions = new LinkedHashMap<>();
-        counts.entrySet().stream().sorted((left, right) -> Integer.compare(right.getValue(), left.getValue()))
-                .limit(3).forEach(entry -> suggestions.put(entry.getKey(), book.contact(entry.getKey())));
-        for (PhoneBook.Contact contact : contacts) {
-            if (suggestions.size() >= 3) break;
-            suggestions.putIfAbsent(contact.number, contact);
-        }
-        if (suggestions.isEmpty()) return;
-        panel.addView(label("Gọi nhanh", 15, MUTED, true), new LinearLayout.LayoutParams(-1, dp(36)));
-        for (Map.Entry<String, PhoneBook.Contact> item : suggestions.entrySet()) {
-            String number = item.getKey();
-            addPerson(panel, item.getValue(), number, "Máy lẻ " + number, () -> callNumber(number));
-        }
+            menu.getMenu().setGroupCheckable(1, true, true);
+            menu.setOnMenuItemClickListener(item -> {
+                preferences.edit().putInt("family_grid_capacity", item.getItemId()).apply();
+                showFamily();
+                return true;
+            });
+            menu.show();
+        });
+        family.findViewById(R.id.family_contacts).setOnClickListener(view -> showContacts());
+        family.findViewById(R.id.family_settings).setOnClickListener(view -> showSettings());
+        showContent(family, BACKGROUND);
     }
 
-
-    private void refreshDigits() {
-        boolean empty = digits.length() == 0;
-        numberDisplay.setText(empty ? "Nhập số máy lẻ" : digits.toString());
-        numberDisplay.setTextSize(empty ? 20 : 42);
-        numberDisplay.setTextColor(empty ? MUTED : INK);
-    }
-
-    private void dial(SharedPreferences preferences) {
-        String number = digits.toString();
-        if (preferences.getString("host", "").isEmpty()) {
-            showAccountSettings();
-            status.setText("Lưu cấu hình máy lẻ trước khi gọi.");
-        } else if (!number.matches("[1-9][0-9]{2,5}")) {
-            Toast.makeText(this, "Nhập số máy lẻ từ 3 đến 6 chữ số.", Toast.LENGTH_SHORT).show();
-        } else {
-            startActivity(new Intent(this, AnswerActivity.class).putExtra("outgoing", number));
-        }
+    private void refreshSipStatus() {
+        if (sipStatus == null || !"Gia đình".equals(currentTab)) return;
+        boolean connected = SipIndicator.isRegistered();
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(connected ? 0xff61d9a2 : 0xffe98888);
+        dot.setBounds(0, 0, dp(8), dp(8));
+        sipStatus.setCompoundDrawablesRelative(dot, null, null, null);
+        sipStatus.setText(connected ? "SIP đã đăng ký" : "SIP chờ cuộc gọi");
     }
 
     private void createShell() {
@@ -262,7 +177,7 @@ public class MainActivity extends Activity {
         tabBar.setBackgroundColor(0xff17263b);
         tabBar.setPadding(dp(7), dp(6), dp(7), dp(6));
         shell.addView(tabBar, new LinearLayout.LayoutParams(-1, dp(60)));
-        Runnable[] actions = {this::showDialer, this::showContacts, this::showHistory, () -> showChat(null)};
+        Runnable[] actions = {this::showFamily, this::showContacts, this::showHistory, () -> showChat(null)};
         for (int i = 0; i < tabNames.length; i++) {
             TextView button = action(tabNames[i], 13, INK, KEY, 16);
             tabs[i] = button;
@@ -460,15 +375,19 @@ public class MainActivity extends Activity {
     }
 
     private void callNumber(String number) {
-        digits.setLength(0);
-        digits.append(number);
-        dial(getSharedPreferences(PREFS, MODE_PRIVATE));
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (preferences.getString("host", "").isEmpty()) {
+            showAccountSettings();
+            status.setText("Lưu cấu hình máy lẻ trước khi gọi.");
+        } else if (number.matches("[1-9][0-9]{2,5}")) {
+            startActivity(new Intent(this, AnswerActivity.class).putExtra("outgoing", number));
+        }
     }
 
     @Override protected void onResume() {
         super.onResume();
         if ("Lịch sử".equals(currentTab)) showHistory();
-        else if (!settingsOpen && "Bàn phím".equals(currentTab)) showDialer();
+        else if (!settingsOpen && "Gia đình".equals(currentTab)) showFamily();
     }
 
     @Override protected void onDestroy() {
@@ -481,8 +400,8 @@ public class MainActivity extends Activity {
         settingsOpen = true;
         currentTab = "";
         LinearLayout panel = screen(BACKGROUND);
-        TextView back = action("‹  Bàn phím", 16, INK, KEY, 20);
-        back.setOnClickListener(view -> showDialer());
+        TextView back = action("‹  Gia đình", 16, INK, KEY, 20);
+        back.setOnClickListener(view -> showFamily());
         panel.addView(back, new LinearLayout.LayoutParams(dp(126), dp(46)));
         panel.addView(label("Cài đặt", 28, INK, true), new LinearLayout.LayoutParams(-1, dp(64)));
         TextView account = action("Tài khoản", 17, INK, KEY, 20);
@@ -628,6 +547,7 @@ public class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         started = true;
+        SipIndicator.observe(this::refreshSipStatus);
         if (chat != null) chat.setActive("Chat".equals(currentTab));
         getSharedPreferences(PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(pushListener);
         refreshPushStatus();
@@ -635,6 +555,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onStop() {
         started = false;
+        SipIndicator.observe(null);
         if (chat != null) chat.setActive(false);
         getSharedPreferences(PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(pushListener);
         super.onStop();
