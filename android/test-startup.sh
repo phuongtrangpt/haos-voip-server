@@ -48,7 +48,7 @@ import xml.etree.ElementTree as ET
 card = next(node for node in ET.parse(sys.argv[1]).iter("node")
             if node.get("content-desc") == "Gọi Máy bàn, máy lẻ 102")
 left, top, right, bottom = map(int, re.findall(r"\d+", card.get("bounds", "")))
-assert bottom - top >= right - left, "Family card must be square or taller"
+assert bottom - top >= right - left, f"Family card must be square or taller: {card.get('bounds')}"
 PYTHON
 }
 

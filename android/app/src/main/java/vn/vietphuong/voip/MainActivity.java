@@ -128,8 +128,7 @@ public class MainActivity extends Activity {
         cards.setAdapter(adapter);
         cards.setItemAnimator(null);
         cards.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                adapter.setViewport(right - left - cards.getPaddingLeft() - cards.getPaddingRight(),
-                        bottom - top - cards.getPaddingTop() - cards.getPaddingBottom()));
+                adapter.setViewport(bottom - top - cards.getPaddingTop() - cards.getPaddingBottom()));
 
         View layoutButton = family.findViewById(R.id.family_layout_menu);
         layoutButton.setOnClickListener(anchor -> {
