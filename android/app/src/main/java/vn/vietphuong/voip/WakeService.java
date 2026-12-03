@@ -8,11 +8,22 @@ public class WakeService extends FirebaseMessagingService {
         String extension = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getString("extension", "");
         String call = message.getData().get("call");
         android.content.SharedPreferences preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+        String event = message.getData().get("event");
+        if ("cancel_call".equals(event)
+                && extension.equals(message.getData().get("extension"))
+                && call != null && call.matches("[a-f0-9]{32}")) {
+            CallAlerts.markCancelled(this, call);
+            preferences.edit().putString("push_status", "Đã nhận tín hiệu hủy cuộc gọi.")
+                    .putLong("push_time", System.currentTimeMillis()).apply();
+            return;
+        }
         String result;
         if (!"incoming_call".equals(message.getData().get("event"))
                 || !extension.equals(message.getData().get("extension"))
                 || call == null || !call.matches("[a-f0-9]{32}")) {
             result = "Gói tin nhận được nhưng máy lẻ hoặc loại cuộc gọi không khớp.";
+        } else if (CallAlerts.wasCancelled(this, call)) {
+            result = "Tổng đài đã hủy cuộc gọi này.";
         } else if (message.getSentTime() + CallAlerts.WINDOW_MS <= System.currentTimeMillis()) {
             result = "Gói tin đã hết hạn. Kiểm tra giờ tự động trên điện thoại.";
         } else if (!getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()) {

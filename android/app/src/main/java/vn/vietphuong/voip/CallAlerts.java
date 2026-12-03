@@ -47,7 +47,27 @@ final class CallAlerts {
         context.getSystemService(NotificationManager.class).notify(call, 1, notification);
     }
 
+    static void markCancelled(Context context, String call) {
+        android.content.SharedPreferences cancellations = context.getSharedPreferences("call_cancellations", 0);
+        android.content.SharedPreferences.Editor edit = cancellations.edit();
+        long now = System.currentTimeMillis();
+        for (java.util.Map.Entry<String, ?> entry : cancellations.getAll().entrySet()) {
+            if (!(entry.getValue() instanceof Long) || (Long) entry.getValue() <= now) {
+                edit.remove(entry.getKey());
+            }
+        }
+        edit.putLong(call, now + WINDOW_MS).apply();
+        cancel(context, call);
+    }
+
+    static boolean wasCancelled(Context context, String call) {
+        return context.getSharedPreferences("call_cancellations", 0).getLong(call, 0)
+                > System.currentTimeMillis();
+    }
+
     static void cancel(Context context, String call) {
-        context.getSystemService(NotificationManager.class).cancel(call, 1);
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        notifications.cancel(call, 1);
+        notifications.cancel(call, 0);
     }
 }

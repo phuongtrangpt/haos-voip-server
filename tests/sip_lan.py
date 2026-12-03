@@ -145,7 +145,8 @@ def assert_media(caller, callee, caller_peer, callee_peer):
         assert packet[12:] == payloads[other.media], "Unexpected RTP payload"
 
 
-def call(caller, callee, push_file=None, decline=False):
+def call(caller, callee, push_file=None, decline=False, cancel_before_answer=False):
+    previous_wake = push_file.read_text() if push_file is not None and push_file.exists() else None
     for phone in (caller, callee):
         if phone.media is not None:
             phone.media.close()
@@ -164,9 +165,20 @@ def call(caller, callee, push_file=None, decline=False):
 
     if push_file is not None:
         deadline = time.monotonic() + 8
-        while not push_file.exists() and time.monotonic() < deadline:
+        while time.monotonic() < deadline and (not push_file.exists() or push_file.read_text() == previous_wake):
             time.sleep(0.05)
         expected_wake_id = push_file.read_text().strip()
+        if cancel_before_answer:
+            caller.request("CANCEL", uri, target, call_id, 2, branch=branch)
+            status, headers, _, _ = caller.response(call_id, "2 INVITE")
+            assert status.startswith("SIP/2.0 487"), status
+            caller.request("ACK", uri, header(headers, "to"), call_id, 2, branch=branch)
+            cancelled = push_file.with_name("cancel")
+            deadline = time.monotonic() + 8
+            while not cancelled.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert cancelled.read_text().strip() == expected_wake_id
+            return
         callee.register()
 
     _, incoming, offer, peer = receive(callee.signaling, lambda first, _: first.startswith("INVITE "))
@@ -205,6 +217,8 @@ def main():
     caller.register()
     push_file = os.environ.get("VOIP_TEST_PUSH_FILE")
     if push_file:
+        call(caller, callee, Path(push_file), cancel_before_answer=True)
+        print("PASS: bỏ cuộc gọi khi chưa nghe gửi hủy Push đúng mã")
         call(caller, callee, Path(push_file))
         print("PASS: đợi thiết bị đăng ký sau Push, đối chiếu mã cuộc gọi, RTP hai chiều")
     else:

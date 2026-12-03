@@ -497,6 +497,10 @@ public class MainActivity extends Activity {
         String extension = getSharedPreferences(PREFS, MODE_PRIVATE).getString("extension", "");
         if (call == null || !call.matches("[a-f0-9]{32}")
                 || !extension.equals(intent.getStringExtra("extension"))) return;
+        if (CallAlerts.wasCancelled(this, call)) {
+            Toast.makeText(this, "Người gọi đã kết thúc cuộc gọi.", Toast.LENGTH_SHORT).show();
+            return;
+        }
         long deadline;
         try {
             deadline = Long.parseLong(intent.getStringExtra("deadline"));
