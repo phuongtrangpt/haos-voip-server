@@ -23,15 +23,13 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
     private final int columns;
     private final int rows;
     private final Consumer<String> call;
-    private final Runnable add;
     private int viewport;
 
-    FamilyGridAdapter(List<PhoneBook.Contact> contacts, int capacity, Consumer<String> call, Runnable add) {
+    FamilyGridAdapter(List<PhoneBook.Contact> contacts, int capacity, Consumer<String> call) {
         this.contacts = contacts;
         columns = capacity == 12 ? 3 : 2;
         rows = capacity / columns;
         this.call = call;
-        this.add = add;
     }
 
     static int autoCapacity(int contacts) {
@@ -72,19 +70,15 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
         Glide.with(item.photo).clear(item.photo);
         item.photo.setImageDrawable(null);
         if (position >= contacts.size()) {
-            boolean addCard = position == contacts.size();
-            item.card.setCardBackgroundColor(addCard ? 0xff2d415d : 0xff1b2a40);
-            item.glow.setVisibility(addCard ? View.VISIBLE : View.GONE);
-            item.name.setVisibility(addCard ? View.VISIBLE : View.GONE);
+            item.card.setCardBackgroundColor(0xff1b2a40);
+            item.glow.setVisibility(View.GONE);
+            item.name.setVisibility(View.GONE);
             item.initial.setBackground(null);
-            item.initial.setText(addCard ? "+" : "");
-            item.name.setTextColor(0xffd5e3f6);
-            item.name.setText(addCard ? "Thêm thành viên" : "");
-            item.card.setContentDescription(addCard ? "Thêm thành viên" : null);
-            item.card.setOnClickListener(addCard ? view -> add.run() : null);
-            item.card.setClickable(addCard);
-            item.card.setImportantForAccessibility(addCard ? View.IMPORTANT_FOR_ACCESSIBILITY_YES
-                    : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            item.initial.setText("");
+            item.card.setContentDescription(null);
+            item.card.setOnClickListener(null);
+            item.card.setClickable(false);
+            item.card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             return;
         }
 

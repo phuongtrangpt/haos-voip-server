@@ -54,3 +54,8 @@ Các mốc sau gồm giao diện Ingress, lịch sử cuộc gọi, quản trị
 ## Android Push thử nghiệm
 
 [Xem cách thiết lập APK nhận cuộc gọi](android/README.md).
+
+
+## Danh bạ đồng bộ cho Call Gia đình
+
+Bản Android alpha.21 dùng add-on **Call Gia đình - Danh bạ**. Cài thêm add-on này từ cùng kho ứng dụng Home Assistant. Quản lý nhóm, ảnh và quyền đồng bộ trong giao diện add-on. [Hướng dẫn cấu hình](family_directory/DOCS.md).

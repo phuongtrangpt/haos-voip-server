@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Danh bạ · Call Gia đình</title>
+<style>
+  body { font: 16px system-ui,sans-serif; background: #141221; color: #f6f2ff; margin: 24px auto; padding: 0 16px; max-width: 760px; color-scheme: dark }
+  section, article { background: #231e35; border: 1px solid #69518d; border-radius: 16px; padding: 16px; margin: 12px 0 }
+  form { display: grid; gap: 10px; margin: 8px 0 }
+  label { display: grid; gap: 5px }
+  input, button { font: inherit; padding: 8px; border-radius: 8px; max-width: 100%; box-sizing: border-box }
+  button { width: fit-content; background: #d9c4ff; color: #211739; cursor: pointer; border: 0 }
+  img { width: 80px; height: 80px; border-radius: 12px; object-fit: cover }
+</style>
+<h1>Danh bạ gia đình</h1>
+<p>Nhập mã riêng của từng máy lẻ trong Android → Cài đặt → Đồng bộ danh bạ.</p>
+<datalist id="groups">{% for team, members in contacts | groupby('team', case_sensitive=true) %}<option value="{{ team }}">{% endfor %}</datalist>
+<section>
+  <h2>Thêm thành viên</h2>
+  <p>Dùng số máy lẻ đã tạo trong tổng đài. Ảnh sẽ được cắt vuông từ giữa khi lưu.</p>
+  <form method="post" action="./" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Số máy lẻ <input name="number" inputmode="numeric" pattern="[1-9][0-9]{2,5}" required></label>
+    <label>Nhóm <input name="team" list="groups" maxlength="60" required></label>
+    <label>Tên hiển thị <input name="name" maxlength="100" required></label>
+    <label>Ảnh đại diện <input type="file" name="avatar" accept="image/*"></label>
+    <button name="action" value="save">Lưu thành viên</button>
+  </form>
+</section>
+<h2>Thành viên</h2>
+{% for contact in contacts %}
+<article>
+  <h3>{{ contact.name }} · {{ contact.team }}</h3>
+  <label>Mã của máy {{ contact.number }} <input type="password" value="{{ contact.token }}" readonly></label>
+  <label style="display:block"><input type="checkbox" onchange="this.parentElement.previousElementSibling.querySelector('input').type=this.checked?'text':'password'"> Hiện mã</label>
+  <form method="post" action="./" onsubmit="return confirm('Đổi mã sẽ yêu cầu thiết lập lại đồng bộ trên máy này. Tiếp tục?')">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="number" value="{{ contact.number }}">
+    <button name="action" value="rotate">Đổi mã máy này</button>
+  </form>
+  {% if contact.digest %}<img src="avatar/{{ contact.digest }}" alt="Ảnh của {{ contact.name }}">{% endif %}
+  <form method="post" action="./" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="number" value="{{ contact.number }}">
+    <label>Máy lẻ {{ contact.number }} <input name="name" value="{{ contact.name }}" maxlength="100" required></label>
+    <label>Nhóm <input name="team" list="groups" value="{{ contact.team }}" maxlength="60" required></label>
+    <label>Ảnh mới <input type="file" name="avatar" accept="image/*"></label>
+    {% if contact.digest %}<label style="display:block"><input type="checkbox" name="clear" value="yes"> Bỏ ảnh hiện tại</label>{% endif %}
+    <button name="action" value="save">Lưu thay đổi</button>
+  </form>
+  <form method="post" action="./">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="number" value="{{ contact.number }}">
+    <fieldset>
+      <legend>Danh bạ được đồng bộ tới máy {{ contact.number }}</legend>
+      <label style="display:block"><input type="checkbox" name="restricted" value="yes"{% if contact.restricted %} checked{% endif %}> Chỉ đồng bộ những người được chọn bên dưới. Bỏ chọn mục này để đồng bộ cả nhóm.</label>
+      {% for member in contacts if member.team == contact.team and member.number != contact.number %}
+      <label style="display:block"><input type="checkbox" name="visible" value="{{ member.number }}"{% if member.number in grants.get(contact.number, []) %} checked{% endif %}> {{ member.name }} · {{ member.number }}</label>
+      {% endfor %}
+    </fieldset>
+    <button name="action" value="permissions">Lưu quyền đồng bộ</button>
+  </form>
+  <form method="post" action="./" onsubmit="return confirm('Xóa thành viên khỏi danh bạ trên mọi máy?')">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="number" value="{{ contact.number }}">
+    <button name="action" value="delete">Xóa khỏi danh bạ</button>
+  </form>
+</article>
+{% else %}<p>Chưa có thành viên.</p>{% endfor %}
+</html>

@@ -4,8 +4,6 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.provider.Settings;
-import android.provider.MediaStore;
-import android.content.ActivityNotFoundException;
 import android.app.NotificationManager;
 import android.content.ClipData;
 import android.content.Intent;
@@ -71,13 +69,8 @@ public class MainActivity extends Activity {
     private ChatPanel chat;
     private boolean started;
     private String currentTab = "";
-    private EditText contactName;
-    private EditText contactNumber;
-    private String editingNumber;
-    private String avatarUri;
-    private android.graphics.Bitmap croppedAvatar;
-    private ImageView avatarPreview;
-    private static final int PICK_AVATAR = 32;
+    private boolean syncingDirectory;
+    private TextView directoryStatus;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -123,8 +116,7 @@ public class MainActivity extends Activity {
         List<PhoneBook.Contact> contacts = book.contacts();
         int selected = preferences.getInt("family_grid_capacity", 0);
         int capacity = selected == 0 ? FamilyGridAdapter.autoCapacity(contacts.size()) : selected;
-        FamilyGridAdapter adapter = new FamilyGridAdapter(contacts, capacity, this::callNumber,
-                () -> editContact(null));
+        FamilyGridAdapter adapter = new FamilyGridAdapter(contacts, capacity, this::callNumber);
         RecyclerView cards = family.findViewById(R.id.family_cards);
         cards.setLayoutManager(new GridLayoutManager(this, adapter.columns()));
         cards.setAdapter(adapter);
@@ -234,24 +226,11 @@ public class MainActivity extends Activity {
 
     private void showContacts() {
         LinearLayout panel = openList("Danh bạ");
-        TextView add = action("+ Thêm liên hệ", 16, BACKGROUND, GREEN, 24);
-        panel.addView(add, new LinearLayout.LayoutParams(-1, dp(49)));
-        add.setOnClickListener(view -> editContact(null));
         List<PhoneBook.Contact> contacts = book.contacts();
         if (contacts.isEmpty()) panel.addView(label("Chưa có liên hệ", 16, MUTED, false));
         for (PhoneBook.Contact contact : contacts) {
             addPerson(panel, contact, contact.number, "Máy lẻ " + contact.number,
-                    () -> new AlertDialog.Builder(this).setTitle(contact.name)
-                            .setItems(new String[]{"Gọi " + contact.number, "Sửa liên hệ", "Xóa liên hệ"}, (dialog, item) -> {
-                                if (item == 0) callNumber(contact.number);
-                                else if (item == 1) editContact(contact);
-                                else new AlertDialog.Builder(this).setTitle("Xóa " + contact.name + "?")
-                                        .setNegativeButton("Hủy", null)
-                                        .setPositiveButton("Xóa", (confirm, button) -> {
-                                            book.delete(contact.number);
-                                            showContacts();
-                                        }).show();
-                            }).show());
+                    () -> callNumber(contact.number));
         }
     }
 
@@ -311,101 +290,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void editContact(PhoneBook.Contact contact) {
-        LinearLayout panel = openList("Danh bạ");
-        currentTab = "Sửa liên hệ";
-        editingNumber = contact == null ? null : contact.number;
-        avatarUri = contact == null ? "" : contact.avatar;
-        croppedAvatar = null;
-        avatarPreview = new ImageView(this);
-        setAvatar(avatarPreview, avatarUri);
-        panel.addView(avatarPreview, new LinearLayout.LayoutParams(dp(86), dp(86)));
-        TextView choose = action("Chọn ảnh đại diện", 15, INK, KEY, 20);
-        panel.addView(choose, new LinearLayout.LayoutParams(-1, dp(46)));
-        choose.setOnClickListener(view -> chooseAvatar());
-        TextView clear = action("Bỏ ảnh", 14, MUTED, BACKGROUND, 20);
-        clear.setOnClickListener(view -> {
-            avatarUri = "";
-            croppedAvatar = null;
-            setAvatar(avatarPreview, avatarUri);
-        });
-        panel.addView(clear, new LinearLayout.LayoutParams(-1, dp(42)));
-        contactName = new EditText(this);
-        contactName.setHint("Tên liên hệ");
-        contactName.setSingleLine();
-        contactNumber = new EditText(this);
-        contactNumber.setHint("Số máy lẻ");
-        contactNumber.setInputType(InputType.TYPE_CLASS_NUMBER);
-        for (EditText field : new EditText[]{contactName, contactNumber}) {
-            field.setTextColor(INK);
-            field.setHintTextColor(MUTED);
-            panel.addView(field);
-        }
-        if (contact != null) {
-            contactName.setText(contact.name);
-            contactNumber.setText(contact.number);
-        }
-        TextView saveContact = action("Lưu liên hệ", 16, BACKGROUND, GREEN, 23);
-        panel.addView(saveContact, new LinearLayout.LayoutParams(-1, dp(50)));
-        saveContact.setOnClickListener(view -> {
-            String name = contactName.getText().toString().trim();
-            String number = contactNumber.getText().toString().trim();
-            if (name.isEmpty() || name.length() > 100 || !number.matches("[1-9][0-9]{2,5}")) {
-                Toast.makeText(this, "Nhập tên và số máy lẻ từ 3 đến 6 chữ số.", Toast.LENGTH_SHORT).show();
-            } else {
-                saveContactWithAvatar(number, name);
-            }
-        });
-    }
-
-    private void chooseAvatar() {
-        Intent[] pickers = {
-                new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"),
-                new Intent(Intent.ACTION_PICK)
-                        .setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*"),
-                new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
-        };
-        for (Intent picker : pickers) {
-            try {
-                startActivityForResult(picker, PICK_AVATAR);
-                return;
-            } catch (ActivityNotFoundException ignored) {
-                // Try the next picker supported by this device.
-            }
-        }
-        Toast.makeText(this, "Máy này không có trình chọn ảnh.", Toast.LENGTH_SHORT).show();
-    }
-
-    @Override protected void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        if (request != PICK_AVATAR || result != RESULT_OK || data == null
-                || data.getData() == null || !"Sửa liên hệ".equals(currentTab)) return;
-        ImageView preview = avatarPreview;
-        AvatarCrop.open(this, data.getData(), bitmap -> {
-            if (preview != avatarPreview || !"Sửa liên hệ".equals(currentTab)) return;
-            croppedAvatar = bitmap;
-            preview.setImageBitmap(bitmap);
-        });
-    }
-
-    private void saveContactWithAvatar(String number, String name) {
-        java.io.File photo = null;
-        try {
-            if (croppedAvatar != null) photo = AvatarCrop.save(this, croppedAvatar);
-            String uri = photo == null ? avatarUri : Uri.fromFile(photo).toString();
-            if (book.save(editingNumber, new PhoneBook.Contact(number, name, uri))) {
-                croppedAvatar = null;
-                showContacts();
-                return;
-            }
-            if (photo != null) photo.delete();
-            Toast.makeText(this, "Số này đã có trong danh bạ.", Toast.LENGTH_SHORT).show();
-        } catch (java.io.IOException error) {
-            Toast.makeText(this, "Không lưu được ảnh. Hãy thử lại.", Toast.LENGTH_SHORT).show();
-        }
-    }
-
     private void callNumber(String number) {
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         if (preferences.getString("host", "").isEmpty()) {
@@ -418,6 +302,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        syncDirectory();
         if ("Lịch sử".equals(currentTab)) showHistory();
         else if (!settingsOpen && "Gia đình".equals(currentTab)) showFamily();
     }
@@ -439,6 +324,10 @@ public class MainActivity extends Activity {
         TextView account = action("Tài khoản", 17, INK, KEY, 20);
         account.setOnClickListener(view -> showAccountSettings());
         panel.addView(account, new LinearLayout.LayoutParams(-1, dp(56)));
+        Button directory = new Button(this);
+        directory.setText("Đồng bộ danh bạ");
+        directory.setOnClickListener(view -> showDirectorySettings());
+        panel.addView(directory);
         TextView ringtones = action("Nhạc chuông và rung", 17, INK, KEY, 20);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(56));
         size.topMargin = dp(10);
@@ -449,6 +338,102 @@ public class MainActivity extends Activity {
                     .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
                     .putExtra(Settings.EXTRA_CHANNEL_ID, CallAlerts.CHANNEL));
         });
+    }
+
+    private void showDirectorySettings() {
+        settingsOpen = true;
+        currentTab = "";
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        LinearLayout form = screen(BACKGROUND);
+        Button back = new Button(this);
+        back.setText("‹ Cài đặt");
+        back.setOnClickListener(view -> showSettings());
+        form.addView(back);
+        form.addView(label("Đồng bộ danh bạ", 26, INK, true));
+        EditText address = directoryField(form, "Địa chỉ HTTPS danh bạ", InputType.TYPE_TEXT_VARIATION_URI);
+        address.setText(preferences.getString(DirectorySync.URL_KEY, ""));
+        EditText code = directoryField(form, "Mã đồng bộ", InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        code.setText(preferences.getString(DirectorySync.TOKEN_KEY, ""));
+        Button save = new Button(this);
+        save.setText("Lưu và đồng bộ");
+        form.addView(save);
+        directoryStatus = label("", 15, MUTED, false);
+        form.addView(directoryStatus);
+        save.setOnClickListener(view -> {
+            String endpoint = address.getText().toString().trim();
+            String token = code.getText().toString().trim();
+            if (preferences.getString("extension", "").isEmpty()) {
+                directoryStatus.setText("Cài tài khoản máy lẻ trước khi đồng bộ.");
+                return;
+            }
+            if (!DirectorySync.validEndpoint(endpoint) || !token.matches("[A-Za-z0-9_-]{43}")) {
+                directoryStatus.setText("Nhập địa chỉ HTTPS và mã trong trang quản lý danh bạ.");
+                return;
+            }
+            if (!endpoint.equals(preferences.getString(DirectorySync.URL_KEY, ""))
+                    || !token.equals(preferences.getString(DirectorySync.TOKEN_KEY, ""))) {
+                book.replaceContacts(java.util.Collections.emptyList());
+                preferences.edit().putString(DirectorySync.URL_KEY, endpoint)
+                        .putString(DirectorySync.TOKEN_KEY, token).remove(DirectorySync.TAG_KEY).apply();
+            }
+            syncDirectory();
+        });
+    }
+
+    private EditText directoryField(LinearLayout form, String hint, int variation) {
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setTextColor(INK);
+        field.setHintTextColor(MUTED);
+        field.setHint(hint);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | variation);
+        form.addView(field);
+        return field;
+    }
+
+    private void syncDirectory() {
+        if (syncingDirectory) return;
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String endpoint = preferences.getString(DirectorySync.URL_KEY, "");
+        String token = preferences.getString(DirectorySync.TOKEN_KEY, "");
+        String tag = preferences.getString(DirectorySync.TAG_KEY, "");
+        String extension = preferences.getString("extension", "");
+        if (endpoint.isEmpty() || token.isEmpty() || extension.isEmpty()) return;
+
+        syncingDirectory = true;
+        if (directoryStatus != null) directoryStatus.setText("Đang đồng bộ…");
+        android.content.Context context = getApplicationContext();
+        new Thread(() -> {
+            try {
+                DirectorySync.Snapshot snapshot = DirectorySync.load(context, endpoint, token, extension, tag);
+                runOnUiThread(() -> finishDirectorySync(preferences, endpoint, token, snapshot, true, false));
+            } catch (DirectorySync.AccessDenied error) {
+                runOnUiThread(() -> finishDirectorySync(preferences, endpoint, token, null, false, true));
+            } catch (Exception error) {
+                runOnUiThread(() -> finishDirectorySync(preferences, endpoint, token, null, false, false));
+            }
+        }, "family-directory").start();
+    }
+
+    private void finishDirectorySync(SharedPreferences preferences, String endpoint, String token,
+                                     DirectorySync.Snapshot snapshot, boolean success, boolean denied) {
+        syncingDirectory = false;
+        if (isDestroyed() || isFinishing()) return;
+        if (!endpoint.equals(preferences.getString(DirectorySync.URL_KEY, ""))
+                || !token.equals(preferences.getString(DirectorySync.TOKEN_KEY, ""))) {
+            syncDirectory();
+            return;
+        }
+
+        if (snapshot != null || denied) {
+            book.replaceContacts(denied ? java.util.Collections.emptyList() : snapshot.contacts);
+            preferences.edit().putString(DirectorySync.TAG_KEY, denied ? "" : snapshot.tag).apply();
+            if ("Gia đình".equals(currentTab)) showFamily();
+            else if ("Danh bạ".equals(currentTab)) showContacts();
+        }
+        if (directoryStatus != null) directoryStatus.setText(success
+                ? "Đã đồng bộ danh bạ." : denied ? "Mã đồng bộ đã hết hiệu lực hoặc sai máy lẻ."
+                : "Chưa đồng bộ được. App vẫn dùng danh bạ đã lưu.");
     }
 
     private void showAccountSettings() {
@@ -636,6 +621,10 @@ public class MainActivity extends Activity {
             return;
         }
         SharedPreferences.Editor editor = preferences.edit();
+        if (!values[1].equals(preferences.getString("extension", ""))) {
+            editor.remove(DirectorySync.TOKEN_KEY).remove(DirectorySync.TAG_KEY);
+            book.replaceContacts(java.util.Collections.emptyList());
+        }
         for (int i = 0; i < KEYS.length; i++) editor.putString(KEYS[i], values[i]);
         editor.putBoolean("sip_tls", secureTransport.isChecked());
         editor.apply();

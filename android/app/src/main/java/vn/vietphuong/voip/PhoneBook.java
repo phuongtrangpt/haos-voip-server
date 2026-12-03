@@ -38,7 +38,7 @@ final class PhoneBook extends SQLiteOpenHelper {
     }
 
     PhoneBook(Context context) {
-        super(context, "phonebook.db", null, 4);
+        super(context, "phonebook.db", null, 5);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -49,6 +49,10 @@ final class PhoneBook extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE contacts RENAME TO local_contacts");
+            db.execSQL("CREATE TABLE contacts (number TEXT PRIMARY KEY, name TEXT NOT NULL, avatar TEXT NOT NULL)");
+        }
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE calls ADD COLUMN event_key TEXT");
             db.execSQL("CREATE UNIQUE INDEX call_events ON calls (event_key)");
@@ -115,25 +119,22 @@ final class PhoneBook extends SQLiteOpenHelper {
         }
     }
 
-    boolean save(String previousNumber, Contact contact) {
+    void replaceContacts(List<Contact> contacts) {
         SQLiteDatabase db = getWritableDatabase();
-        ContentValues values = new ContentValues();
-        values.put("number", contact.number);
-        values.put("name", contact.name);
-        values.put("avatar", contact.avatar);
         db.beginTransaction();
         try {
-            if (previousNumber != null) db.delete("contacts", "number = ?", new String[]{previousNumber});
-            if (db.insertWithOnConflict("contacts", null, values, SQLiteDatabase.CONFLICT_IGNORE) == -1) return false;
+            db.delete("contacts", null, null);
+            for (Contact contact : contacts) {
+                ContentValues values = new ContentValues();
+                values.put("number", contact.number);
+                values.put("name", contact.name);
+                values.put("avatar", contact.avatar);
+                db.insertOrThrow("contacts", null, values);
+            }
             db.setTransactionSuccessful();
-            return true;
         } finally {
             db.endTransaction();
         }
-    }
-
-    void delete(String number) {
-        getWritableDatabase().delete("contacts", "number = ?", new String[]{number});
     }
 
     List<CallEntry> history() {

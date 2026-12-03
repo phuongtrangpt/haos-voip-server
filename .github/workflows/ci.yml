@@ -16,3 +16,13 @@ jobs:
       - run: docker build -t voip-server-test voip_server
       - run: bash tests/test-container.sh
       - run: VOIP_TEST_PUSH=1 bash tests/test-container.sh
+  directory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t voip-directory-test family_directory
+      - run: |
+          docker run --rm --entrypoint python3 \
+            -v "${{ github.workspace }}/family_directory/test_server.py:/app/test_server.py:ro" \
+            voip-directory-test /app/test_server.py
