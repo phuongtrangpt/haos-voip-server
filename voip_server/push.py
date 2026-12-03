@@ -2,6 +2,11 @@
 """Asterisk AGI sends an expiring wake message to the configured Android handset."""
 
 import base64
+from datetime import timezone
+import fcntl
+import hashlib
+import math
+import os
 import secrets
 import json
 from run import configured_push_tokens
@@ -29,22 +34,53 @@ def message(token, extension, call_id):
     }
 
 
-def send(extension, call_id, cancel=False, chat=None, missed=None):
+def firebase_access(key_file=Path("/ssl/voip-firebase.json"),
+                    cache_file=Path("/run/voip-server/firebase-token.json")):
     from google.auth.transport.requests import Request as AuthRequest
     from google.oauth2 import service_account
 
+    key = key_file.read_bytes()
+    identity = hashlib.sha256(key).hexdigest()
+    # The Asterisk runtime directory is private. AGI processes share this lock and token.
+    lock_fd = os.open(cache_file.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(lock_fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            cached = json.loads(cache_file.read_text())
+            if (cached["key"] == identity and cached["expires"] > time.time() + 90
+                    and re.fullmatch("[a-z][a-z0-9-]{4,29}", cached["project"])
+                    and cached["token"]):
+                return cached["project"], cached["token"]
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+
+        credentials = service_account.Credentials.from_service_account_info(
+            json.loads(key), scopes=["https://www.googleapis.com/auth/firebase.messaging"]
+        )
+        project = credentials.project_id
+        if not re.fullmatch("[a-z][a-z0-9-]{4,29}", project or ""):
+            raise ValueError("Invalid Firebase project")
+        auth_request = AuthRequest()
+        credentials.refresh(lambda **kwargs: auth_request(**{**kwargs, "timeout": 4}))
+        if credentials.expiry is not None:
+            expiry = credentials.expiry
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            temporary = cache_file.with_suffix(".tmp")
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as output:
+                json.dump({"key": identity, "expires": math.floor(expiry.timestamp()),
+                           "project": project, "token": credentials.token}, output)
+            temporary.replace(cache_file)
+        return project, credentials.token
+
+
+def send(extension, call_id, cancel=False, chat=None, missed=None):
     options = json.loads(Path("/data/options.json").read_text())
     token = configured_push_tokens(options).get(extension)
     if not token or not re.fullmatch("[a-f0-9]{32}", call_id):
         raise ValueError("Invalid push target")
-    credentials = service_account.Credentials.from_service_account_file(
-        "/ssl/voip-firebase.json", scopes=["https://www.googleapis.com/auth/firebase.messaging"]
-    )
-    project = credentials.project_id
-    if not re.fullmatch("[a-z][a-z0-9-]{4,29}", project or ""):
-        raise ValueError("Invalid Firebase project")
-    auth_request = AuthRequest()
-    credentials.refresh(lambda **kwargs: auth_request(**{**kwargs, "timeout": 4}))
+    project, access_token = firebase_access()
     payload = message(token, extension, call_id)
     if chat is not None:
         sender, body = chat
@@ -64,7 +100,7 @@ def send(extension, call_id, cancel=False, chat=None, missed=None):
     request = Request(
         f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
         data=json.dumps(payload).encode(),
-        headers={"Authorization": f"Bearer {credentials.token}", "Content-Type": "application/json"},
+        headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
         method="POST",
     )
     with urlopen(request, timeout=4) as response:
