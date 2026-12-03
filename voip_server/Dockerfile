@@ -1,6 +1,8 @@
 ARG BUILD_FROM=alpine:3.24
 FROM ${BUILD_FROM}
-RUN apk add --no-cache asterisk asterisk-srtp python3 py3-google-auth py3-requests \
+ENV TZ=Asia/Ho_Chi_Minh
+RUN apk add --no-cache asterisk asterisk-srtp python3 py3-google-auth py3-requests tzdata \
+    && ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime \
     && test -f /usr/lib/asterisk/modules/chan_pjsip.so \
     && test -f /usr/lib/asterisk/modules/res_pjsip_registrar.so \
     && test -f /usr/lib/asterisk/modules/res_srtp.so

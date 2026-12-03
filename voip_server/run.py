@@ -146,7 +146,7 @@ exten => s,1,AGI(/push.py,cancel,${ARG1},${ARG2})
         "ari.conf": "[general]\nenabled=no\n",
         "cdr.conf": "[general]\nenable=no\n",
         "cel.conf": "[general]\nenable=no\n",
-        "logger.conf": "[logfiles]\nconsole => warning,error,notice\n",
+        "logger.conf": "[general]\ndateformat=%Y-%m-%d %H:%M:%S %z\n\n[logfiles]\nconsole => warning,error,notice\n",
         "modules.conf": """[modules]
 autoload=yes
 noload=res_pjsip_endpoint_identifier_anonymous.so
@@ -220,6 +220,7 @@ astspooldir => /var/spool/asterisk
 astrundir => {confdir}
 astlogdir => /var/log/asterisk
 """)
+    os.environ["TZ"] = "Asia/Ho_Chi_Minh"
     os.execvp("asterisk", ["asterisk", "-f", "-C", str(confdir / "asterisk.conf")])
 
 
