@@ -22,3 +22,16 @@ Giữ `lan_ip` và `lan_subnet` hiện có. Lưu cấu hình và khởi động 
 5. **Cập nhật APK.** Bản thử nghiệm ký debug trên runner. Nếu Android báo chữ ký không khớp, giữ lại các thông tin cấu hình trước khi gỡ app cũ, rồi đăng ký lại mã thiết bị sau khi cài APK mới. Mỗi máy cài cùng một bản APK. Giữ mã thiết bị và khóa Firebase riêng.
 
 Phần Android dùng SDK Linphone theo GPL-3.0-only. Mã Add-on dùng GPL-2.0-only.
+
+
+## Ký APK để cập nhật tại chỗ
+
+Các bản phân phối dùng cùng khóa ký. Trong GitHub Actions, đặt secret
+`VOIP_ANDROID_SIGNING_JSON` với nội dung tệp cấp cho quản trị viên. Secret này gồm
+keystore PKCS12 dạng Base64 và mật khẩu. Giữ bản sao riêng để khôi phục khóa ký.
+Quy trình trên nhánh `main` kiểm tra chứng chỉ và tạo artifact `Call-Gia-Dinh-signed-firebase`
+khi hai cấu hình ký và Firebase đã có. Artifact có chữ `debug` dành cho kiểm thử.
+
+Khi chuyển từ APK debug có chữ ký khác sang bản ký cố định với cùng package,
+Android yêu cầu gỡ và cài lại một lần. Nếu cùng khóa ký, các phiên bản sau có thể
+cài đè bằng trình cài đặt Android hoặc `adb install -r`.
