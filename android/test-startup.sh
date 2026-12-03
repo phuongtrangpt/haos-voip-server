@@ -38,6 +38,20 @@ wait_node() {
     return 1
 }
 
+assert_contact_card_shape() {
+    wait_node "Gọi Máy bàn, máy lẻ 102" >/dev/null
+    python3 - "$work/screen.xml" <<'PYTHON'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+card = next(node for node in ET.parse(sys.argv[1]).iter("node")
+            if node.get("content-desc") == "Gọi Máy bàn, máy lẻ 102")
+left, top, right, bottom = map(int, re.findall(r"\d+", card.get("bounds", "")))
+assert bottom - top >= right - left, f"Family card must be square or taller: {card.get('bounds')}"
+PYTHON
+}
+
 tap_node() {
     local point
     point=$(wait_node "$1")
@@ -81,10 +95,10 @@ PY
 adb shell -T "run-as $package rm -f databases/phonebook.db-wal databases/phonebook.db-shm"
 adb shell -T "run-as $package sh -c 'cat > databases/phonebook.db'" < "$work/phonebook.db"
 start_app
-wait_node "Gọi Máy bàn, máy lẻ 102" >/dev/null
+assert_contact_card_shape
 tap_node "Chọn bố cục lưới"
 tap_node "12 ô · 3 × 4"
-wait_node "Gọi Máy bàn, máy lẻ 102" >/dev/null
+assert_contact_card_shape
 adb shell am force-stop "$package"
 start_app
 tap_node "Chọn bố cục lưới"

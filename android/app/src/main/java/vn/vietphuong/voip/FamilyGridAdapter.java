@@ -68,7 +68,6 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
         int rowHeight = viewport == 0 ? dp(context, 110) : viewport / rows + (row < viewport % rows ? 1 : 0);
         size.height = Math.max(1, rowHeight - size.topMargin - size.bottomMargin);
         item.card.setLayoutParams(size);
-
         item.name.setTextSize(columns == 3 ? 15 : 16);
         Glide.with(item.photo).clear(item.photo);
         item.photo.setImageDrawable(null);
