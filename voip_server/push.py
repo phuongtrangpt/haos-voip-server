@@ -29,7 +29,7 @@ def message(token, extension, call_id):
     }
 
 
-def send(extension, call_id, cancel=False, chat=None):
+def send(extension, call_id, cancel=False, chat=None, missed=None):
     from google.auth.transport.requests import Request as AuthRequest
     from google.oauth2 import service_account
 
@@ -52,6 +52,10 @@ def send(extension, call_id, cancel=False, chat=None):
             "event": "chat_message", "extension": extension, "id": call_id,
             "sender": sender, "body": body,
         }, "android": {"priority": "high", "ttl": "86400s"}}}
+    elif missed is not None:
+        payload = {"message": {"token": token, "data": {
+            "event": "busy_missed", "extension": extension, "id": call_id, "sender": missed,
+        }, "android": {"priority": "high", "ttl": "3600s"}}}
     elif cancel:
         payload["message"].pop("notification")
         payload["message"]["data"]["event"] = "cancel_call"
@@ -69,6 +73,12 @@ def send(extension, call_id, cancel=False, chat=None):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--missed":
+        try:
+            send(sys.argv[3], secrets.token_hex(16), missed=sys.argv[2])
+        except Exception as error:
+            print(f"VoIP missed push failed: {type(error).__name__}", file=sys.stderr)
+        return
     if len(sys.argv) == 4 and sys.argv[1] == "--cancel":
         try:
             send(sys.argv[2], sys.argv[3], cancel=True)
@@ -78,6 +88,14 @@ def main():
     for line in sys.stdin:
         if not line.strip():
             break
+    if len(sys.argv) == 4 and sys.argv[1] == "missed":
+        if all(re.fullmatch(r"[1-9][0-9]{2,5}", number) for number in sys.argv[2:]):
+            subprocess.Popen(
+                [sys.executable, "/push.py", "--missed", *sys.argv[2:]],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=sys.stderr,
+                start_new_session=True,
+            )
+        return
     if len(sys.argv) == 4 and sys.argv[1] == "cancel":
         subprocess.Popen(
             [sys.executable, "/push.py", "--cancel", *sys.argv[2:]],

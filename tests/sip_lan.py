@@ -146,6 +146,31 @@ def assert_media(caller, callee, caller_peer, callee_peer):
         assert packet[12:] == payloads[other.media], "Unexpected RTP payload"
 
 
+def assert_busy(callee, receipt):
+    caller = Phone("103")
+    caller.media = udp_socket()
+    uri = f"sip:{callee.number}@{SERVER_IP}"
+    target = f"<{uri}>"
+    call_id = token()
+    headers = ["Content-Type: application/sdp"]
+    branch = caller.request("INVITE", uri, target, call_id, 1, headers, caller.sdp())
+    status, response, _, _ = caller.response(call_id, "1 INVITE")
+    assert status.startswith("SIP/2.0 401"), status
+    caller.request("ACK", uri, header(response, "to"), call_id, 1, branch=branch)
+    auth = digest(header(response, "www-authenticate"), "INVITE", uri, caller.number, caller.password)
+    branch = caller.request("INVITE", uri, target, call_id, 2, [*headers, auth], caller.sdp())
+    status, response, _, _ = caller.response(call_id, "2 INVITE")
+    assert status.startswith("SIP/2.0 486"), status
+    caller.request("ACK", uri, header(response, "to"), call_id, 2, branch=branch)
+    deadline = time.monotonic() + 8
+    while not receipt.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert json.loads(receipt.read_text()) == [caller.number, callee.number]
+    caller.signaling.close()
+    caller.media.close()
+    print("PASS: ongoing call receives no interruption, third caller gets SIP 486 and missed-call event")
+
+
 def call(caller, callee, push_file=None, decline=False, cancel_before_answer=False):
     previous_wake = push_file.read_text() if push_file is not None and push_file.exists() else None
     for phone in (caller, callee):
@@ -165,6 +190,8 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
     branch = caller.request("INVITE", uri, target, call_id, 2, [*extra, auth], caller.sdp())
 
     if push_file is not None:
+        receive(caller.signaling, lambda first, h: first.startswith("SIP/2.0 180")
+                and header(h, "call-id") == call_id)
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and (not push_file.exists() or push_file.read_text() == previous_wake):
             time.sleep(0.05)
@@ -205,10 +232,24 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
     contact = re.search(r"<([^>]+)>", header(headers, "contact"))[1]
     caller.request("ACK", contact, header(headers, "to"), call_id, 2)
     receive(callee.signaling, lambda first, _: first.startswith("ACK "))
+    if push_file is not None:
+        assert_busy(callee, push_file.with_name("missed"))
     assert_media(caller, callee, media_peer(answer), media_peer(offer))
     caller.request("BYE", contact, header(headers, "to"), call_id, 3)
     status, _, _, _ = caller.response(call_id, "3 BYE")
     assert status.startswith("SIP/2.0 200"), status
+    _, bye, _, endpoint = receive(callee.signaling, lambda first, _: first.startswith("BYE "))
+    headers = [f"Via: {value}" for value in bye["via"]]
+    names = {"from": "From", "to": "To", "call-id": "Call-ID", "cseq": "CSeq"}
+    headers.extend(f"{title}: {header(bye, name)}" for name, title in names.items())
+    send(callee.signaling, endpoint, "SIP/2.0 200 OK", headers)
+    if push_file is not None:
+        # Wait for the current call's hangup handler rather than reuse the line during teardown.
+        cancelled = push_file.with_name("cancel")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and cancelled.read_text().strip() != expected_wake_id:
+            time.sleep(0.05)
+        assert cancelled.read_text().strip() == expected_wake_id
 
 
 def verify_chat(caller, callee, receipt):

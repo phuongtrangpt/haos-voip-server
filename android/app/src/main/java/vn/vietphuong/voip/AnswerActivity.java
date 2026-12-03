@@ -238,6 +238,15 @@ public class AnswerActivity extends Activity {
             if (core.setMediaEncryption(MediaEncryption.SRTP) != 0) throw new IllegalStateException();
             core.setMediaEncryptionMandatory(true);
         }
+        if (outgoing != null) {
+            try (java.io.InputStream sound = getResources().openRawResource(R.raw.ringback)) {
+                java.nio.file.Path file = getCacheDir().toPath().resolve("ringback.wav");
+                java.nio.file.Files.copy(sound, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                core.setRingback(file.toString());
+            } catch (java.io.IOException error) {
+                android.util.Log.w("CallGiaDinh", "Could not prepare ringback sound");
+            }
+        }
         core.setVideoCaptureEnabled(false);
         core.setVideoDisplayEnabled(false);
         core.addListener(new CoreListenerStub() {
@@ -285,18 +294,20 @@ public class AnswerActivity extends Activity {
                         status.setText("Không kết nối được cuộc gọi.");
                     }
                 } else if (call.equals(active)) {
+                    if (state == Call.State.OutgoingRinging) status.setText("Đang đổ chuông…");
                     if (state == Call.State.StreamsRunning) showConnected();
                     if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
                         active = null;
                         completed = true;
-                        saveHistory(connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
+                        boolean busy = connectedAt == 0 && outgoing != null && call.getReason() == Reason.Busy;
+                        saveHistory(busy ? "Máy lẻ đang bận" : connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
                         talking = false;
                         hideActiveCall();
                         timer.stop();
                         if (supportsMinimize()) setPictureInPictureParams(pipParams(false));
                         ((View) timer.getTag()).setVisibility(View.GONE);
                         if (isInPictureInPictureMode()) handler.post(AnswerActivity.this::finish);
-                        status.setText("Cuộc gọi đã kết thúc.");
+                        status.setText(busy ? "Máy lẻ đang bận." : "Cuộc gọi đã kết thúc.");
                         handler.post(AnswerActivity.this::stopCore);
                     }
                 }
