@@ -324,6 +324,14 @@ public class MainActivity extends Activity {
         TextView account = action("Tài khoản", 17, INK, KEY, 20);
         account.setOnClickListener(view -> showAccountSettings());
         panel.addView(account, new LinearLayout.LayoutParams(-1, dp(56)));
+        if (Build.VERSION.SDK_INT >= 34) {
+            Button fullscreen = new Button(this);
+            fullscreen.setText("Cuộc gọi toàn màn hình");
+            fullscreen.setOnClickListener(view -> startActivity(new Intent(
+                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:" + getPackageName()))));
+            panel.addView(fullscreen);
+        }
         Button directory = new Button(this);
         directory.setText("Đồng bộ danh bạ");
         directory.setOnClickListener(view -> showDirectorySettings());

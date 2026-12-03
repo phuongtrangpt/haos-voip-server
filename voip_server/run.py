@@ -225,6 +225,7 @@ def push_route(extension):
     return f"""exten => {extension},1,Set(VOIP_CALL=${{MD5(${{UNIQUEID}}-${{RAND(100000,999999)}})}})
  same => n,Gosub(voip-claim,s,1({extension},1,${{VOIP_CALL}}))
  same => n,Ringing()
+ same => n,Set(VOIP_DEADLINE=$[${{EPOCH}} + 60])
  same => n,Set(VOIP_BASE=${{SHA1(contact:${{PJSIP_DIAL_CONTACTS({extension})}})}})
  same => n,Set(VOIP_PUSH_SENT=0)
  same => n,Set(VOIP_PUSH_RESULT=AGI_NO_RESULT)
@@ -240,8 +241,11 @@ def push_route(extension):
  same => n,Set(VOIP_TRIES=$[${{VOIP_TRIES}} + 1])
  same => n,EndWhile()
  same => n,Hangup(19)
- same => n(dial),Dial(PJSIP/{extension},8,b(voip-push-header^s^1(${{VOIP_CALL}})))
+ same => n(dial),Set(VOIP_RING_LEFT=$[${{VOIP_DEADLINE}} - ${{EPOCH}}])
+ same => n,GotoIf($[${{VOIP_RING_LEFT}} <= 0]?expired)
+ same => n,Dial(PJSIP/{extension},${{VOIP_RING_LEFT}},b(voip-push-header^s^1(${{VOIP_CALL}})))
  same => n,Hangup()
+ same => n(expired),Hangup(19)
 """
 
 

@@ -23,13 +23,11 @@ def message(token, extension, call_id):
     return {
         "message": {
             "token": token,
-            "notification": {"title": "Cuộc gọi VoIP đến", "body": "Chạm để nghe cuộc gọi."},
             "data": {
                 "event": "incoming_call", "extension": extension, "call": call_id,
                 "deadline": str(int(time.time() * 1000) + 60_000),
             },
-            "android": {"priority": "high", "ttl": "12s",
-                        "notification": {"channel_id": "incoming_calls_ringtone", "tag": call_id}},
+            "android": {"priority": "high", "ttl": "30s"},
         }
     }
 
@@ -93,9 +91,7 @@ def send(extension, call_id, cancel=False, chat=None, missed=None):
             "event": "busy_missed", "extension": extension, "id": call_id, "sender": missed,
         }, "android": {"priority": "high", "ttl": "3600s"}}}
     elif cancel:
-        payload["message"].pop("notification")
         payload["message"]["data"]["event"] = "cancel_call"
-        payload["message"]["android"].pop("notification")
         payload["message"]["android"]["ttl"] = "30s"
     request = Request(
         f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
