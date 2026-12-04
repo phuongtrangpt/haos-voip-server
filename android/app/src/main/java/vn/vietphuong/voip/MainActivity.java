@@ -7,6 +7,7 @@ import android.provider.Settings;
 import android.app.NotificationManager;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.ClipboardManager;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
