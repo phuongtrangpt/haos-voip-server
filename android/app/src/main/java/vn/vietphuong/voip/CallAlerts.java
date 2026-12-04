@@ -49,12 +49,17 @@ final class CallAlerts {
                 .setSmallIcon(android.R.drawable.sym_action_call)
                 .setContentTitle("Cuộc gọi VoIP đến")
                 .setContentText(number.isEmpty() ? "Máy lẻ nội bộ đang gọi" : "Máy lẻ " + number)
-                .setStyle(Notification.CallStyle.forIncomingCall(
-                        new android.app.Person.Builder().setName(number.isEmpty() ? "Máy lẻ nội bộ" : "Máy lẻ " + number).build(),
-                        dismissAction, answerAction))
                 .setContentIntent(screen).setCategory(Notification.CATEGORY_CALL)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setTimeoutAfter(Math.max(1, deadline - System.currentTimeMillis()));
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setStyle(Notification.CallStyle.forIncomingCall(
+                    new android.app.Person.Builder().setName(number.isEmpty()
+                            ? "Máy lẻ nội bộ" : "Máy lẻ " + number).build(), dismissAction, answerAction));
+        } else {
+            builder.addAction(new Notification.Action.Builder(null, "Từ chối", dismissAction).build());
+            builder.addAction(new Notification.Action.Builder(null, "Nghe máy", answerAction).build());
+        }
         boolean fullscreen = Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent();
         if (fullscreen) {
             builder.setFullScreenIntent(screen, true);

@@ -31,16 +31,16 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - run: gradle -p android :app:assembleDebug --stacktrace
+      - run: gradle -p android :app:assembleDebug :app:lintDebug :app:testDebugUnitTest --stacktrace
         env:
           VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
       - name: Build the previous APK for upgrade testing
         if: matrix.api == 35
         run: |
-          git fetch --no-tags --depth=1 origin f163e19221019abdd74791dd6ef8835cb2a466d4
-          git worktree add --detach "$RUNNER_TEMP/voip-alpha28" FETCH_HEAD
-          gradle -p "$RUNNER_TEMP/voip-alpha28/android" :app:assembleDebug --stacktrace
-          cp "$RUNNER_TEMP/voip-alpha28/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/voip-previous.apk"
+          git fetch --no-tags --depth=1 origin b35cb61f9754e86c7705ff9c94d38a137a6a831d
+          git worktree add --detach "$RUNNER_TEMP/voip-alpha29" FETCH_HEAD
+          gradle -p "$RUNNER_TEMP/voip-alpha29/android" :app:assembleDebug --stacktrace
+          cp "$RUNNER_TEMP/voip-alpha29/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/voip-previous.apk"
         env:
           VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
       - name: Verify embedded Firebase configuration
@@ -68,7 +68,7 @@ jobs:
           PY
       - name: Sign APK with the update key
         id: signing
-        if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/codex/android10-alpha29')
+        if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/codex/android-upgrade')
         env:
           VOIP_ANDROID_SIGNING_JSON: ${{ secrets.VOIP_ANDROID_SIGNING_JSON }}
         run: |
@@ -91,14 +91,33 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash android/test-startup.sh "${{ matrix.api == 35 && format('{0}/voip-previous.apk', runner.temp) || '' }}"
-      - name: Prepare signed alpha.29 APK
+      - name: Prepare signed alpha.30 APK
         if: matrix.api == 35 && steps.signing.outputs.signed == 'true'
         run: |
           test "${{ steps.firebase.outputs.suffix }}" = "-firebase"
-          cp android/app/build/outputs/apk/debug/app-debug.apk Call-Gia-Dinh-alpha.29.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk Call-Gia-Dinh-alpha.30.apk
       - uses: actions/upload-artifact@v4
         if: matrix.api == 35 && steps.signing.outputs.signed == 'true'
         with:
-          name: Call-Gia-Dinh-alpha.29-signed-firebase
-          path: Call-Gia-Dinh-alpha.29.apk
+          name: Call-Gia-Dinh-alpha.30-signed-firebase
+          path: Call-Gia-Dinh-alpha.30.apk
           if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/android-upgrade'
+    needs: apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Call-Gia-Dinh-alpha.30-signed-firebase
+      - name: Publish signed Android prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          gh release create android-v0.1.0-alpha.30 Call-Gia-Dinh-alpha.30.apk \
+            --target "$RELEASE_SHA" --prerelease --title "Call Gia đình 0.1.0-alpha.30" \
+            --notes "Trung tâm quyền Android tiếng Việt, biểu tượng điều khiển cuộc gọi, chọn nguồn âm thanh và bàn phím DTMF. Âm chờ gọi đi dùng luồng đàm thoại. Giữ Android 10 trở lên và khóa ký cập nhật. CI kiểm tra khởi chạy trên API 29/30/35 và cài đè alpha.29 trên API 35. Cần kiểm tra FCM, Bluetooth hai chiều, im lặng, mạng yếu và khóa màn hình trên thiết bị thật."

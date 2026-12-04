@@ -58,7 +58,8 @@ public class MainActivity extends Activity {
     private static final int INK = 0xfff4f8fc;
     private static final int MUTED = 0xffacc0d0;
     private static final int GREEN = 0xff4be192;
-    private enum SettingsPage { NONE, ROOT, DIRECTORY, ACCOUNT }
+    private enum SettingsPage { NONE, ROOT, DIRECTORY, ACCOUNT, PERMISSIONS }
+    private PermissionSettings permissions;
     private SettingsPage settingsPage = SettingsPage.NONE;
     private static final int[] ACCOUNT_FIELD_IDS = {
             R.id.account_host, R.id.account_extension, R.id.account_password,
@@ -82,20 +83,17 @@ public class MainActivity extends Activity {
         book = new PhoneBook(this);
         CallAlerts.createChannel(this);
         createShell();
+        permissions = new PermissionSettings(this);
         String page = state == null ? "" : state.getString("settings_page", "");
         if (SettingsPage.DIRECTORY.name().equals(page)) showDirectorySettings();
         else if (SettingsPage.ACCOUNT.name().equals(page)) showAccountSettings();
+        else if (SettingsPage.PERMISSIONS.name().equals(page)) showPermissionSettings();
         else if (SettingsPage.ROOT.name().equals(page) || (state != null && state.getBoolean("settings"))) showSettings();
         else if (state != null && "Chat".equals(state.getString("tab"))) showChat(state.getString("peer"));
         else if (state != null && "Danh bạ".equals(state.getString("tab"))) showContacts();
         else if (state != null && "Lịch sử".equals(state.getString("tab"))) showHistory();
         else showFamily();
         if (state == null) openLaunchIntent(getIntent());
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO}, 1);
-        } else {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
-        }
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -107,7 +105,8 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if ("Chat".equals(currentTab) && chat != null && chat.backToThreads()) return;
-        if (settingsPage == SettingsPage.DIRECTORY || settingsPage == SettingsPage.ACCOUNT) showSettings();
+        if (settingsPage == SettingsPage.DIRECTORY || settingsPage == SettingsPage.ACCOUNT
+                || settingsPage == SettingsPage.PERMISSIONS) showSettings();
         else if (settingsPage == SettingsPage.ROOT || !"Gia đình".equals(currentTab)) showFamily();
         else super.onBackPressed();
     }
@@ -317,6 +316,10 @@ public class MainActivity extends Activity {
         if (preferences.getString("host", "").isEmpty()) {
             showAccountSettings();
             status.setText("Lưu cấu hình máy lẻ trước khi gọi.");
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            showPermissionSettings();
+            android.widget.Toast.makeText(this, "Cấp quyền micro trước khi gọi.", android.widget.Toast.LENGTH_LONG).show();
         } else if (number.matches("[1-9][0-9]{2,5}")) {
             startActivity(new Intent(this, AnswerActivity.class).putExtra("outgoing", number));
         }
@@ -325,6 +328,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         syncDirectory();
+        refreshPermissionSettings();
         if ("Lịch sử".equals(currentTab)) showHistory();
         else if (settingsPage == SettingsPage.NONE && "Gia đình".equals(currentTab)) showFamily();
     }
@@ -346,14 +350,9 @@ public class MainActivity extends Activity {
         TextView account = action("Tài khoản", 17, INK, KEY, 20);
         account.setOnClickListener(view -> showAccountSettings());
         panel.addView(account, new LinearLayout.LayoutParams(-1, dp(56)));
-        if (Build.VERSION.SDK_INT >= 34) {
-            Button fullscreen = new Button(this);
-            fullscreen.setText("Cuộc gọi toàn màn hình");
-            fullscreen.setOnClickListener(view -> startActivity(new Intent(
-                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                    Uri.parse("package:" + getPackageName()))));
-            panel.addView(fullscreen);
-        }
+        TextView access = action("Quyền ứng dụng", 17, INK, KEY, 20);
+        access.setOnClickListener(view -> showPermissionSettings());
+        panel.addView(access, new LinearLayout.LayoutParams(-1, dp(56)));
         Button directory = new Button(this);
         directory.setText("Đồng bộ danh bạ");
         directory.setOnClickListener(view -> showDirectorySettings());
@@ -368,6 +367,33 @@ public class MainActivity extends Activity {
                     .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
                     .putExtra(Settings.EXTRA_CHANNEL_ID, CallAlerts.CHANNEL));
         });
+    }
+
+    private void showPermissionSettings() {
+        settingsPage = SettingsPage.PERMISSIONS;
+        currentTab = "";
+        LinearLayout panel = screen(BACKGROUND);
+        TextView back = action("‹  Cài đặt", 16, INK, KEY, 20);
+        back.setOnClickListener(view -> showSettings());
+        panel.addView(back, new LinearLayout.LayoutParams(dp(126), dp(48)));
+        panel.addView(label("Quyền ứng dụng", 25, INK, true));
+        panel.addView(label("Nếu thiếu quyền thông báo hoặc toàn màn hình, Android có thể không báo cuộc gọi đúng cách khi khóa máy.",
+                15, MUTED, false));
+        permissions.render(panel);
+    }
+
+    void refreshPermissionSettings() {
+        if (settingsPage == SettingsPage.PERMISSIONS) showPermissionSettings();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        permissions.finish(request);
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        super.onRequestPermissionsResult(request, names, results);
+        permissions.finish(request);
     }
 
     private void showDirectorySettings() {

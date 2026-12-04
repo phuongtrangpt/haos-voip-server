@@ -149,3 +149,14 @@ if [[ -n "$previous" ]]; then
     tap_node "Máy bàn · 102"
     wait_node "Chào cả nhà!" >/dev/null
 fi
+
+echo "Verify the permission settings page"
+adb shell am force-stop "$package"
+start_app
+tap_node "Cài đặt"
+tap_node "Quyền ứng dụng"
+wait_node "Thiết lập tất cả quyền cần thiết" >/dev/null
+adb shell cmd uimode night yes >/dev/null
+wait_node "Thiết lập tất cả quyền cần thiết" >/dev/null
+adb shell cmd uimode night no >/dev/null
+echo "PASS: permission settings navigation and recreation"
