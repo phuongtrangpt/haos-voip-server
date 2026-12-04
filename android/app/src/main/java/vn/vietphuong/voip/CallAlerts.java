@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.media.AudioAttributes;
 import android.os.Build;
 import android.util.Log;
+import android.widget.RemoteViews;
 import android.media.RingtoneManager;
 
 final class CallAlerts {
@@ -57,8 +58,13 @@ final class CallAlerts {
                     new android.app.Person.Builder().setName(number.isEmpty() ? "Máy lẻ nội bộ" : number).build(),
                     dismissAction, answerAction));
         } else {
-            builder.addAction(new Notification.Action.Builder(null, "Từ chối", dismissAction).build());
-            builder.addAction(new Notification.Action.Builder(null, "Nghe máy", answerAction).build());
+            RemoteViews controls = new RemoteViews(context.getPackageName(), R.layout.notification_call_legacy);
+            controls.setTextViewText(R.id.legacy_call_title, context.getString(R.string.legacy_call_title,
+                    number.isEmpty() ? "Máy lẻ nội bộ" : "Máy lẻ " + number));
+            controls.setOnClickPendingIntent(R.id.legacy_call_decline, dismissAction);
+            controls.setOnClickPendingIntent(R.id.legacy_call_answer, answerAction);
+            builder.setCustomBigContentView(controls)
+                    .setCustomHeadsUpContentView(controls);
         }
         boolean fullscreen = Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent();
         if (fullscreen) {

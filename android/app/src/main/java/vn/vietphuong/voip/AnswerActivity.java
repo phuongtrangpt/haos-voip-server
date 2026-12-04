@@ -623,7 +623,8 @@ public class AnswerActivity extends Activity {
         describe(speakerButton, speaker ? "Tắt loa ngoài (đang bật)" : "Bật loa ngoài");
         describe(routeButton, "Chọn nguồn âm thanh · " + audioRoute.currentLabel());
         tintControl(micButton, muted ? 0xff176b81 : 0xff294358);
-        tintControl(speakerButton, speaker ? 0xff176b81 : 0xff294358);
+        speakerButton.setColorFilter(speaker ? 0xff59e694 : 0xffffffff);
+        tintControl(speakerButton, speaker ? 0xff244c3e : 0xff294358);
     }
 
     private void traceSip(String phase) {
