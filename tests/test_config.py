@@ -73,7 +73,7 @@ class ConfigurationTest(unittest.TestCase):
             self.assertIn(f"VoIP Timing 102: {marker} call=${{VOIP_CALL}}", dialplan)
         self.assertIn("dateformat=%Y-%m-%d %H:%M:%S.%3q %z", configs["logger.conf"])
 
-        def test_rejects_invalid_push_configuration(self):
+    def test_rejects_invalid_push_configuration(self):
         self.options.update(push_extension="999", push_device_token="test_token_102_abcdEF012345")
         with self.assertRaises(ValueError):
             voip.render(self.options)
