@@ -435,7 +435,7 @@ public class AnswerActivity extends Activity {
         timer.setVisibility(View.VISIBLE);
         timer.start();
         audioControls.setVisibility(isInPictureInPictureMode() ? View.GONE : View.VISIBLE);
-        audioRoute.start();
+        audioRoute.start(core, active);
         updateAudioControls();
         awaitingMedia = true;
         handler.post(this::sampleFirstRtp);

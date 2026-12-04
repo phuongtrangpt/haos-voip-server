@@ -19,6 +19,9 @@ import android.os.Build;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
+import org.linphone.core.AudioDevice;
+import org.linphone.core.Call;
+import org.linphone.core.Core;
 
 final class CallAudioRoute {
     private final Activity activity;
@@ -30,6 +33,11 @@ final class CallAudioRoute {
     private boolean scoRequested;
     private boolean scoConnected;
     private int selectedDeviceId = -1;
+    private Core core;
+    private Call call;
+    private AudioDevice previousCallOutput;
+    private AudioDeviceInfo previousAndroidOutput;
+    private boolean speakerRequested;
 
     private final AudioDeviceCallback devices = new AudioDeviceCallback() {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { changed.run(); }
@@ -66,8 +74,10 @@ final class CallAudioRoute {
         this.changed = changed;
     }
 
-    void start() {
+    void start(Core core, Call call) {
         if (watching) return;
+        this.core = core;
+        this.call = call;
         watching = true;
         originalSpeaker = audio.isSpeakerphoneOn();
         audio.registerAudioDeviceCallback(devices, null);
@@ -95,42 +105,116 @@ final class CallAudioRoute {
             if (selected) audio.setSpeakerphoneOn(originalSpeaker);
         }
         selected = false;
+        speakerRequested = false;
+        previousCallOutput = null;
+        previousAndroidOutput = null;
+        call = null;
+        core = null;
     }
 
     boolean speaker() {
+        if (speakerRequested && call != null) {
+            AudioDevice output = call.getOutputAudioDevice();
+            if (output != null && output.getType() == AudioDevice.Type.Speaker
+                    && !output.getFollowsSystemRoutingPolicy()) return true;
+        }
         if (Build.VERSION.SDK_INT < 31) return audio.isSpeakerphoneOn();
         AudioDeviceInfo current = audio.getCommunicationDevice();
         return current != null && current.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
     }
 
     String currentLabel() {
+        if (speaker()) return "Loa ngoài";
         if (Build.VERSION.SDK_INT >= 31) {
             AudioDeviceInfo current = audio.getCommunicationDevice();
             return current == null ? "Tự động" : label(current);
         }
         if (scoConnected) return "Bluetooth";
         if (scoRequested) return "Đang kết nối Bluetooth";
-        if (speaker()) return "Loa ngoài";
         return wired() ? "Tai nghe dây" : "Loa thoại hoặc thiết bị mặc định";
     }
 
     void toggleSpeaker() {
+        if (!watching) return;
+        if (speaker()) restoreOtherOutput(true);
+        else selectSpeaker();
+    }
+
+    private void selectSpeaker() {
+        if (!speakerRequested) {
+            previousCallOutput = call.getOutputAudioDevice();
+            if (Build.VERSION.SDK_INT >= 31) previousAndroidOutput = audio.getCommunicationDevice();
+        }
+        speakerRequested = true;
+
+        // Linphone can pin its playback device independently of Android's communication route.
+        setCallOutput(findCallOutput(AudioDevice.Type.Speaker));
+
         if (Build.VERSION.SDK_INT >= 31) {
-            if (speaker()) {
-                audio.clearCommunicationDevice();
-                selectedDeviceId = -1;
-            } else {
-                for (AudioDeviceInfo device : audio.getAvailableCommunicationDevices()) {
-                    if (device.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                        selectModern(device);
-                        break;
-                    }
-                }
+            AudioDeviceInfo device = findAndroidOutput(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+            boolean accepted = device != null && requestAndroidOutput(device);
+            if (!accepted && !speaker()) {
+                restoreOtherOutput(false);
+                Toast.makeText(activity, "Không chuyển được sang loa ngoài.", Toast.LENGTH_SHORT).show();
             }
         } else {
-            selectLegacy(speaker() ? 0 : 1);
+            selectLegacy(1);
         }
         changed.run();
+    }
+
+    private void restoreOtherOutput(boolean restoreAndroid) {
+        if (call == null) return;
+        if (speakerRequested || restoreAndroid) {
+            AudioDevice output = previousCallOutput;
+            if (output == null || output.getType() == AudioDevice.Type.Speaker) {
+                output = findCallOutput(AudioDevice.Type.Earpiece);
+            }
+            setCallOutput(output);
+        }
+        speakerRequested = false;
+        previousCallOutput = null;
+
+        if (restoreAndroid) {
+            if (Build.VERSION.SDK_INT >= 31) {
+                AudioDeviceInfo device = previousAndroidOutput;
+                if (device == null || device.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                    device = findAndroidOutput(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
+                }
+                if (device == null || !requestAndroidOutput(device)) clearAndroidOutput();
+            } else {
+                selectLegacy(0);
+            }
+        }
+        previousAndroidOutput = null;
+        changed.run();
+    }
+
+    private AudioDevice findCallOutput(AudioDevice.Type type) {
+        for (AudioDevice device : core.getExtendedAudioDevices()) {
+            if (device.getType() == type && device.hasCapability(AudioDevice.Capabilities.CapabilityPlay)) {
+                return device;
+            }
+        }
+        return null;
+    }
+
+    private void setCallOutput(AudioDevice device) {
+        if (device != null) call.setOutputAudioDevice(device);
+    }
+
+    @androidx.annotation.RequiresApi(31)
+    private AudioDeviceInfo findAndroidOutput(int type) {
+        for (AudioDeviceInfo device : audio.getAvailableCommunicationDevices()) {
+            if (device.getType() == type) return device;
+        }
+        return null;
+    }
+
+    @androidx.annotation.RequiresApi(31)
+    private void clearAndroidOutput() {
+        audio.clearCommunicationDevice();
+        selectedDeviceId = -1;
     }
 
     AlertDialog showPicker() {
@@ -139,22 +223,26 @@ final class CallAudioRoute {
         if (Build.VERSION.SDK_INT >= 31) {
             labels.add("Tự động");
             choices.add(() -> {
-                audio.clearCommunicationDevice();
-                selectedDeviceId = -1;
+                restoreOtherOutput(false);
+                clearAndroidOutput();
                 changed.run();
             });
             for (AudioDeviceInfo device : audio.getAvailableCommunicationDevices()) {
                 labels.add(label(device));
-                choices.add(() -> selectModern(device));
+                choices.add(device.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                        ? this::selectSpeaker : () -> selectModern(device));
             }
         } else {
             labels.add(wired() ? "Tai nghe dây" : "Loa thoại hoặc thiết bị mặc định");
-            choices.add(() -> selectLegacy(0));
+            choices.add(() -> restoreOtherOutput(true));
             labels.add("Loa ngoài");
-            choices.add(() -> selectLegacy(1));
+            choices.add(this::selectSpeaker);
             if (legacyHeadsetConnected()) {
                 labels.add("Bluetooth");
-                choices.add(() -> selectLegacy(2));
+                choices.add(() -> {
+                    restoreOtherOutput(false);
+                    selectLegacy(2);
+                });
             }
         }
         return new AlertDialog.Builder(activity).setTitle("Nguồn âm thanh · " + currentLabel())
@@ -173,16 +261,25 @@ final class CallAudioRoute {
                     .setNegativeButton("Hủy", null).show();
             return;
         }
+        restoreOtherOutput(false);
+        if (requestAndroidOutput(device)) {
+            changed.run();
+        } else {
+            Toast.makeText(activity, "Không chuyển được nguồn âm thanh.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @androidx.annotation.RequiresApi(31)
+    private boolean requestAndroidOutput(AudioDeviceInfo device) {
         try {
             if (audio.setCommunicationDevice(device)) {
                 selectedDeviceId = device.getId();
-                changed.run();
-                return;
+                return true;
             }
         } catch (IllegalArgumentException | SecurityException ignored) {
-            // The device may have disconnected while the picker was open.
+            // The selected device may have disconnected while the picker was open.
         }
-        Toast.makeText(activity, "Không chuyển được nguồn âm thanh.", Toast.LENGTH_SHORT).show();
+        return false;
     }
 
     private void selectLegacy(int route) {
