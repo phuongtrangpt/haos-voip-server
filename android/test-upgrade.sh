@@ -9,6 +9,10 @@ snapshot() {
     adb exec-out run-as "$package" cat shared_prefs/voip.xml > "$work/$1.xml"
     adb shell dumpsys package "$package" > "$work/$1.package"
     adb shell dumpsys notification > "$work/$1.notifications"
+    adb exec-out run-as "$package" cat databases/phonebook.db > "$work/$1.db"
+    if adb shell -T "run-as $package test -s databases/phonebook.db-wal"; then
+        adb exec-out run-as "$package" cat databases/phonebook.db-wal > "$work/$1.db-wal"
+    fi
 }
 
 # Keep the conversation, contact and grid fixtures created by the startup test.
@@ -53,6 +57,8 @@ snapshot after
 
 python3 - "$work" <<'PY'
 from pathlib import Path
+from contextlib import closing
+import sqlite3
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -82,5 +88,11 @@ def ringtone_channel(stage):
     return channel[0]
 
 assert ringtone_channel("before") == ringtone_channel("after"), "Incoming-call channel changed during upgrade"
+
+with closing(sqlite3.connect(work / "before.db")) as before_db, closing(sqlite3.connect(work / "after.db")) as after_db:
+    for table in ("contacts", "messages", "calls"):
+        query = f"SELECT * FROM {table} ORDER BY rowid"
+        previous = before_db.execute(query).fetchall()
+        assert previous and after_db.execute(query).fetchall() == previous, f"Data changed during upgrade: {table}"
 PY
 echo "PASS: installed over alpha.29 and retained settings, permission states and incoming-call channel"

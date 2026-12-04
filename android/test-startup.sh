@@ -111,6 +111,8 @@ import sys
 
 with closing(sqlite3.connect(sys.argv[1])) as db, db:
     db.execute("INSERT INTO contacts VALUES (?, ?, ?)", ("102", "Máy bàn", ""))
+    db.execute("INSERT INTO calls (number, incoming, time, seconds, status) VALUES (?, ?, ?, ?, ?)",
+               ("102", 0, 1700000000000, 23, "Đã kết nối"))
     db.execute("INSERT INTO messages (id, peer, incoming, time, body, status) VALUES (?, ?, ?, ?, ?, ?)",
                ("smoke-test", "102", 1, 1700000000000, "Chào cả nhà!", "sent"))
 PY
@@ -159,4 +161,26 @@ wait_node "Thiết lập tất cả quyền cần thiết" >/dev/null
 adb shell cmd uimode night yes >/dev/null
 wait_node "Thiết lập tất cả quyền cần thiết" >/dev/null
 adb shell cmd uimode night no >/dev/null
-echo "PASS: permission settings navigation and recreation"
+adb shell pm revoke "$package" android.permission.RECORD_AUDIO
+start_app
+tap_node "Cài đặt"
+tap_node "Quyền ứng dụng"
+wait_node "Cấp quyền Micro" >/dev/null
+tap_node "Cấp quyền Micro"
+adb shell uiautomator dump /sdcard/voip-prompt.xml >/dev/null
+adb exec-out cat /sdcard/voip-prompt.xml > "$work/prompt.xml"
+read -r deny_x deny_y < <(python3 - "$work/prompt.xml" <<'PYTHON'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+button = next(node for node in ET.parse(sys.argv[1]).iter("node")
+              if node.get("resource-id", "").endswith(":id/permission_deny_button"))
+x1, y1, x2, y2 = map(int, re.findall(r"\d+", button.get("bounds")))
+print((x1 + x2) // 2, (y1 + y2) // 2)
+PYTHON
+)
+adb shell input tap "$deny_x" "$deny_y"
+wait_node "Cấp quyền Micro" >/dev/null
+adb shell pm grant "$package" android.permission.RECORD_AUDIO
+echo "PASS: permission page navigation, recreation and microphone denial"

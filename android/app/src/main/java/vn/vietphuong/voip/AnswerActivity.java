@@ -414,8 +414,9 @@ public class AnswerActivity extends Activity {
         audioRoute.start(handler);
         updateAudioControls();
         awaitingMedia = true;
-        handler.post(this::sampleFirstRtp);
-        handler.postDelayed(this::checkAudio, 5_000);
+        handler.postDelayed(() -> {
+            if (awaitingMedia && talking) status.setText("Đã kết nối · Chưa nhận luồng âm thanh");
+        }, 5_000);
         showingActiveCall = true;
         ActiveCallService.show(this, peer.getText().toString(), System.currentTimeMillis());
         ((View) timer.getTag()).setVisibility(View.VISIBLE);
@@ -480,6 +481,14 @@ public class AnswerActivity extends Activity {
                     traceSip("SIP_REGISTER_FAILED");
                     status.setText("Đăng ký SIP thất bại. Kiểm tra mạng và mật khẩu.");
                 }
+            }
+
+            @Override public void onCallStatsUpdated(Core c, Call call, CallStats stats) {
+                if (!awaitingMedia || !call.equals(active)
+                        || stats.getType() != org.linphone.core.StreamType.Audio || stats.getRtpPacketRecv() <= 0) return;
+                awaitingMedia = false;
+                traceSip("SIP_RTP_FIRST_OBSERVED");
+                status.setText("Đang đàm thoại");
             }
 
             @Override public void onCallStateChanged(Core c, Call call, Call.State state, String message) {
@@ -613,33 +622,6 @@ public class AnswerActivity extends Activity {
     private void traceSip(String phase) {
         Log.i("CallGiaDinh", phase + " call=" + (wakeId == null ? "-" : wakeId)
                 + " elapsedMs=" + (SystemClock.elapsedRealtime() - setupStarted));
-    }
-
-    private void sampleFirstRtp() {
-        if (!awaitingMedia || active == null || ending || completed
-                || SystemClock.elapsedRealtime() - connectedAt >= 5_000) return;
-        CallStats stats = active.getAudioStats();
-        if (stats != null && stats.getRtpPacketRecv() > 0) {
-            traceSip("SIP_RTP_FIRST_OBSERVED");
-            return;
-        }
-        handler.postDelayed(this::sampleFirstRtp, 100);
-    }
-
-    private void checkAudio() {
-        if (!awaitingMedia || active == null || ending || completed) return;
-        CallStats stats = active.getAudioStats();
-        if (stats != null && stats.getRtpPacketRecv() > 0) {
-            Log.i("CallGiaDinh", "SIP audio RTP sent=" + stats.getRtpPacketSent()
-                    + " received=" + stats.getRtpPacketRecv());
-            status.setText("Đang đàm thoại");
-            awaitingMedia = false;
-            return;
-        }
-        Log.w("CallGiaDinh", "SIP audio has no inbound RTP; sent="
-                + (stats == null ? 0 : stats.getRtpPacketSent()));
-        status.setText("Đã kết nối · Chưa nhận luồng âm thanh");
-        handler.postDelayed(this::checkAudio, 10_000);
     }
 
     private void endCall() {

@@ -62,7 +62,8 @@ final class CallAudioRoute {
             legacySpeaker = audio.isSpeakerphoneOn();
             IntentFilter filter = new IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED);
             filter.addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED);
-            activity.registerReceiver(legacyEvents, filter);
+            androidx.core.content.ContextCompat.registerReceiver(activity, legacyEvents, filter,
+                    androidx.core.content.ContextCompat.RECEIVER_EXPORTED);
         }
     }
 
@@ -189,8 +190,12 @@ final class CallAudioRoute {
     private boolean headsetConnected() {
         android.bluetooth.BluetoothManager manager = activity.getSystemService(android.bluetooth.BluetoothManager.class);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
-        return adapter != null && adapter.getProfileConnectionState(BluetoothProfile.HEADSET)
-                == BluetoothProfile.STATE_CONNECTED;
+        if (adapter == null) return false;
+        try {
+            return adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED;
+        } catch (SecurityException unavailable) {
+            return false;
+        }
     }
 
     private boolean wiredConnected() {

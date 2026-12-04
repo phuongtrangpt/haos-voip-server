@@ -67,6 +67,9 @@ public class WakeService extends FirebaseMessagingService {
             if (!book.logMissed(id, sender, message.getSentTime())) return;
         }
         android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         if (!manager.areNotificationsEnabled()) return;
         String channel = "missed_calls";
         manager.createNotificationChannel(new android.app.NotificationChannel(channel,
@@ -99,6 +102,9 @@ public class WakeService extends FirebaseMessagingService {
                 + (android.os.SystemClock.elapsedRealtime() - started));
         sendBroadcast(new android.content.Intent(CHAT_STORED).setPackage(getPackageName()));
         android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         if (!manager.areNotificationsEnabled()) return;
         String channel = "family_messages";
         manager.createNotificationChannel(new android.app.NotificationChannel(

@@ -26,6 +26,9 @@ final class CallAlerts {
     }
 
     static void show(Context context, String call, long deadline, String caller) {
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         String number = caller != null && caller.matches("[1-9][0-9]{2,5}") ? caller : "";
         createChannel(context);
         Intent answer = new Intent(context, AnswerActivity.class)

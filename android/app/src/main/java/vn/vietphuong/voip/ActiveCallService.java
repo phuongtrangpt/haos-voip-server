@@ -25,6 +25,9 @@ public final class ActiveCallService extends Service {
     }
 
     private static void showWithoutService(Context context, String peer, long when) {
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager.areNotificationsEnabled()) {
             manager.notify(NOTIFICATION_ID, notification(context, peer, when));
