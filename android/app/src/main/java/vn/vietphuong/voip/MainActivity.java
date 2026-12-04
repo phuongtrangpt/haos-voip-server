@@ -91,11 +91,7 @@ public class MainActivity extends Activity {
         else if (state != null && "Lịch sử".equals(state.getString("tab"))) showHistory();
         else showFamily();
         if (state == null) openLaunchIntent(getIntent());
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO}, 1);
-        } else {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
-        }
+
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -317,6 +313,9 @@ public class MainActivity extends Activity {
         if (preferences.getString("host", "").isEmpty()) {
             showAccountSettings();
             status.setText("Lưu cấu hình máy lẻ trước khi gọi.");
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "Cấp quyền microphone trước khi gọi.", Toast.LENGTH_SHORT).show();
+            startActivity(new Intent(this, PermissionsActivity.class));
         } else if (number.matches("[1-9][0-9]{2,5}")) {
             startActivity(new Intent(this, AnswerActivity.class).putExtra("outgoing", number));
         }
@@ -325,7 +324,8 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         syncDirectory();
-        if ("Lịch sử".equals(currentTab)) showHistory();
+        if (settingsPage == SettingsPage.ROOT) showSettings();
+        else if ("Lịch sử".equals(currentTab)) showHistory();
         else if (settingsPage == SettingsPage.NONE && "Gia đình".equals(currentTab)) showFamily();
     }
 
@@ -346,13 +346,13 @@ public class MainActivity extends Activity {
         TextView account = action("Tài khoản", 17, INK, KEY, 20);
         account.setOnClickListener(view -> showAccountSettings());
         panel.addView(account, new LinearLayout.LayoutParams(-1, dp(56)));
-        if (Build.VERSION.SDK_INT >= 34) {
-            Button fullscreen = new Button(this);
-            fullscreen.setText("Cuộc gọi toàn màn hình");
-            fullscreen.setOnClickListener(view -> startActivity(new Intent(
-                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                    Uri.parse("package:" + getPackageName()))));
-            panel.addView(fullscreen);
+        TextView permissions = action("Quyền ứng dụng", 17, INK, KEY, 20);
+        permissions.setOnClickListener(view -> startActivity(new Intent(this, PermissionsActivity.class)));
+        panel.addView(permissions, new LinearLayout.LayoutParams(-1, dp(56)));
+        if (!PermissionsActivity.incomingEnabled(this)) {
+            TextView warning = label("Kiểm tra quyền để nhận cuộc gọi khi chạy nền hoặc khóa màn hình.",
+                    14, MUTED, false);
+            panel.addView(warning);
         }
         Button directory = new Button(this);
         directory.setText("Đồng bộ danh bạ");

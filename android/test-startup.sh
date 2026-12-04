@@ -149,3 +149,18 @@ if [[ -n "$previous" ]]; then
     tap_node "Máy bàn · 102"
     wait_node "Chào cả nhà!" >/dev/null
 fi
+
+echo "Verify permission center and status refresh"
+tap_node "Gia đình"
+tap_node "Cài đặt"
+tap_node "Quyền ứng dụng"
+wait_node "Thiết lập tất cả quyền cần thiết" >/dev/null
+wait_node "Microphone. Đã cấp" >/dev/null
+if (( $(adb shell getprop ro.build.version.sdk) >= 31 )); then
+    adb shell pm revoke "$package" android.permission.BLUETOOTH_CONNECT
+    adb shell am force-stop "$package"
+    start_app
+    tap_node "Cài đặt"
+    tap_node "Quyền ứng dụng"
+    wait_node "Bluetooth / Thiết bị lân cận. Chưa cấp hoặc bị giới hạn · Thiết lập" >/dev/null
+fi

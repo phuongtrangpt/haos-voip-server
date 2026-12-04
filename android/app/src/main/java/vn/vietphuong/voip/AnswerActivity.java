@@ -3,11 +3,13 @@ package vn.vietphuong.voip;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
-import android.media.AudioDeviceInfo;
+import android.app.AlertDialog;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.ImageButton;
 import com.bumptech.glide.Glide;
 import android.app.PictureInPictureParams;
 import android.content.res.Configuration;
@@ -68,15 +70,17 @@ public class AnswerActivity extends Activity {
     private TextView avatar;
     private FrameLayout avatarFrame;
     private ImageView avatarPhoto;
-    private Button speakerButton;
-    private Button micButton;
-    private Button endButton;
+    private ImageButton speakerButton;
+    private ImageButton micButton;
+    private ImageButton endButton;
     private LinearLayout audioControls;
-    private AudioDeviceInfo previousOutput;
-    private boolean routeSelected;
-    private boolean legacySpeakerBeforeCall;
+    private ImageButton routeButton;
+    private CallAudioRoute audioRoute;
+    private AlertDialog callDialog;
+    private AudioFocusRequest ringbackFocus;
+    private boolean earlyMedia;
     private boolean awaitingAnswer;
-    private Button answerButton;
+    private ImageButton answerButton;
     private long setupStarted;
     private MediaPlayer ringback;
     private boolean answered;
@@ -186,6 +190,9 @@ public class AnswerActivity extends Activity {
             return insets;
         });
 
+        setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
+        audioRoute = new CallAudioRoute(this, this::updateAudioControls);
+
         avatar = label(outgoing == null ? "☎" : outgoing, 36, 0xffd3edff);
         avatar.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         GradientDrawable circle = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
@@ -220,14 +227,19 @@ public class AnswerActivity extends Activity {
         audioControls.setGravity(Gravity.CENTER);
         audioControls.setVisibility(View.GONE);
         layout.addView(audioControls, new LinearLayout.LayoutParams(-1, -2));
-        speakerButton = control(audioControls, "Bật loa ngoài", 0xff294358, 0xfff4f8fc);
-        speakerButton.setOnClickListener(view -> toggleSpeaker());
-        micButton = control(audioControls, "Tắt mic", 0xff294358, 0xfff4f8fc);
+        speakerButton = icon(audioControls, R.drawable.ic_call_speaker, "Bật loa ngoài", 0xff294358);
+        speakerButton.setOnClickListener(view -> audioRoute.toggleSpeaker());
+        micButton = icon(audioControls, R.drawable.ic_call_mic, "Tắt mic", 0xff294358);
         micButton.setOnClickListener(view -> {
             if (active == null || ending) return;
             active.setMicrophoneMuted(!active.getMicrophoneMuted());
             updateAudioControls();
         });
+
+        routeButton = icon(audioControls, R.drawable.ic_call_route, "Chọn nguồn âm thanh", 0xff294358);
+        routeButton.setOnClickListener(view -> callDialog = audioRoute.showPicker());
+        ImageButton keypad = icon(audioControls, R.drawable.ic_call_keypad, "Bàn phím DTMF", 0xff294358);
+        keypad.setOnClickListener(view -> showDtmf());
 
         controls = new LinearLayout(this);
         controls.setGravity(Gravity.CENTER);
@@ -237,10 +249,10 @@ public class AnswerActivity extends Activity {
         Button minimize = control(controls, "Thu nhỏ", 0xff294358, 0xfff4f8fc);
         minimize.setVisibility(View.GONE);
         minimize.setOnClickListener(view -> minimizeCall());
-        answerButton = control(controls, "Nghe", 0xff75e5b1, 0xff15261d);
+        answerButton = icon(controls, R.drawable.ic_call_answer, "Nghe máy", 0xff188455);
         answerButton.setVisibility(awaitingAnswer ? View.VISIBLE : View.GONE);
         answerButton.setOnClickListener(view -> answerIncoming());
-        endButton = control(controls, awaitingAnswer ? "Từ chối" : "Kết thúc", 0xffee5366, 0xff170e16);
+        endButton = icon(controls, R.drawable.ic_call_end, awaitingAnswer ? "Từ chối" : "Kết thúc", 0xffcc3249);
         endButton.setOnClickListener(view -> {
             if (awaitingAnswer) declineIncoming();
             else endCall();
@@ -278,7 +290,7 @@ public class AnswerActivity extends Activity {
         awaitingAnswer = false;
         CallAlerts.cancel(this, wakeId);
         answerButton.setVisibility(View.GONE);
-        endButton.setText("Kết thúc");
+        describe(endButton, "Kết thúc");
         Log.i("CallGiaDinh", "ANSWER_TAPPED call=" + wakeId);
         status.setText("Đang kết nối cuộc gọi…");
         if (active != null) acceptIncoming(active);
@@ -294,7 +306,8 @@ public class AnswerActivity extends Activity {
         decline = true;
         CallAlerts.cancel(this, wakeId);
         answerButton.setVisibility(View.GONE);
-        endButton.setText("Đóng");
+        endButton.setImageResource(R.drawable.ic_call_close);
+        describe(endButton, "Đóng");
         status.setText("Đang gửi từ chối…");
         if (active == null) return;
         Call pending = active;
@@ -327,6 +340,52 @@ public class AnswerActivity extends Activity {
         size.setMargins(dp(5), 0, dp(5), 0);
         row.addView(button, size);
         return button;
+    }
+
+    private ImageButton icon(LinearLayout row, int image, String title, int color) {
+        ImageButton button = new ImageButton(this);
+        button.setImageResource(image);
+        describe(button, title);
+        tintControl(button, color);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(54), dp(54));
+        size.setMargins(dp(5), 0, dp(5), 0);
+        row.addView(button, size);
+        return button;
+    }
+
+    private void tintControl(ImageButton button, int color) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color);
+        background.setShape(GradientDrawable.OVAL);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x55ffffff), background, null));
+    }
+
+    private void describe(ImageButton button, String title) {
+        button.setContentDescription(title);
+        button.setTooltipText(title);
+    }
+
+    private void showDtmf() {
+        if (!talking || ending || active == null) return;
+        LinearLayout digits = new LinearLayout(this);
+        digits.setOrientation(LinearLayout.VERTICAL);
+        String keys = "123456789*0#";
+        for (int rowIndex = 0; rowIndex < 4; rowIndex++) {
+            LinearLayout row = new LinearLayout(this);
+            digits.addView(row);
+            for (int column = 0; column < 3; column++) {
+                char digit = keys.charAt(rowIndex * 3 + column);
+                Button button = new Button(this);
+                button.setText(String.valueOf(digit));
+                row.addView(button, new LinearLayout.LayoutParams(0, dp(52), 1));
+                button.setOnClickListener(view -> {
+                    if (talking && !ending && active != null) active.sendDtmf(digit);
+                });
+            }
+        }
+        callDialog = new AlertDialog.Builder(this).setTitle("Bàn phím DTMF").setView(digits)
+                .setNegativeButton("Đóng", null).show();
     }
 
     private int dp(int value) {
@@ -376,6 +435,7 @@ public class AnswerActivity extends Activity {
         timer.setVisibility(View.VISIBLE);
         timer.start();
         audioControls.setVisibility(isInPictureInPictureMode() ? View.GONE : View.VISIBLE);
+        audioRoute.start();
         updateAudioControls();
         awaitingMedia = true;
         handler.post(this::sampleFirstRtp);
@@ -471,11 +531,12 @@ public class AnswerActivity extends Activity {
                 } else if (call.equals(active) || (active == null && outgoing != null && dialStarted
                         && state == Call.State.OutgoingInit)) {
                     if (active == null) active = call;
-                    if (state == Call.State.OutgoingRinging && !ending) {
+                    if (state == Call.State.OutgoingRinging && !ending && !earlyMedia && !answered) {
                         status.setText("Đang đổ chuông…");
                         traceSip("SIP_OUTGOING_RINGING");
                         startRingback();
                     } else if (state == Call.State.OutgoingEarlyMedia && !ending) {
+                        earlyMedia = true;
                         stopRingback();
                         status.setText("Đang chờ nghe máy…");
                     } else if (state == Call.State.Connected && !ending) {
@@ -511,80 +572,58 @@ public class AnswerActivity extends Activity {
 
     private void startRingback() {
         if (ringback != null) return;
+        AudioManager audio = getSystemService(AudioManager.class);
         AudioAttributes attributes = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
+        AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attributes)
+                .setOnAudioFocusChangeListener(focus -> {
+                    if (ringback == null) return;
+                    if (focus == AudioManager.AUDIOFOCUS_GAIN) ringback.start();
+                    else if (focus == AudioManager.AUDIOFOCUS_LOSS) stopRingback();
+                    else ringback.pause();
+                }, handler).build();
+        if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return;
+        ringbackFocus = request;
         ringback = MediaPlayer.create(this, R.raw.ringback, attributes, 0);
-        if (ringback != null) {
-            ringback.setLooping(true);
-            ringback.start();
+        if (ringback == null) {
+            stopRingback();
+            return;
         }
+        ringback.setLooping(true);
+        ringback.start();
     }
 
     private void stopRingback() {
-        if (ringback == null) return;
-        ringback.release();
-        ringback = null;
-    }
-
-    private void toggleSpeaker() {
-        if (active == null || core == null || ending) return;
-        AudioManager manager = getSystemService(AudioManager.class);
-        if (Build.VERSION.SDK_INT < 31) {
-            boolean speaker = manager.isSpeakerphoneOn();
-            if (!routeSelected) legacySpeakerBeforeCall = speaker;
-            manager.setSpeakerphoneOn(!speaker);
-            routeSelected = true;
-            updateAudioControls();
-            return;
+        if (ringback != null) {
+            ringback.release();
+            ringback = null;
         }
-        AudioDeviceInfo current = manager.getCommunicationDevice();
-        boolean speaker = current != null && current.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
-        if (speaker) {
-            AudioDeviceInfo target = previousOutput;
-            if (target == null) target = findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
-            if (target != null) routeSelected = manager.setCommunicationDevice(target) || routeSelected;
-        } else {
-            AudioDeviceInfo target = findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
-            if (target != null && manager.setCommunicationDevice(target)) {
-                previousOutput = current;
-                routeSelected = true;
-            }
+        if (ringbackFocus != null) {
+            getSystemService(AudioManager.class).abandonAudioFocusRequest(ringbackFocus);
+            ringbackFocus = null;
         }
-        handler.postDelayed(this::updateAudioControls, 200);
-    }
-
-    @androidx.annotation.RequiresApi(31)
-    private AudioDeviceInfo findOutput(AudioManager manager, int type) {
-        for (AudioDeviceInfo device : manager.getAvailableCommunicationDevices()) {
-            if (device.getType() == type) return device;
-        }
-        return null;
     }
 
     private void clearAudioRoute() {
-        if (!routeSelected) return;
-        routeSelected = false;
-        AudioManager manager = getSystemService(AudioManager.class);
-        if (Build.VERSION.SDK_INT >= 31) manager.clearCommunicationDevice();
-        else manager.setSpeakerphoneOn(legacySpeakerBeforeCall);
+        if (callDialog != null) {
+            callDialog.dismiss();
+            callDialog = null;
+        }
+        if (audioRoute != null) audioRoute.close();
     }
 
     private void updateAudioControls() {
-        if (core == null || active == null) return;
-        AudioManager manager = getSystemService(AudioManager.class);
-        micButton.setText(active.getMicrophoneMuted() ? "Mở mic" : "Tắt mic");
-        if (Build.VERSION.SDK_INT < 31) {
-            speakerButton.setText(manager.isSpeakerphoneOn() ? "Tắt loa ngoài" : "Bật loa ngoài");
-            speakerButton.setEnabled(true);
-            return;
-        }
-        AudioDeviceInfo current = manager.getCommunicationDevice();
-        boolean speaker = current != null && current.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
-        speakerButton.setText(speaker ? "Tắt loa ngoài" : "Bật loa ngoài");
-        speakerButton.setEnabled(speaker ? previousOutput != null
-                || findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) != null
-                : findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) != null);
+        if (!talking || active == null || ending) return;
+        boolean muted = active.getMicrophoneMuted();
+        boolean speaker = audioRoute.speaker();
+        micButton.setImageResource(muted ? R.drawable.ic_call_mute : R.drawable.ic_call_mic);
+        describe(micButton, muted ? "Mở mic (đang tắt)" : "Tắt mic (đang mở)");
+        describe(speakerButton, speaker ? "Tắt loa ngoài (đang bật)" : "Bật loa ngoài");
+        describe(routeButton, "Chọn nguồn âm thanh · " + audioRoute.currentLabel());
+        tintControl(micButton, muted ? 0xff176b81 : 0xff294358);
+        tintControl(speakerButton, speaker ? 0xff176b81 : 0xff294358);
     }
 
     private void traceSip(String phase) {
@@ -649,7 +688,8 @@ public class AnswerActivity extends Activity {
         stopCallDisplay();
         status.setText(busy ? "Máy lẻ đang bận." : "Cuộc gọi đã kết thúc.");
         if (ending) return;
-        endButton.setText("Đóng");
+        endButton.setImageResource(R.drawable.ic_call_close);
+        describe(endButton, "Đóng");
         if (isInPictureInPictureMode()) handler.post(this::finish);
         handler.postDelayed(() -> {
             stopCore();
