@@ -7,10 +7,10 @@ android {
     buildFeatures { buildConfig true }
     defaultConfig {
         applicationId 'vn.vietphuong.voip'
-        minSdk 31
+        minSdk 29
         targetSdk 35
-        versionCode 27
-        versionName '0.1.0-alpha.27'
+        versionCode 29
+        versionName '0.1.0-alpha.29'
         def projectId = System.getenv('VOIP_FIREBASE_PROJECT') ?: 'ipphone-21931'
         def firebaseId = System.getenv('VOIP_FIREBASE_APP_ID') ?: '1:366113579477:android:0fc3dc987f742d04641d5c'
         def apiKey = System.getenv('VOIP_FIREBASE_API_KEY') ?: ''

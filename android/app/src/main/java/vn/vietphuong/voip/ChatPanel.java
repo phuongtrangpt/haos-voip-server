@@ -1,6 +1,10 @@
 package vn.vietphuong.voip;
 
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Typeface;
@@ -8,6 +12,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
 import android.text.InputType;
 import android.view.Gravity;
 import android.widget.EditText;
@@ -35,19 +41,24 @@ final class ChatPanel extends LinearLayout {
     private final TextView status;
     private final TextView title;
     private final TextView back;
-    private final TextView send;
     private final LinearLayout entry;
     private Core core;
     private String peer = "";
-    private String pending;
+    private final java.util.Map<String, Runnable> pending = new java.util.HashMap<>();
+    private final Runnable idle = this::stopCore;
+    private String connectedHost;
+    private String connectedNumber;
+    private String connectedPassword;
+    private boolean connectedTls;
+    private boolean active;
     private String rendered = "";
-    private final Runnable refresh = new Runnable() {
-        @Override public void run() {
-            render(false);
-            handler.postDelayed(this, 2_000);
+    private final Runnable refresh = () -> render(false);
+    private final BroadcastReceiver incoming = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            handler.removeCallbacks(refresh);
+            handler.post(refresh);
         }
     };
-    private final Runnable timeout = () -> complete("failed", "Chưa nhận được phản hồi từ tổng đài.");
 
     ChatPanel(MainActivity activity, PhoneBook book) {
         super(activity);
@@ -92,7 +103,7 @@ final class ChatPanel extends LinearLayout {
         composer.setPadding(dp(12), dp(9), dp(12), dp(9));
         composer.setBackground(shape(0xffeef3ff, 20));
         entry.addView(composer, new LayoutParams(0, -2, 1));
-        send = button("Gửi", 0xffa9edcf, 0xff153937);
+        TextView send = button("Gửi", 0xffa9edcf, 0xff153937);
         send.setOnClickListener(view -> sendMessage());
         LayoutParams sendSize = new LayoutParams(dp(62), dp(48));
         sendSize.leftMargin = dp(8);
@@ -123,12 +134,24 @@ final class ChatPanel extends LinearLayout {
     }
 
     void setActive(boolean active) {
-        handler.removeCallbacks(refresh);
-        if (active) handler.post(refresh);
+        if (this.active == active) return;
+        this.active = active;
+        if (active) {
+            androidx.core.content.ContextCompat.registerReceiver(activity, incoming,
+                    new IntentFilter(WakeService.CHAT_STORED), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
+            render(false);
+        } else {
+            activity.unregisterReceiver(incoming);
+            handler.removeCallbacks(refresh);
+            if (pending.isEmpty()) stopCore();
+        }
     }
 
     void close() {
+        setActive(false);
         handler.removeCallbacksAndMessages(null);
+        for (String id : pending.keySet()) book.markMessage(id, "failed");
+        pending.clear();
         stopCore();
     }
 
@@ -207,6 +230,7 @@ final class ChatPanel extends LinearLayout {
         bubble.addView(words);
         String stamp = android.text.format.DateFormat.format("dd/MM HH:mm", time).toString();
         if (!incoming && "failed".equals(result)) stamp += " · Gửi thất bại";
+        else if (!incoming && "pending".equals(result)) stamp += " · ◷ Đang gửi";
         else if (!incoming && !"sent".equals(result)) stamp += " · Chưa xác nhận";
         bubble.addView(text(stamp, 11, 0xff42526d));
         LayoutParams size = new LayoutParams(-2, -2);
@@ -262,79 +286,129 @@ final class ChatPanel extends LinearLayout {
             status.setText("Lưu thông tin tài khoản trước khi chat.");
             return;
         }
-        String destination = peer;
-        pending = java.util.UUID.randomUUID().toString();
-        book.saveMessage(pending, destination, false, body, "pending");
+        long started = SystemClock.elapsedRealtime();
+        String id = java.util.UUID.randomUUID().toString().replace("-", "");
+        if (!book.saveMessage(id, peer, false, body, "pending")) {
+            status.setText("Không lưu được tin nhắn trên thiết bị.");
+            return;
+        }
         composer.setText("");
+        status.setText("");
         render(true);
-        send.setEnabled(false);
-        status.setText("Đang gửi…");
-        try {
-            boolean tls = settings.getBoolean("sip_tls", false);
-            String route = tls ? ":5061;transport=tls" : ":5060;transport=udp";
-            Factory factory = Factory.instance();
-            core = factory.createCore(null, null, activity.getApplicationContext());
-            if (core == null) throw new IllegalStateException();
-            Transports transports = factory.createTransports();
-            transports.setUdpPort(tls ? 0 : -1);
-            transports.setTcpPort(0);
-            transports.setTlsPort(tls ? -1 : 0);
-            if (core.setTransports(transports) != 0) throw new IllegalStateException();
-            core.verifyServerCertificates(true);
-            core.verifyServerCn(true);
-            Address identity = factory.createAddress("sip:" + number + "@" + host);
-            Address proxy = factory.createAddress("sip:" + host + route);
-            Address other = factory.createAddress("sip:" + destination + "@" + host + route);
-            if (identity == null || proxy == null || other == null) throw new IllegalStateException();
-            AccountParams params = core.createAccountParams();
-            params.setIdentityAddress(identity);
-            params.setServerAddress(proxy);
-            params.setRegisterEnabled(false);
-            core.addAuthInfo(factory.createAuthInfo(number, null, password, null, null, host));
-            Account account = core.createAccount(params);
-            if (core.addAccount(account) != 0) throw new IllegalStateException();
-            core.setDefaultAccount(account);
-            if (core.start() != 0) throw new IllegalStateException();
+        trace(id, "local_render", started);
+        String destination = peer;
+        pending.put(id, () -> {});
+        handler.postDelayed(() -> transmit(id, destination, body, host, number, password,
+                settings.getBoolean("sip_tls", false), started), 16);
+    }
 
+    private void transmit(String id, String destination, String body, String host, String number,
+                          String password, boolean tls, long started) {
+        Runnable timeout = () -> complete(id, "failed", started);
+        handler.removeCallbacks(idle);
+        try {
+            pending.remove(id);
+            ensureCore(host, number, password, tls);
+            trace(id, "core_ready", started);
+            Address other = Factory.instance().createAddress("sip:" + destination + "@" + host + route(tls));
+            if (other == null) throw new IllegalStateException();
             ChatRoomParams chat = core.createDefaultChatRoomParams();
             chat.setBackend(ChatRoom.Backend.Basic);
             chat.setEncryptionEnabled(false);
             chat.setGroupEnabled(false);
-            ChatRoom room = core.createChatRoom(chat, identity, "", new Address[]{other});
+            ChatRoom room = core.createChatRoom(chat, core.getDefaultAccount().getParams().getIdentityAddress(),
+                    "", new Address[]{other});
             if (room == null) throw new IllegalStateException();
             ChatMessage message = room.createMessageFromUtf8(body);
+            message.addCustomHeader("X-VoIP-Chat-ID", id);
             message.addListener(new ChatMessageListenerStub() {
                 @Override public void onMsgStateChanged(ChatMessage message, ChatMessage.State state) {
-                    if (state == ChatMessage.State.Delivered) handler.post(() -> {
-                        if (core == null) return;
-                        complete("sent", "Tổng đài đã nhận tin nhắn.");
-                    });
-                    else if (state == ChatMessage.State.NotDelivered) handler.post(() -> {
-                        if (core != null) complete("failed", "Gửi thất bại. Kiểm tra kết nối và tài khoản.");
-                    });
+                    if (state == ChatMessage.State.Delivered || state == ChatMessage.State.NotDelivered) {
+                        handler.post(() -> complete(id,
+                                state == ChatMessage.State.Delivered ? "sent" : "failed", started));
+                    }
                 }
             });
+            pending.put(id, timeout);
             handler.postDelayed(timeout, 15_000);
+            trace(id, "sip_send", started);
             message.send();
         } catch (RuntimeException error) {
-            complete("failed", "Không tạo được kết nối chat.");
+            pending.put(id, timeout);
+            complete(id, "failed", started);
         }
     }
 
+    private static String route(boolean tls) {
+        return tls ? ":5061;transport=tls" : ":5060;transport=udp";
+    }
 
-    private void complete(String result, String description) {
+    private void ensureCore(String host, String number, String password, boolean tls) {
+        if (core != null) {
+            if (host.equals(connectedHost) && number.equals(connectedNumber)
+                    && password.equals(connectedPassword) && tls == connectedTls) return;
+            if (!pending.isEmpty()) throw new IllegalStateException();
+            stopCore();
+        }
+        Factory factory = Factory.instance();
+        Core candidate = factory.createCore(null, null, activity.getApplicationContext());
+        if (candidate == null) throw new IllegalStateException();
+        try {
+            Transports transports = factory.createTransports();
+            transports.setUdpPort(tls ? 0 : -1);
+            transports.setTcpPort(0);
+            transports.setTlsPort(tls ? -1 : 0);
+            if (candidate.setTransports(transports) != 0) throw new IllegalStateException();
+            candidate.verifyServerCertificates(true);
+            candidate.verifyServerCn(true);
+            Address identity = factory.createAddress("sip:" + number + "@" + host);
+            Address proxy = factory.createAddress("sip:" + host + route(tls));
+            if (identity == null || proxy == null) throw new IllegalStateException();
+            AccountParams params = candidate.createAccountParams();
+            params.setIdentityAddress(identity);
+            params.setServerAddress(proxy);
+            params.setRegisterEnabled(false);
+            candidate.addAuthInfo(factory.createAuthInfo(number, null, password, null, null, host));
+            Account account = candidate.createAccount(params);
+            if (candidate.addAccount(account) != 0) throw new IllegalStateException();
+            candidate.setDefaultAccount(account);
+            if (candidate.start() != 0) throw new IllegalStateException();
+            core = candidate;
+            connectedHost = host;
+            connectedNumber = number;
+            connectedPassword = password;
+            connectedTls = tls;
+        } finally {
+            if (core != candidate) candidate.stop();
+        }
+    }
+
+    private void complete(String id, String result, long started) {
+        Runnable timeout = pending.remove(id);
+        if (timeout == null) return;
         handler.removeCallbacks(timeout);
-        if (pending != null) book.markMessage(pending, result);
-        pending = null;
-        stopCore();
-        send.setEnabled(true);
-        status.setText(description);
-        render(true);
+        book.markMessage(id, result);
+        trace(id, "sip_" + result, started);
+        if (active) {
+            handler.removeCallbacks(refresh);
+            handler.post(refresh);
+        }
+        if (pending.isEmpty()) {
+            if (active) handler.postDelayed(idle, 15_000);
+            else stopCore();
+        }
+    }
+
+    private static void trace(String id, String phase, long started) {
+        Log.i("CallGiaDinh", "CHAT id=" + id + " phase=" + phase
+                + " elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
     }
 
     private void stopCore() {
+        handler.removeCallbacks(idle);
         Core current = core;
         core = null;
+        connectedPassword = null;
         if (current != null) current.stop();
     }
 }
