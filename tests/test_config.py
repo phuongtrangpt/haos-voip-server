@@ -61,7 +61,19 @@ class ConfigurationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             voip.render(self.options)
 
-    def test_rejects_invalid_push_configuration(self):
+      def test_push_route_polls_fast_and_logs_timing(self):
+        self.options.update(push_extension="102", push_device_token="test_token_102_abcdEF012345")
+        configs = voip.render(self.options)
+        dialplan = configs["extensions.conf"]
+        self.assertIn("Wait(0.05)", dialplan)
+        self.assertNotIn("Wait(0.25)", dialplan)
+        self.assertIn("< 1200", dialplan)
+        self.assertNotIn("< 240", dialplan)
+        for marker in ("ROUTE_ENTERED", "REGISTRATION_SEEN", "DIAL_START"):
+            self.assertIn(f"VoIP Timing 102: {marker} call=${{VOIP_CALL}}", dialplan)
+        self.assertIn("dateformat=%Y-%m-%d %H:%M:%S.%3q %z", configs["logger.conf"])
+
+        def test_rejects_invalid_push_configuration(self):
         self.options.update(push_extension="999", push_device_token="test_token_102_abcdEF012345")
         with self.assertRaises(ValueError):
             voip.render(self.options)
