@@ -36,6 +36,17 @@ wait_node() {
         if snapshot && find_node "$1"; then return 0; fi
     done
     echo "Missing UI element: $1" >&2
+    if [[ -s "$work/screen.xml" ]]; then
+        python3 - "$work/screen.xml" <<'PYTHON'
+import sys
+import xml.etree.ElementTree as ET
+
+for node in ET.parse(sys.argv[1]).iter("node"):
+    label = node.get("text") or node.get("content-desc")
+    if label:
+        print(label)
+PYTHON
+    fi
     adb logcat -d AndroidRuntime:E '*:S' >&2
     return 1
 }
@@ -155,14 +166,18 @@ fi
 echo "Verify the permission settings page"
 adb shell am force-stop "$package"
 start_app
+tap_node "Gia đình"
 tap_node "Cài đặt"
 tap_node "Quyền ứng dụng"
 wait_node "Thiết lập tất cả quyền cần thiết" >/dev/null
 adb shell cmd uimode night yes >/dev/null
 wait_node "Thiết lập tất cả quyền cần thiết" >/dev/null
 adb shell cmd uimode night no >/dev/null
+echo "Verify microphone denial after permission revocation"
 adb shell pm revoke "$package" android.permission.RECORD_AUDIO
+adb shell am force-stop "$package"
 start_app
+tap_node "Gia đình"
 tap_node "Cài đặt"
 tap_node "Quyền ứng dụng"
 wait_node "Cấp quyền Micro" >/dev/null
