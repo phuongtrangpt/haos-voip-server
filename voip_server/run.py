@@ -158,7 +158,7 @@ exten => s,1,Set(VOIP_UNLOCK=${UNLOCK(voip-line-${ARG2})})
         "ari.conf": "[general]\nenabled=no\n",
         "cdr.conf": "[general]\nenable=no\n",
         "cel.conf": "[general]\nenable=no\n",
-        "logger.conf": "[general]\ndateformat=%Y-%m-%d %H:%M:%S %z\n\n[logfiles]\nconsole => warning,error,notice\n",
+        "logger.conf": "[general]\ndateformat=%Y-%m-%d %H:%M:%S.%3q %z\n\n[logfiles]\nconsole => warning,error,notice\n",
         "modules.conf": """[modules]
 autoload=yes
 noload=res_pjsip_endpoint_identifier_anonymous.so
@@ -224,6 +224,7 @@ noload=app_queue.so
 def push_route(extension):
     return f"""exten => {extension},1,Set(VOIP_CALL=${{MD5(${{UNIQUEID}}-${{RAND(100000,999999)}})}})
  same => n,Gosub(voip-claim,s,1({extension},1,${{VOIP_CALL}}))
+ same => n,Log(NOTICE,VoIP Timing {extension}: ROUTE_ENTERED call=${{VOIP_CALL}})
  same => n,Ringing()
  same => n,Set(VOIP_DEADLINE=$[${{EPOCH}} + 60])
  same => n,Set(VOIP_BASE=${{SHA1(contact:${{PJSIP_DIAL_CONTACTS({extension})}})}})
@@ -234,15 +235,17 @@ def push_route(extension):
  same => n,GotoIf($[${{VOIP_PUSH_SENT}} = 1]?wait)
  same => n,Hangup(20)
  same => n(wait),Set(VOIP_TRIES=0)
- same => n,While($[${{VOIP_TRIES}} < 240])
+ same => n,While($[${{VOIP_TRIES}} < 1200])
  same => n,Set(VOIP_CONTACT=${{PJSIP_DIAL_CONTACTS({extension})}})
  same => n,GotoIf($[${{LEN(${{VOIP_CONTACT}})}} > 0 & "${{SHA1(contact:${{VOIP_CONTACT}})}}" != "${{VOIP_BASE}}"]?dial)
- same => n,Wait(0.25)
+ same => n,Wait(0.05)
  same => n,Set(VOIP_TRIES=$[${{VOIP_TRIES}} + 1])
  same => n,EndWhile()
  same => n,Hangup(19)
- same => n(dial),Set(VOIP_RING_LEFT=$[${{VOIP_DEADLINE}} - ${{EPOCH}}])
+ same => n(dial),Log(NOTICE,VoIP Timing {extension}: REGISTRATION_SEEN call=${{VOIP_CALL}} tries=${{VOIP_TRIES}})
+ same => n,Set(VOIP_RING_LEFT=$[${{VOIP_DEADLINE}} - ${{EPOCH}}])
  same => n,GotoIf($[${{VOIP_RING_LEFT}} <= 0]?expired)
+ same => n,Log(NOTICE,VoIP Timing {extension}: DIAL_START call=${{VOIP_CALL}} ring_left=${{VOIP_RING_LEFT}})
  same => n,Dial(PJSIP/{extension},${{VOIP_RING_LEFT}},b(voip-push-header^s^1(${{VOIP_CALL}})))
  same => n,Hangup()
  same => n(expired),Hangup(19)
