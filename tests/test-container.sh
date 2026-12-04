@@ -42,10 +42,15 @@ for attempt in {1..30}; do
             exit 1
         fi
         test "$(docker exec "$container" date +%z)" = "+0700"
-        docker logs "$container" 2>&1 | grep -E '\[[0-9-]+ [0-9:]+ \+0700\]' >/dev/null
+        docker logs "$container" 2>&1 | grep -E '\[[0-9-]+ [0-9:.]+ \+0700\]' >/dev/null
         docker run --rm --entrypoint python3 --network "$network" --ip 192.168.230.11 \
-            -v "$PWD/tests:/tests:ro" "${client_environment[@]}" voip-server-test /tests/sip_lan.py 192.168.230.10 192.168.230.11
-        exit
+        -v "$PWD/tests:/tests:ro" "${client_environment[@]}" voip-server-test /tests/sip_lan.py 192.168.230.10 192.168.230.11
+        if [[ ${VOIP_TEST_PUSH:-0} == 1 ]]; then
+            for marker in ROUTE_ENTERED REGISTRATION_SEEN DIAL_START; do
+                docker logs "$container" 2>&1 | grep -F "VoIP Timing 102: $marker" >/dev/null
+            done
+        fi
+        exit 0
     fi
     sleep 1
 done
