@@ -63,13 +63,13 @@ jobs:
           PY
       - name: Sign APK with the update key
         id: signing
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/alpha28-signed-test'
         env:
           VOIP_ANDROID_SIGNING_JSON: ${{ secrets.VOIP_ANDROID_SIGNING_JSON }}
         run: |
           if [[ -z "$VOIP_ANDROID_SIGNING_JSON" ]]; then
-            echo "::warning::Android signing secret is missing. This run produces a debug APK only."
-            exit 0
+            echo "::error::Android signing secret is required for the in-place test update."
+            exit 1
           fi
           apk=android/app/build/outputs/apk/debug/app-debug.apk
           bash android/sign-apk.sh "$apk" "$apk"
@@ -84,8 +84,13 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash android/test-startup.sh "$RUNNER_TEMP/voip-previous.apk"
+      - name: Verify installable test package
+        run: |
+          test "${{ steps.signing.outputs.signed }}" = true
+          test "${{ steps.firebase.outputs.suffix }}" = "-firebase"
+          cp android/app/build/outputs/apk/debug/app-debug.apk Call-Gia-Dinh-alpha.28-Test.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Call-Gia-Dinh-${{ steps.signing.outputs.signed == 'true' && 'signed' || 'debug' }}${{ steps.firebase.outputs.suffix }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: Call-Gia-Dinh-alpha.28-Test
+          path: Call-Gia-Dinh-alpha.28-Test.apk
           if-no-files-found: error
