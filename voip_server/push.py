@@ -101,11 +101,12 @@ def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None, 
     project, access_token = firebase_access(timings=timings)
     payload = message(token, extension, call_id, caller)
     if chat is not None:
-        sender, body = chat
+        sender, body, trace_id = chat
         payload = {"message": {"token": token, "data": {
             "event": "chat_message", "extension": extension, "id": call_id,
             "sender": sender, "body": body,
         }, "android": {"priority": "high", "ttl": "86400s"}}}
+        payload["message"]["data"]["trace_id"] = trace_id
     elif missed is not None:
         payload = {"message": {"token": token, "data": {
             "event": "busy_missed", "extension": extension, "id": call_id, "sender": missed,
@@ -161,19 +162,34 @@ def main():
         )
         return
     if len(sys.argv) == 4 and sys.argv[1] == "chat":
+        received = time.monotonic()
         sender, destination = sys.argv[2:]
         if not all(re.fullmatch(r"[1-9][0-9]{2,5}", value) for value in (sender, destination)):
             return
         print("GET VARIABLE VOIP_CHAT_BODY", flush=True)
         answer = sys.stdin.readline()
         match = re.fullmatch(r"200 result=1 \(([A-Za-z0-9+/=]{1,2000})\)\s*", answer)
-        if match:
-            try:
-                body = base64.b64decode(match[1], validate=True).decode("utf-8").strip()
-                if body and len(body.encode()) <= 1000:
-                    send(destination, secrets.token_hex(16), chat=(sender, body))
-            except Exception as error:
-                print(f"VoIP chat push failed: {type(error).__name__}", file=sys.stderr)
+        if not match:
+            return
+        timing = {}
+        trace_id = receipt_id = secrets.token_hex(16)
+        result = "invalid_body"
+        try:
+            body = base64.b64decode(match[1], validate=True).decode("utf-8").strip()
+            if body and len(body.encode()) <= 1000:
+                print("GET VARIABLE VOIP_CHAT_ID", flush=True)
+                answer = sys.stdin.readline()
+                header = re.fullmatch(r"200 result=1 \(([a-f0-9]{32})\)\s*", answer)
+                if header:
+                    trace_id = header[1]
+                timing["agi_ms"] = elapsed_ms(received)
+                send(destination, receipt_id, chat=(sender, body, trace_id), timings=timing)
+                result = "fcm_accepted"
+        except Exception as error:
+            result = type(error).__name__
+        finally:
+            print(f"VoIP chat id={trace_id} result={result} elapsed_ms={elapsed_ms(received)} "
+                  + " ".join(f"{name}={value}" for name, value in timing.items()), file=sys.stderr)
         return
     started = time.monotonic()
     timings = {}
