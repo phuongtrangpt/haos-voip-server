@@ -103,13 +103,11 @@ public class AnswerActivity extends Activity {
         historyNumber = outgoing;
         callStarted = System.currentTimeMillis();
         setupStarted = SystemClock.elapsedRealtime();
-        if (outgoing != null) traceSip("OUTGOING_SCREEN_OPENED");
+        traceSip("ONCREATE_ENTERED");
         createCallScreen();
+        logFirstFrame();
         String caller = getIntent().getStringExtra("caller");
         if (outgoing == null && caller != null && caller.matches("[1-9][0-9]{2,5}")) showPeer(caller);
-        if (wakeId != null && wakeId.matches("[a-f0-9]{32}")) {
-            Log.i("CallGiaDinh", "CALL_SCREEN_OPENED call=" + wakeId + " preview=" + awaitingAnswer);
-        }
         long deadline = getIntent().getLongExtra("deadline", 0);
         long remaining = deadline - System.currentTimeMillis();
         if (outgoing != null && !outgoing.matches("[1-9][0-9]{2,5}")) {
@@ -150,6 +148,22 @@ public class AnswerActivity extends Activity {
             stopCore();
             status.setText("Không khởi tạo được SIP. Kiểm tra cấu hình VoIP Server.");
         }
+    }
+
+        /** Ghi mốc "màn hình đã hiện" đúng lúc khung hình đầu tiên sắp được vẽ, tức sau khi onCreate chạy xong. */
+    private void logFirstFrame() {
+        final boolean preview = awaitingAnswer;
+        final View root = getWindow().getDecorView();
+        root.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                root.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (outgoing != null) traceSip("OUTGOING_SCREEN_OPENED");
+                if (wakeId != null && wakeId.matches("[a-f0-9]{32}")) {
+                    Log.i("CallGiaDinh", "CALL_SCREEN_OPENED call=" + wakeId + " preview=" + preview);
+                }
+                return true;
+            }
+        });
     }
 
     private void createCallScreen() {
