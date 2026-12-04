@@ -31,15 +31,27 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - run: |
-          if ! gradle -p android :app:assembleDebug :app:lintDebug :app:testDebugUnitTest --stacktrace; then
-            if [[ -f android/app/build/reports/lint-results-debug.txt ]]; then
-              sed -n '/Error:/p' android/app/build/reports/lint-results-debug.txt || true
-            fi
-            exit 1
-          fi
+      - name: Build APK
+        run: gradle -p android :app:assembleDebug --stacktrace
         env:
           VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
+      - name: Run lint and unit tests
+        if: matrix.api == 35
+        env:
+          VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
+        run: |
+          run_checks() {
+            gradle -p android :app:lintDebug :app:testDebugUnitTest --stacktrace 2>&1 | tee "$RUNNER_TEMP/voip-lint.log"
+          }
+          set -o pipefail
+          if run_checks; then exit 0; fi
+          if grep -q '429 from server' "$RUNNER_TEMP/voip-lint.log"; then
+            sleep 15
+            if run_checks; then exit 0; fi
+          fi
+          report=android/app/build/reports/lint-results-debug.txt
+          if [[ -f "$report" ]]; then sed -n '/Error:/p' "$report"; fi
+          exit 1
       - name: Build the previous APK for upgrade testing
         if: matrix.api == 35
         run: |

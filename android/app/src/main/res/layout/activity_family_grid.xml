@@ -45,8 +45,7 @@
             android:layout_height="48dp"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Chọn bố cục lưới"
-            android:src="@drawable/ic_family_grid"
-            android:tint="#D6E6FB" />
+            android:src="@drawable/ic_family_grid" />
 
         <ImageButton
             android:id="@+id/family_contacts"
@@ -54,8 +53,7 @@
             android:layout_height="48dp"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Quản lý danh bạ"
-            android:src="@android:drawable/ic_menu_myplaces"
-            android:tint="#D6E6FB" />
+            android:src="@android:drawable/ic_menu_myplaces" />
 
         <ImageButton
             android:id="@+id/family_settings"
@@ -63,8 +61,7 @@
             android:layout_height="48dp"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Cài đặt"
-            android:src="@android:drawable/ic_menu_preferences"
-            android:tint="#D6E6FB" />
+            android:src="@android:drawable/ic_menu_preferences" />
     </LinearLayout>
 
     <androidx.recyclerview.widget.RecyclerView

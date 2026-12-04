@@ -132,6 +132,11 @@ public class MainActivity extends Activity {
         cards.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
                 adapter.setViewport(bottom - top - cards.getPaddingTop() - cards.getPaddingBottom()));
 
+        android.content.res.ColorStateList toolbarTint = android.content.res.ColorStateList.valueOf(0xffd6e6fb);
+        for (int id : new int[]{R.id.family_layout_menu, R.id.family_contacts, R.id.family_settings}) {
+            android.widget.ImageButton button = family.findViewById(id);
+            button.setImageTintList(toolbarTint);
+        }
         View layoutButton = family.findViewById(R.id.family_layout_menu);
         layoutButton.setOnClickListener(anchor -> {
             PopupMenu menu = new PopupMenu(this, anchor);
