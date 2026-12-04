@@ -192,7 +192,7 @@ final class CallAudioRoute {
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
         if (adapter == null) return false;
         try {
-            return adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED;
+            return adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothAdapter.STATE_CONNECTED;
         } catch (SecurityException unavailable) {
             return false;
         }

@@ -34,7 +34,7 @@ jobs:
       - run: |
           if ! gradle -p android :app:assembleDebug :app:lintDebug :app:testDebugUnitTest --stacktrace; then
             if [[ -f android/app/build/reports/lint-results-debug.txt ]]; then
-              rg -n 'Error:' android/app/build/reports/lint-results-debug.txt || true
+              sed -n '/Error:/p' android/app/build/reports/lint-results-debug.txt || true
             fi
             exit 1
           fi
