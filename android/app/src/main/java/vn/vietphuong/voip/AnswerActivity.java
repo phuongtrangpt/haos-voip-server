@@ -463,6 +463,9 @@ public class AnswerActivity extends Activity {
         }
         core = factory.createCore(null, null, getApplicationContext());
         if (core == null) throw new IllegalStateException();
+        boolean overrideDns = preferences.getBoolean(SipRegistrationDiagnostics.DNS_OVERRIDE_PREFERENCE, false);
+        if (overrideDns) core.setDnsServersApp(new String[]{"1.1.1.1"});
+        if (sipDiagnostics != null) sipDiagnostics.recordDnsPolicy(overrideDns);
         traceSip("SIP_CORE_CREATED");
         Transports transports = factory.createTransports();
         transports.setUdpPort(tls ? 0 : -1);

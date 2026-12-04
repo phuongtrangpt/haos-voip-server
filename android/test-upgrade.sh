@@ -83,4 +83,4 @@ def ringtone_channel(stage):
 
 assert ringtone_channel("before") == ringtone_channel("after"), "Incoming-call channel changed during upgrade"
 PY
-echo "PASS: installed over alpha.32 and retained settings, permission states and incoming-call channel"
+echo "PASS: installed over alpha.33 and retained settings, permission states and incoming-call channel"

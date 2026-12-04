@@ -15,6 +15,12 @@ import org.linphone.core.LoggingServiceListener;
 
 final class SipRegistrationDiagnostics implements LoggingServiceListener {
     static final String PREFERENCE = "sip_registration_diagnostics";
+    static final String DNS_OVERRIDE_PREFERENCE = "sip_registration_dns_override";
+    private static final Pattern CONNECT_TARGET = Pattern.compile(
+            "(?i)^Trying to connect to \\[\\w+://(.+):[0-9]+]\\s*$");
+    private static final Pattern RESOLVED_ADDRESS = Pattern.compile("(?i)^\\S+ resolved to \\[?([0-9a-f:.]+)]?\\s*$");
+    private static final Pattern IPV4 = Pattern.compile("[0-9]{1,3}(?:\\.[0-9]{1,3}){3}");
+    private static final Pattern IPV6 = Pattern.compile("[a-f0-9.]*:[a-f0-9.:]+", Pattern.CASE_INSENSITIVE);
     private static final int TIMEOUT_MS = 20_000;
     private static final int MAX_EVENTS = 80;
     private static final Pattern REGISTER = Pattern.compile("^REGISTER[ \\t]+\\S+[ \\t]+SIP/2\\.0$");
@@ -69,6 +75,10 @@ final class SipRegistrationDiagnostics implements LoggingServiceListener {
         if (event != null && emitted.incrementAndGet() <= MAX_EVENTS && !stopped) emit(event);
     }
 
+    void recordDnsPolicy(boolean override) {
+        emit(override ? "dns_policy mode=app_override server=1.1.1.1" : "dns_policy mode=system");
+    }
+
     private void emit(String event) {
         Log.i("CallGiaDinh", "SIP_DIAG call=" + call + " elapsedMs="
                 + (SystemClock.elapsedRealtime() - started) + " event=" + event);
@@ -81,8 +91,18 @@ final class SipRegistrationDiagnostics implements LoggingServiceListener {
         if (summary.contains("dns resolution failed")) return "dns_failed";
         if (summary.contains("dns resolution returned")) return "dns_result";
         if (summary.contains("starting srv timer")) return "dns_address_fallback";
+        if (summary.contains("starting aaaa timeout since a response is received")) return "dns_waiting_for_aaaa A=received";
         if (summary.startsWith("srv ") && summary.contains(" resolved to ")) return "dns_srv_result";
-        if (summary.startsWith("trying to connect to")) return "transport_connect_start";
+        if (summary.contains("using application supplied dns server list")
+                || summary.contains("dns servers have been overriden by app")) return "dns_override_active";
+        if (summary.startsWith("trying to connect to")) {
+            Matcher target = CONNECT_TARGET.matcher(summary);
+            return "transport_connect_start family=" + (target.matches() ? addressFamily(target.group(1)) : "unknown");
+        }
+        Matcher address = RESOLVED_ADDRESS.matcher(summary);
+        if (address.matches()) {
+            return "dns_address_result family=" + addressFamily(address.group(1));
+        }
         if (summary.contains("connected at tcp level") || summary.contains("connected to http proxy")) {
             return "tls_handshake_start";
         }
@@ -116,5 +136,16 @@ final class SipRegistrationDiagnostics implements LoggingServiceListener {
         Matcher id = CALL_ID.matcher(headers);
         if (id.find()) event += " registerId=" + id.group(1);
         return event;
+    }
+
+    private static String addressFamily(String address) {
+        if (address.startsWith("[") && address.endsWith("]")) {
+            address = address.substring(1, address.length() - 1);
+        }
+        int scope = address.indexOf('%');
+        if (scope >= 0) address = address.substring(0, scope);
+        if (IPV4.matcher(address).matches() || address.startsWith("::ffff:")) return "ipv4";
+        if (IPV6.matcher(address).matches()) return "ipv6";
+        return "unknown";
     }
 }

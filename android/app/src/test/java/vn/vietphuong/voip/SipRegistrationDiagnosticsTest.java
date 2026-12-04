@@ -7,11 +7,25 @@ import org.junit.Test;
 public class SipRegistrationDiagnosticsTest {
     @Test public void identifiesDnsAndTlsWithoutExposingEndpoint() {
         assertEquals("dns_start", classify("channel [0x42]: starting resolution of private.example"));
-        assertEquals("transport_connect_start", classify("Trying to connect to [TLS://192.0.2.10:5061]"));
+        assertEquals("transport_connect_start family=ipv4", classify("Trying to connect to [TLS://192.0.2.10:5061]"));
         assertEquals("tls_handshake_start",
                 classify("Channel [0x42]: Connected at TCP level, now doing TLS handshake with cname=private.example"));
         assertEquals("tls_handshake_done",
                 classify("Channel [0x42]: SSL handshake finished, SSL version is [TLSv1.3]"));
+    }
+
+    @Test public void capturesDnsOverrideAndAddressFamiliesWithoutExposingIp() {
+        assertEquals("dns_override_active", classify("resolver: using application supplied dns server list."));
+        assertEquals("dns_waiting_for_aaaa A=received",
+                classify("resolver[0x42]: starting aaaa timeout since A response is received."));
+        assertEquals("dns_address_result family=ipv4", classify("private.example resolved to 192.0.2.10"));
+        assertEquals("dns_address_result family=ipv6", classify("private.example resolved to 2001:db8::10"));
+        assertEquals("transport_connect_start family=ipv6",
+                classify("Trying to connect to [TLS://[2001:db8::10]:5061]"));
+        assertEquals("transport_connect_start family=ipv6",
+                classify("Trying to connect to [TLS://2001:db8::10:5061]"));
+        assertEquals("transport_connect_start family=ipv4",
+                classify("Trying to connect to [TLS://[::ffff:192.0.2.10]:5061]"));
     }
 
     @Test public void registerOutputOmitsUriAndAuthorizationValue() {

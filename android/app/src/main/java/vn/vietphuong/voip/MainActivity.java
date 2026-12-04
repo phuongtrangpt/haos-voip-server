@@ -364,6 +364,14 @@ public class MainActivity extends Activity {
         diagnostics.setOnCheckedChangeListener((view, enabled) ->
                 preferences.edit().putBoolean(SipRegistrationDiagnostics.PREFERENCE, enabled).apply());
         panel.addView(diagnostics, new LinearLayout.LayoutParams(-1, -2));
+        Switch dnsOverride = new Switch(this);
+        dnsOverride.setText("Thử DNS SIP 1.1.1.1");
+        dnsOverride.setTextColor(INK);
+        dnsOverride.setMinHeight(dp(48));
+        dnsOverride.setChecked(preferences.getBoolean(SipRegistrationDiagnostics.DNS_OVERRIDE_PREFERENCE, false));
+        dnsOverride.setOnCheckedChangeListener((view, enabled) ->
+                preferences.edit().putBoolean(SipRegistrationDiagnostics.DNS_OVERRIDE_PREFERENCE, enabled).apply());
+        panel.addView(dnsOverride, new LinearLayout.LayoutParams(-1, -2));
         Button directory = new Button(this);
         directory.setText("Đồng bộ danh bạ");
         directory.setOnClickListener(view -> showDirectorySettings());
