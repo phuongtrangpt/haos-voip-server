@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#101B2B"
@@ -39,6 +40,7 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
+        <!-- MainActivity uses framework widgets and framework image tint. -->
         <ImageButton
             android:id="@+id/family_layout_menu"
             android:layout_width="44dp"
@@ -46,7 +48,8 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Chọn bố cục lưới"
             android:src="@drawable/ic_family_grid"
-            android:tint="#D6E6FB" />
+            android:tint="#D6E6FB"
+            tools:ignore="UseAppTint" />
 
         <ImageButton
             android:id="@+id/family_contacts"
@@ -55,7 +58,8 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Quản lý danh bạ"
             android:src="@android:drawable/ic_menu_myplaces"
-            android:tint="#D6E6FB" />
+            android:tint="#D6E6FB"
+            tools:ignore="UseAppTint" />
 
         <ImageButton
             android:id="@+id/family_settings"
@@ -64,7 +68,8 @@
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:contentDescription="Cài đặt"
             android:src="@android:drawable/ic_menu_preferences"
-            android:tint="#D6E6FB" />
+            android:tint="#D6E6FB"
+            tools:ignore="UseAppTint" />
     </LinearLayout>
 
     <androidx.recyclerview.widget.RecyclerView

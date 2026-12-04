@@ -208,8 +208,12 @@ final class CallAudioRoute {
     private boolean legacyHeadsetConnected() {
         BluetoothManager manager = activity.getSystemService(BluetoothManager.class);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
-        return adapter != null
-                && adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED;
+        try {
+            return adapter != null
+                    && adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothAdapter.STATE_CONNECTED;
+        } catch (SecurityException ignored) {
+            return false;
+        }
     }
 
     private boolean wired() {
