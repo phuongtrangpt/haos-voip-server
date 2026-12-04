@@ -76,6 +76,7 @@ public class AnswerActivity extends Activity {
     private LinearLayout audioControls;
     private ImageButton routeButton;
     private CallAudioRoute audioRoute;
+    private SipRegistrationDiagnostics sipDiagnostics;
     private AlertDialog callDialog;
     private AudioFocusRequest ringbackFocus;
     private boolean earlyMedia;
@@ -457,6 +458,9 @@ public class AnswerActivity extends Activity {
         String password = preferences.getString("password", "");
         Factory factory = Factory.instance();
         traceSip("SIP_FACTORY_READY");
+        if (preferences.getBoolean(SipRegistrationDiagnostics.PREFERENCE, false)) {
+            sipDiagnostics = SipRegistrationDiagnostics.start(factory, wakeId == null ? "-" : wakeId);
+        }
         core = factory.createCore(null, null, getApplicationContext());
         if (core == null) throw new IllegalStateException();
         traceSip("SIP_CORE_CREATED");
@@ -490,6 +494,7 @@ public class AnswerActivity extends Activity {
                 if (state == RegistrationState.Progress) traceSip("SIP_REGISTER_PROGRESS");
                 if (state == RegistrationState.Ok) {
                     traceSip("SIP_REGISTERED");
+                    finishSipDiagnostics("registered");
                     if (outgoing == null) {
                         if (!awaitingAnswer) status.setText(decline ? "Đang gửi từ chối…" : "Đã đăng ký. Đang nhận cuộc gọi…");
                     } else if (!dialStarted) {
@@ -502,6 +507,7 @@ public class AnswerActivity extends Activity {
                 }
                 if (state == RegistrationState.Failed) {
                     traceSip("SIP_REGISTER_FAILED");
+                    finishSipDiagnostics("registration_failed");
                     status.setText("Đăng ký SIP thất bại. Kiểm tra mạng và mật khẩu.");
                 }
             }
@@ -711,7 +717,14 @@ public class AnswerActivity extends Activity {
         if (wasTalking && supportsMinimize()) setPictureInPictureParams(pipParams(false));
     }
 
+    private void finishSipDiagnostics(String reason) {
+        if (sipDiagnostics == null) return;
+        sipDiagnostics.finish(reason);
+        sipDiagnostics = null;
+    }
+
     private void stopCore() {
+        finishSipDiagnostics("core_stopped");
         Core closing = core;
         if (closing == null) return;
         core = null;

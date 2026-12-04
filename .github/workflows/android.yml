@@ -37,10 +37,10 @@ jobs:
       - name: Build the previous APK for upgrade testing
         if: matrix.api == 35
         run: |
-          git fetch --no-tags --depth=1 origin 2d9b8f2701fae472876757e96b2b4176cd50809a
-          git worktree add --detach "$RUNNER_TEMP/voip-alpha31" FETCH_HEAD
-          gradle -p "$RUNNER_TEMP/voip-alpha31/android" :app:assembleDebug --stacktrace
-          cp "$RUNNER_TEMP/voip-alpha31/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/voip-previous.apk"
+          git fetch --no-tags --depth=1 origin 3a6dbcdc107cfaf0c39853805f7bc1caca10489c
+          git worktree add --detach "$RUNNER_TEMP/voip-alpha32" FETCH_HEAD
+          gradle -p "$RUNNER_TEMP/voip-alpha32/android" :app:assembleDebug --stacktrace
+          cp "$RUNNER_TEMP/voip-alpha32/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/voip-previous.apk"
         env:
           VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
       - name: Verify embedded Firebase configuration
@@ -68,7 +68,7 @@ jobs:
           PY
       - name: Sign APK with the update key
         id: signing
-        if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/codex/android-audio-alpha32')
+        if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/codex/sip-timing-alpha33')
         env:
           VOIP_ANDROID_SIGNING_JSON: ${{ secrets.VOIP_ANDROID_SIGNING_JSON }}
         run: |
@@ -91,20 +91,20 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash android/test-startup.sh "${{ matrix.api == 35 && format('{0}/voip-previous.apk', runner.temp) || '' }}"
-      - name: Prepare signed alpha.32 APK
+      - name: Prepare signed alpha.33 APK
         if: matrix.api == 35 && steps.signing.outputs.signed == 'true'
         run: |
           test "${{ steps.firebase.outputs.suffix }}" = "-firebase"
-          cp android/app/build/outputs/apk/debug/app-debug.apk Call-Gia-Dinh-alpha.32.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk Call-Gia-Dinh-alpha.33.apk
       - uses: actions/upload-artifact@v4
         if: matrix.api == 35 && steps.signing.outputs.signed == 'true'
         with:
-          name: Call-Gia-Dinh-alpha.32-signed-firebase
-          path: Call-Gia-Dinh-alpha.32.apk
+          name: Call-Gia-Dinh-alpha.33-signed-firebase
+          path: Call-Gia-Dinh-alpha.33.apk
           if-no-files-found: error
 
-  release-alpha32:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/android-audio-alpha32'
+  release-alpha33:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/sip-timing-alpha33'
     needs: apk
     runs-on: ubuntu-latest
     permissions:
@@ -113,12 +113,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Call-Gia-Dinh-alpha.32-signed-firebase
+          name: Call-Gia-Dinh-alpha.33-signed-firebase
       - name: Publish the tested signed APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create android-v0.1.0-alpha.32 Call-Gia-Dinh-alpha.32.apk \
+          gh release create android-v0.1.0-alpha.33 Call-Gia-Dinh-alpha.33.apk \
             --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Call Gia đình Android 0.1.0-alpha.32" \
-            --notes-file android/CHANGELOG-alpha.32.md
+            --title "Call Gia đình Android 0.1.0-alpha.33" \
+            --notes-file android/CHANGELOG-alpha.33.md

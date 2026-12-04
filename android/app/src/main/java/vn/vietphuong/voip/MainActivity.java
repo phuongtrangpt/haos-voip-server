@@ -355,6 +355,15 @@ public class MainActivity extends Activity {
                     14, MUTED, false);
             panel.addView(warning);
         }
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        Switch diagnostics = new Switch(this);
+        diagnostics.setText("Chẩn đoán đăng ký SIP");
+        diagnostics.setTextColor(INK);
+        diagnostics.setMinHeight(dp(48));
+        diagnostics.setChecked(preferences.getBoolean(SipRegistrationDiagnostics.PREFERENCE, false));
+        diagnostics.setOnCheckedChangeListener((view, enabled) ->
+                preferences.edit().putBoolean(SipRegistrationDiagnostics.PREFERENCE, enabled).apply());
+        panel.addView(diagnostics, new LinearLayout.LayoutParams(-1, -2));
         Button directory = new Button(this);
         directory.setText("Đồng bộ danh bạ");
         directory.setOnClickListener(view -> showDirectorySettings());
