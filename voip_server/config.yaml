@@ -1,5 +1,5 @@
 name: VoIP Server
-version: "0.1.0-alpha.18"
+version: "0.1.0-alpha.19"
 slug: voip_server
 description: Tổng đài Asterisk cho cuộc gọi nội bộ
 arch:
@@ -29,3 +29,4 @@ schema:
     - number: str
       password: password
       push_token: password?
+      windows: bool?

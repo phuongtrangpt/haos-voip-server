@@ -83,7 +83,7 @@ class Phone:
         self.media = None
         self.contact = f"sip:{number}@{CLIENT_IP}:{self.signaling.getsockname()[1]}"
         self.identity = f"<sip:{number}@{SERVER_IP}>;tag={token()}"
-        self.password = f"test_only_password_{number}"
+        self.password = f"test_only_password_{number.removesuffix('-windows')}"
 
     def request(self, method, uri, target, call_id, cseq, extra=(), body="", branch=None):
         port = self.signaling.getsockname()[1]
@@ -171,14 +171,15 @@ def assert_busy(callee, receipt):
     print("PASS: ongoing call receives no interruption, third caller gets SIP 486 and missed-call event")
 
 
-def call(caller, callee, push_file=None, decline=False, cancel_before_answer=False):
+def call(caller, callee, push_file=None, decline=False, cancel_before_answer=False,
+         other_device=None, push_winner=True):
     previous_wake = push_file.read_text() if push_file is not None and push_file.exists() else None
     for phone in (caller, callee):
         if phone.media is not None:
             phone.media.close()
         phone.media = udp_socket()
     call_id = token()
-    uri = f"sip:{callee.number}@{SERVER_IP}"
+    uri = f"sip:{callee.number.removesuffix('-windows')}@{SERVER_IP}"
     target = f"<{uri}>"
     extra = ["Content-Type: application/sdp"]
     branch = caller.request("INVITE", uri, target, call_id, 1, extra, caller.sdp())
@@ -207,12 +208,21 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
                 time.sleep(0.05)
             assert cancelled.read_text().strip() == expected_wake_id
             return
-        callee.register()
+        (callee if push_winner else other_device).register()
 
     _, incoming, offer, peer = receive(callee.signaling, lambda first, _: first.startswith("INVITE "))
-    if push_file is not None:
+    if push_file is not None and push_winner:
         assert re.fullmatch(r"[a-f0-9]{32}", expected_wake_id)
         assert header(incoming, "x-voip-call") == expected_wake_id
+    if other_device is not None:
+        _, losing_invite, _, losing_peer = receive(
+            other_device.signaling, lambda first, _: first.startswith("INVITE "))
+        if push_file is not None and not push_winner:
+            assert header(losing_invite, "x-voip-call") == expected_wake_id
+        losing_headers = [f"Via: {value}" for value in losing_invite["via"]]
+        losing_headers.extend(f"{name}: {header(losing_invite, name)}"
+                              for name in ("from", "to", "call-id", "cseq"))
+        send(other_device.signaling, losing_peer, "SIP/2.0 180 Ringing", losing_headers)
     answer_headers = [f"Via: {value}" for value in incoming["via"]]
     answer_headers += [
         f"From: {header(incoming, 'from')}", f"To: {header(incoming, 'to')};tag={token()}",
@@ -232,7 +242,16 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
     contact = re.search(r"<([^>]+)>", header(headers, "contact"))[1]
     caller.request("ACK", contact, header(headers, "to"), call_id, 2)
     receive(callee.signaling, lambda first, _: first.startswith("ACK "))
-    if push_file is not None:
+    if other_device is not None:
+        _, cancelled_invite, _, _ = receive(other_device.signaling,
+                                             lambda first, _: first.startswith("CANCEL "))
+        assert header(cancelled_invite, "call-id") == header(losing_invite, "call-id")
+        cancelled_headers = [f"Via: {value}" for value in cancelled_invite["via"]]
+        cancelled_headers.extend(f"{name}: {header(cancelled_invite, name)}"
+                                 for name in ("from", "to", "call-id", "cseq"))
+        send(other_device.signaling, losing_peer, "SIP/2.0 200 OK", cancelled_headers)
+        send(other_device.signaling, losing_peer, "SIP/2.0 487 Request Terminated", losing_headers)
+    if push_file is not None and push_winner:
         assert_busy(callee, push_file.with_name("missed"))
     assert_media(caller, callee, media_peer(answer), media_peer(offer))
     caller.request("BYE", contact, header(headers, "to"), call_id, 3)
@@ -287,6 +306,20 @@ def main():
     else:
         callee.register()
         call(caller, callee)
+    if os.environ.get("VOIP_TEST_DESKTOP"):
+        desktop = Phone(f"{CALLEE}-windows")
+        desktop.register()
+        wake = Path(push_file) if push_file else None
+        if wake:
+            callee.register(expiry=0)
+        call(caller, desktop, wake, other_device=callee, push_winner=False)
+        if wake:
+            assert wake.with_name("cancel").read_text().strip() == wake.read_text().strip()
+            callee.register(expiry=0)
+        call(caller, callee, wake, other_device=desktop)
+        call(desktop, caller)
+        desktop.register(expiry=0)
+        print("PASS: one account on Android and Windows, either can answer, other leg is cancelled")
     call(callee, caller)
     call(callee, caller, decline=True)
     print("PASS: SIP 603 kết thúc cuộc gọi phía máy gọi")

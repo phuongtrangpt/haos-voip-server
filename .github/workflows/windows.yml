@@ -1,0 +1,41 @@
+name: Build Call Gia đình for Windows
+
+on:
+  push:
+    paths: ['windows/**', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish self-contained Windows x64 package
+        shell: pwsh
+        run: |
+          dotnet publish windows/CallGiaDinh.csproj -c Release -r win-x64 --self-contained true -o dist/windows
+          Copy-Item windows/README.md dist/windows/
+          Copy-Item windows/THIRD-PARTY.txt dist/windows/
+      - name: Verify Windows app starts and closes
+        shell: pwsh
+        run: |
+          $process = Start-Process dist/windows/CallGiaDinh.exe -ArgumentList '--smoke-test' -PassThru
+          if (!$process.WaitForExit(20000)) {
+            $process.Kill()
+            throw 'Windows startup test timed out.'
+          }
+          if ($process.ExitCode -ne 0) { throw "Windows startup failed: $($process.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Call-Gia-Dinh-Windows-x64-alpha.1
+          path: dist/windows/
+          if-no-files-found: error

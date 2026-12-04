@@ -84,6 +84,7 @@ rewrite_contact=yes
 """]
     dialplan = ["[internal]"]
     chat_routes = []
+    desktop_push_routes = []
     numbers = set()
     passwords = set()
     for account in accounts:
@@ -123,17 +124,64 @@ exten => _X.,1,Set(VOIP_CHAT_BODY=${{BASE64_ENCODE(${{MESSAGE(body)}})}})
  same => n,AGI(/push.py,chat,{number},${{EXTEN}})
  same => n,Hangup()
 """)
-        if number in push_tokens:
+        if account.get("windows"):
+            desktop = f"{number}-windows"
+            pjsip.append(f"""[{desktop}](phone)
+auth=auth-{desktop}
+aors={desktop}
+callerid=<{number}>
+message_context=family-chat-{number}
+
+[auth-{desktop}]
+type=auth
+auth_type=userpass
+username={desktop}
+password={password}
+
+[{desktop}]
+type=aor
+max_contacts=1
+remove_existing=yes
+qualify_frequency=60
+""")
+            route = f"exten => {number},1,Gosub(voip-claim,s,1({number},{int(number in push_tokens)}))"
+            if number in push_tokens:
+                targets = f"Local/{number}@voip-desktop-push/n"
+                desktop_push_routes.append(push_route(number, local_branch=True))
+            else:
+                targets = f"${{PJSIP_DIAL_CONTACTS({number})}}"
+            dialplan.append(f"""{route}
+ same => n,Set(VOIP_DESKTOP=${{PJSIP_DIAL_CONTACTS({desktop})}})
+ same => n,Set(__VOIP_ORIGIN=${{VOIP_CALLER}})
+ same => n,Set(VOIP_PHONE={targets})
+ same => n,GotoIf($[${{LEN(${{VOIP_DESKTOP}})}} = 0]?phone)
+ same => n,GotoIf($[${{LEN(${{VOIP_PHONE}})}} = 0]?desktop)
+ same => n,Dial(${{VOIP_DESKTOP}}&${{VOIP_PHONE}},60)
+ same => n,Hangup()
+ same => n(phone),GotoIf($[${{LEN(${{VOIP_PHONE}})}} = 0]?offline)
+ same => n,Dial(${{VOIP_PHONE}},60)
+ same => n,Hangup()
+ same => n(desktop),Dial(${{VOIP_DESKTOP}},60)
+ same => n,Hangup()
+ same => n(offline),Hangup(20)
+""")
+        elif number in push_tokens:
             dialplan.append(push_route(number))
         else:
             dialplan.append(f"exten => {number},1,Gosub(voip-claim,s,1({number},0))\n same => n,Dial(PJSIP/{number},60)\n same => n,Hangup()")
+    if desktop_push_routes:
+        dialplan.extend(["[voip-desktop-push]", *desktop_push_routes, """[voip-desktop-cancel]
+exten => s,1,AGI(/push.py,cancel,${ARG1},${ARG2})
+ same => n,Return()
+"""])
     if push_tokens:
         dialplan.append("""[voip-push-header]
 exten => s,1,Set(PJSIP_HEADER(add,X-VoIP-Call)=${ARG1})
  same => n,Return()
 """)
     dialplan.append("""[voip-claim]
-exten => s,1,Set(VOIP_CALLER=${CHANNEL(endpoint)})
+exten => s,1,Set(VOIP_ENDPOINT=${CHANNEL(endpoint)})
+ same => n,Set(VOIP_CALLER=${CUT(VOIP_ENDPOINT,-,1)})
  same => n,GotoIf($["${VOIP_CALLER}" = "${ARG1}"]?busy)
  same => n,GotoIf($[${TRYLOCK(voip-line-${VOIP_CALLER})} = 0]?busy)
  same => n,GotoIf($[${TRYLOCK(voip-line-${ARG1})} = 1]?available)
@@ -221,16 +269,21 @@ noload=app_queue.so
     }
 
 
-def push_route(extension):
+def push_route(extension, local_branch=False):
+    if local_branch:
+        claim = f"Set(CHANNEL(hangup_handler_push)=voip-desktop-cancel,s,1({extension},${{VOIP_CALL}}))"
+    else:
+        claim = f"Gosub(voip-claim,s,1({extension},1,${{VOIP_CALL}}))"
+    caller = "${VOIP_ORIGIN}" if local_branch else "${VOIP_CALLER}"
     return f"""exten => {extension},1,Set(VOIP_CALL=${{MD5(${{UNIQUEID}}-${{RAND(100000,999999)}})}})
- same => n,Gosub(voip-claim,s,1({extension},1,${{VOIP_CALL}}))
+ same => n,{claim}
  same => n,Log(NOTICE,VoIP Timing {extension}: ROUTE_ENTERED call=${{VOIP_CALL}})
  same => n,Ringing()
  same => n,Set(VOIP_DEADLINE=$[${{EPOCH}} + 60])
  same => n,Set(VOIP_BASE=${{SHA1(contact:${{PJSIP_DIAL_CONTACTS({extension})}})}})
  same => n,Set(VOIP_PUSH_SENT=0)
  same => n,Set(VOIP_PUSH_RESULT=AGI_NO_RESULT)
- same => n,AGI(/push.py,{extension},${{VOIP_CALL}},${{VOIP_CALLER}})
+ same => n,AGI(/push.py,{extension},${{VOIP_CALL}},{caller})
  same => n,Log(NOTICE,VoIP Push {extension}: ${{VOIP_PUSH_RESULT}} call=${{VOIP_CALL}})
  same => n,GotoIf($[${{VOIP_PUSH_SENT}} = 1]?wait)
  same => n,Hangup(20)

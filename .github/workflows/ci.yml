@@ -16,6 +16,7 @@ jobs:
       - run: docker build -t voip-server-test voip_server
       - run: bash tests/test-container.sh
       - run: VOIP_TEST_PUSH=1 bash tests/test-container.sh
+      - run: VOIP_TEST_DESKTOP=1 VOIP_TEST_PUSH=1 bash tests/test-container.sh
   directory:
     runs-on: ubuntu-latest
     timeout-minutes: 10
