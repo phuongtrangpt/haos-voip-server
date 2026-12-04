@@ -13,6 +13,10 @@ permissions:
   contents: read
 jobs:
   apk:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 30, 35]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -28,6 +32,15 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - run: gradle -p android :app:assembleDebug --stacktrace
+        env:
+          VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
+      - name: Build the previous APK for upgrade testing
+        if: matrix.api == 35
+        run: |
+          git fetch --no-tags --depth=1 origin f163e19221019abdd74791dd6ef8835cb2a466d4
+          git worktree add --detach "$RUNNER_TEMP/voip-alpha28" FETCH_HEAD
+          gradle -p "$RUNNER_TEMP/voip-alpha28/android" :app:assembleDebug --stacktrace
+          cp "$RUNNER_TEMP/voip-alpha28/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/voip-previous.apk"
         env:
           VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
       - name: Verify embedded Firebase configuration
@@ -55,28 +68,37 @@ jobs:
           PY
       - name: Sign APK with the update key
         id: signing
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/codex/android10-alpha29')
         env:
           VOIP_ANDROID_SIGNING_JSON: ${{ secrets.VOIP_ANDROID_SIGNING_JSON }}
         run: |
           if [[ -z "$VOIP_ANDROID_SIGNING_JSON" ]]; then
-            echo "::warning::Android signing secret is missing. This run produces a debug APK only."
-            exit 0
+            echo "::error::Android signing secret is missing."
+            exit 1
           fi
           apk=android/app/build/outputs/apk/debug/app-debug.apk
           bash android/sign-apk.sh "$apk" "$apk"
+          if [[ -f "$RUNNER_TEMP/voip-previous.apk" ]]; then
+            bash android/sign-apk.sh "$RUNNER_TEMP/voip-previous.apk" "$RUNNER_TEMP/voip-previous.apk"
+          fi
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: Allow runner access to KVM
         run: sudo chmod a+rw /dev/kvm
-      - name: Verify APK launches on Android 15
+      - name: Verify installation and settings on Android
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           arch: x86_64
           disable-animations: true
-          script: bash android/test-startup.sh
+          script: bash android/test-startup.sh "${{ matrix.api == 35 && format('{0}/voip-previous.apk', runner.temp) || '' }}"
+      - name: Prepare signed alpha.29 APK
+        if: matrix.api == 35 && steps.signing.outputs.signed == 'true'
+        run: |
+          test "${{ steps.firebase.outputs.suffix }}" = "-firebase"
+          cp android/app/build/outputs/apk/debug/app-debug.apk Call-Gia-Dinh-alpha.29.apk
       - uses: actions/upload-artifact@v4
+        if: matrix.api == 35 && steps.signing.outputs.signed == 'true'
         with:
-          name: Call-Gia-Dinh-${{ steps.signing.outputs.signed == 'true' && 'signed' || 'debug' }}${{ steps.firebase.outputs.suffix }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: Call-Gia-Dinh-alpha.29-signed-firebase
+          path: Call-Gia-Dinh-alpha.29.apk
           if-no-files-found: error

@@ -170,6 +170,11 @@ public class MainActivity extends Activity {
         shell.setOrientation(LinearLayout.VERTICAL);
         shell.setBackgroundColor(BACKGROUND);
         shell.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT < 30) {
+                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                return insets;
+            }
             Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             view.setPadding(safe.left, safe.top, safe.right,
                     Math.max(safe.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom));
@@ -210,8 +215,15 @@ public class MainActivity extends Activity {
             tabs[i].setTranslationY(active ? dp(2) : 0);
         }
         int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
-        WindowInsetsController controller = shell.getWindowInsetsController();
-        if (controller != null) controller.setSystemBarsAppearance(color == BACKGROUND ? 0 : flags, flags);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = shell.getWindowInsetsController();
+            if (controller != null) controller.setSystemBarsAppearance(color == BACKGROUND ? 0 : flags, flags);
+        } else {
+            int visibility = shell.getSystemUiVisibility();
+            int lightStatusBar = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            shell.setSystemUiVisibility(color == BACKGROUND
+                    ? visibility & ~lightStatusBar : visibility | lightStatusBar);
+        }
     }
 
     private void showChat(String peer) {

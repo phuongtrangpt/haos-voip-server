@@ -5,6 +5,8 @@ import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 
 public class WakeService extends FirebaseMessagingService {
+    static final String CHAT_STORED = "vn.vietphuong.voip.CHAT_STORED";
+
     @Override public void onMessageReceived(RemoteMessage message) {
         String extension = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getString("extension", "");
         String call = message.getData().get("call");
@@ -87,9 +89,15 @@ public class WakeService extends FirebaseMessagingService {
         String id = message.getData().get("id");
         if (sender == null || !sender.matches("[1-9][0-9]{2,5}") || body == null
                 || body.isEmpty() || body.length() > 1000 || id == null || !id.matches("[a-f0-9]{32}")) return;
+        long started = android.os.SystemClock.elapsedRealtime();
         try (PhoneBook book = new PhoneBook(this)) {
             if (!book.saveMessage(id, sender, true, body)) return;
         }
+        String traceId = message.getData().get("trace_id");
+        if (traceId == null || !traceId.matches("[a-f0-9]{32}")) traceId = id;
+        Log.i("CallGiaDinh", "CHAT id=" + traceId + " phase=received_local_store elapsed_ms="
+                + (android.os.SystemClock.elapsedRealtime() - started));
+        sendBroadcast(new android.content.Intent(CHAT_STORED).setPackage(getPackageName()));
         android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
         if (!manager.areNotificationsEnabled()) return;
         String channel = "family_messages";

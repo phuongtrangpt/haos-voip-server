@@ -24,6 +24,7 @@ import android.view.WindowInsets;
 import android.widget.Chronometer;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -73,6 +74,7 @@ public class AnswerActivity extends Activity {
     private LinearLayout audioControls;
     private AudioDeviceInfo previousOutput;
     private boolean routeSelected;
+    private boolean legacySpeakerBeforeCall;
     private boolean awaitingAnswer;
     private Button answerButton;
     private long setupStarted;
@@ -173,6 +175,11 @@ public class AnswerActivity extends Activity {
         layout.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{0xff193451, 0xff101720, 0xff122a2d}));
         layout.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT < 30) {
+                view.setPadding(insets.getSystemWindowInsetLeft() + dp(18), insets.getSystemWindowInsetTop() + dp(10),
+                        insets.getSystemWindowInsetRight() + dp(18), insets.getSystemWindowInsetBottom() + dp(10));
+                return insets;
+            }
             android.graphics.Insets safe = insets.getInsets(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             view.setPadding(safe.left + dp(18), safe.top + dp(10), safe.right + dp(18), safe.bottom + dp(10));
@@ -331,16 +338,23 @@ public class AnswerActivity extends Activity {
     }
 
     private PictureInPictureParams pipParams(boolean autoEnter) {
-        return new PictureInPictureParams.Builder()
-                .setAspectRatio(new Rational(2, 1))
-                .setAutoEnterEnabled(autoEnter)
-                .build();
+        PictureInPictureParams.Builder params = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(2, 1));
+        if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(autoEnter);
+        return params.build();
     }
 
     private void minimizeCall() {
         if (!talking) return;
         if (!supportsMinimize() || (!isInPictureInPictureMode()
                 && !enterPictureInPictureMode(pipParams(true)))) moveTaskToBack(true);
+    }
+
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (Build.VERSION.SDK_INT < 31 && talking && supportsMinimize() && !isInPictureInPictureMode()) {
+            enterPictureInPictureMode(pipParams(false));
+        }
     }
 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
@@ -516,6 +530,14 @@ public class AnswerActivity extends Activity {
     private void toggleSpeaker() {
         if (active == null || core == null || ending) return;
         AudioManager manager = getSystemService(AudioManager.class);
+        if (Build.VERSION.SDK_INT < 31) {
+            boolean speaker = manager.isSpeakerphoneOn();
+            if (!routeSelected) legacySpeakerBeforeCall = speaker;
+            manager.setSpeakerphoneOn(!speaker);
+            routeSelected = true;
+            updateAudioControls();
+            return;
+        }
         AudioDeviceInfo current = manager.getCommunicationDevice();
         boolean speaker = current != null && current.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
         if (speaker) {
@@ -532,6 +554,7 @@ public class AnswerActivity extends Activity {
         handler.postDelayed(this::updateAudioControls, 200);
     }
 
+    @androidx.annotation.RequiresApi(31)
     private AudioDeviceInfo findOutput(AudioManager manager, int type) {
         for (AudioDeviceInfo device : manager.getAvailableCommunicationDevices()) {
             if (device.getType() == type) return device;
@@ -542,19 +565,26 @@ public class AnswerActivity extends Activity {
     private void clearAudioRoute() {
         if (!routeSelected) return;
         routeSelected = false;
-        getSystemService(AudioManager.class).clearCommunicationDevice();
+        AudioManager manager = getSystemService(AudioManager.class);
+        if (Build.VERSION.SDK_INT >= 31) manager.clearCommunicationDevice();
+        else manager.setSpeakerphoneOn(legacySpeakerBeforeCall);
     }
 
     private void updateAudioControls() {
         if (core == null || active == null) return;
         AudioManager manager = getSystemService(AudioManager.class);
+        micButton.setText(active.getMicrophoneMuted() ? "Mở mic" : "Tắt mic");
+        if (Build.VERSION.SDK_INT < 31) {
+            speakerButton.setText(manager.isSpeakerphoneOn() ? "Tắt loa ngoài" : "Bật loa ngoài");
+            speakerButton.setEnabled(true);
+            return;
+        }
         AudioDeviceInfo current = manager.getCommunicationDevice();
         boolean speaker = current != null && current.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
         speakerButton.setText(speaker ? "Tắt loa ngoài" : "Bật loa ngoài");
         speakerButton.setEnabled(speaker ? previousOutput != null
                 || findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) != null
                 : findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) != null);
-        micButton.setText(active.getMicrophoneMuted() ? "Mở mic" : "Tắt mic");
     }
 
     private void traceSip(String phase) {
