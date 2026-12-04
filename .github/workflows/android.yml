@@ -52,15 +52,13 @@ jobs:
           report=android/app/build/reports/lint-results-debug.txt
           if [[ -f "$report" ]]; then sed -n '/Error:/p' "$report"; fi
           exit 1
-      - name: Build the previous APK for upgrade testing
+      - name: Download the published alpha.30 APK for upgrade testing
         if: matrix.api == 35
         run: |
-          git fetch --no-tags --depth=1 origin b35cb61f9754e86c7705ff9c94d38a137a6a831d
-          git worktree add --detach "$RUNNER_TEMP/voip-alpha29" FETCH_HEAD
-          gradle -p "$RUNNER_TEMP/voip-alpha29/android" :app:assembleDebug --stacktrace
-          cp "$RUNNER_TEMP/voip-alpha29/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/voip-previous.apk"
-        env:
-          VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/voip-previous.apk" \
+            https://github.com/phuongtrangpt/haos-voip-server/releases/download/android-v0.1.0-alpha.30/Call-Gia-Dinh-alpha.30.apk
+          echo "3057f98c2db00817c0dcddb3a7a1f7279f36adcf62dc252a1326a192c8f48379  $RUNNER_TEMP/voip-previous.apk" | sha256sum --check
       - name: Verify embedded Firebase configuration
         id: firebase
         env:
@@ -96,9 +94,6 @@ jobs:
           fi
           apk=android/app/build/outputs/apk/debug/app-debug.apk
           bash android/sign-apk.sh "$apk" "$apk"
-          if [[ -f "$RUNNER_TEMP/voip-previous.apk" ]]; then
-            bash android/sign-apk.sh "$RUNNER_TEMP/voip-previous.apk" "$RUNNER_TEMP/voip-previous.apk"
-          fi
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: Allow runner access to KVM
         run: sudo chmod a+rw /dev/kvm
@@ -109,16 +104,16 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash android/test-startup.sh "${{ matrix.api == 35 && format('{0}/voip-previous.apk', runner.temp) || '' }}"
-      - name: Prepare signed alpha.30 APK
+      - name: Prepare signed alpha.31 APK
         if: matrix.api == 35 && steps.signing.outputs.signed == 'true'
         run: |
           test "${{ steps.firebase.outputs.suffix }}" = "-firebase"
-          cp android/app/build/outputs/apk/debug/app-debug.apk Call-Gia-Dinh-alpha.30.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk Call-Gia-Dinh-alpha.31.apk
       - uses: actions/upload-artifact@v4
         if: matrix.api == 35 && steps.signing.outputs.signed == 'true'
         with:
-          name: Call-Gia-Dinh-alpha.30-signed-firebase
-          path: Call-Gia-Dinh-alpha.30.apk
+          name: Call-Gia-Dinh-alpha.31-signed-firebase
+          path: Call-Gia-Dinh-alpha.31.apk
           if-no-files-found: error
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/codex/android-upgrade'
@@ -129,13 +124,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Call-Gia-Dinh-alpha.30-signed-firebase
+          name: Call-Gia-Dinh-alpha.31-signed-firebase
       - name: Publish signed Android prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_SHA: ${{ github.sha }}
         run: |
-          gh release create android-v0.1.0-alpha.30 Call-Gia-Dinh-alpha.30.apk \
-            --target "$RELEASE_SHA" --prerelease --title "Call Gia đình 0.1.0-alpha.30" \
-            --notes "Trung tâm quyền Android tiếng Việt, biểu tượng điều khiển cuộc gọi, chọn nguồn âm thanh và bàn phím DTMF. Âm chờ gọi đi dùng luồng đàm thoại. Giữ Android 10 trở lên và khóa ký cập nhật. CI kiểm tra khởi chạy trên API 29/30/35 và cài đè alpha.29 trên API 35. Cần kiểm tra FCM, Bluetooth hai chiều, im lặng, mạng yếu và khóa màn hình trên thiết bị thật."
+          gh release create android-v0.1.0-alpha.31 Call-Gia-Dinh-alpha.31.apk \
+            --target "$RELEASE_SHA" --prerelease --title "Call Gia đình 0.1.0-alpha.31" \
+            --notes "Trung tâm quyền Android tiếng Việt, biểu tượng điều khiển cuộc gọi, chọn nguồn âm thanh và bàn phím DTMF. Âm chờ gọi đi dùng luồng đàm thoại. Kiểm tra âm thanh qua sự kiện Linphone để giảm polling. Giữ Android 10 trở lên và khóa ký cập nhật. CI kiểm tra khởi chạy trên API 29/30/35 và cài đè APK alpha.30 đã phát hành trên API 35. Cần kiểm tra FCM, Bluetooth hai chiều, im lặng, mạng yếu và khóa màn hình trên thiết bị thật."

@@ -95,4 +95,4 @@ with closing(sqlite3.connect(work / "before.db")) as before_db, closing(sqlite3.
         previous = before_db.execute(query).fetchall()
         assert previous and after_db.execute(query).fetchall() == previous, f"Data changed during upgrade: {table}"
 PY
-echo "PASS: installed over alpha.29 and retained settings, permission states and incoming-call channel"
+echo "PASS: installed over alpha.30 and retained settings, permission states and incoming-call channel"
