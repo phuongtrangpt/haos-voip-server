@@ -120,6 +120,7 @@ qualify_frequency=60
 """)
         chat_routes.append(f"""[family-chat-{number}]
 exten => _X.,1,Set(VOIP_CHAT_BODY=${{BASE64_ENCODE(${{MESSAGE(body)}})}})
+ same => n,Set(VOIP_CHAT_ID=${{MESSAGE_DATA(X-VoIP-Chat-ID)}})
  same => n,AGI(/push.py,chat,{number},${{EXTEN}})
  same => n,Hangup()
 """)

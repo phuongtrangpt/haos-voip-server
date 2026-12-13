@@ -257,7 +257,8 @@ def verify_chat(caller, callee, receipt):
     target = f"<{uri}>"
     call_id = token()
     body = "Chào cả nhà! (kiểm thử)"
-    headers = ["Content-Type: text/plain"]
+    trace_id = "0123456789abcdef" * 2
+    headers = ["Content-Type: text/plain", f"X-VoIP-Chat-ID: {trace_id}"]
     caller.request("MESSAGE", uri, target, call_id, 1, headers, body)
     status, response, _, _ = caller.response(call_id, "1 MESSAGE")
     assert status.startswith("SIP/2.0 401"), status
@@ -268,7 +269,7 @@ def verify_chat(caller, callee, receipt):
     deadline = time.monotonic() + 8
     while not receipt.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert json.loads(receipt.read_text()) == [caller.number, callee.number, body]
+    assert json.loads(receipt.read_text()) == [caller.number, callee.number, body, trace_id]
     print("PASS: SIP MESSAGE authenticates and routes Unicode text to the correct extensions")
 
 

@@ -30,6 +30,14 @@ jobs:
       - run: gradle -p android :app:assembleDebug --stacktrace
         env:
           VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
+      - name: Build the previous APK for upgrade testing
+        run: |
+          git fetch --no-tags --depth=1 origin 15032ac80b866fdb8dc930794e15ffa6b09eeda5
+          git worktree add --detach "$RUNNER_TEMP/voip-alpha27" FETCH_HEAD
+          gradle -p "$RUNNER_TEMP/voip-alpha27/android" :app:assembleDebug --stacktrace
+          cp "$RUNNER_TEMP/voip-alpha27/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/voip-previous.apk"
+        env:
+          VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
       - name: Verify embedded Firebase configuration
         id: firebase
         env:
@@ -65,16 +73,17 @@ jobs:
           fi
           apk=android/app/build/outputs/apk/debug/app-debug.apk
           bash android/sign-apk.sh "$apk" "$apk"
+          bash android/sign-apk.sh "$RUNNER_TEMP/voip-previous.apk" "$RUNNER_TEMP/voip-previous.apk"
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: Allow runner access to KVM
         run: sudo chmod a+rw /dev/kvm
-      - name: Verify APK launches on Android 15
+      - name: Verify installation, settings and APK upgrade on Android 15
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           disable-animations: true
-          script: bash android/test-startup.sh
+          script: bash android/test-startup.sh "$RUNNER_TEMP/voip-previous.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: Call-Gia-Dinh-${{ steps.signing.outputs.signed == 'true' && 'signed' || 'debug' }}${{ steps.firebase.outputs.suffix }}

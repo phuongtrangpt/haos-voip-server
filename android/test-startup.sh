@@ -3,7 +3,9 @@ set -euo pipefail
 package=vn.vietphuong.voip
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-adb install -g android/app/build/outputs/apk/debug/app-debug.apk
+candidate=android/app/build/outputs/apk/debug/app-debug.apk
+previous=${1:-}
+adb install -g "${previous:-$candidate}"
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb logcat -c
@@ -139,3 +141,11 @@ tap_node "Gia đình"
 tap_node "Chat"
 wait_node "Chào cả nhà!" >/dev/null
 echo "PASS: contact grid, saved layout, fixed tabs and persisted chat"
+
+if [[ -n "$previous" ]]; then
+    bash android/test-upgrade.sh "$candidate"
+    wait_node "Call Gia đình" >/dev/null
+    tap_node "Chat"
+    tap_node "Máy bàn · 102"
+    wait_node "Chào cả nhà!" >/dev/null
+fi

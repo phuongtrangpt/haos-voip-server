@@ -12,8 +12,10 @@ for line in sys.stdin:
 if sys.argv[1] == "chat":
     print("GET VARIABLE VOIP_CHAT_BODY", flush=True)
     body = re.fullmatch(r"200 result=1 \(([^)]+)\)\s*", sys.stdin.readline())
+    print("GET VARIABLE VOIP_CHAT_ID", flush=True)
+    trace = re.fullmatch(r"200 result=1 \(([a-f0-9]{32})\)\s*", sys.stdin.readline())
     target = Path("/data/chat.tmp")
-    target.write_text(json.dumps([*sys.argv[2:], base64.b64decode(body[1]).decode()]))
+    target.write_text(json.dumps([*sys.argv[2:], base64.b64decode(body[1]).decode(), trace[1]]))
     target.rename("/data/chat")
     sys.exit(0)
 if sys.argv[1] == "missed":
