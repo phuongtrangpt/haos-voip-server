@@ -24,25 +24,57 @@ class ConfigurationTest(unittest.TestCase):
         configs = voip.render(self.options)
         self.assertIn("bind=192.168.88.10:5060", configs["pjsip.conf"])
         self.assertIn("deny=0.0.0.0/0\npermit=192.168.88.0/24", configs["pjsip.conf"])
-        self.assertEqual(configs["extensions.conf"].split("[voip-claim]", 1)[0].count("exten => "), 2)
-        self.assertNotIn("exten => _", configs["extensions.conf"].split("[voip-claim]", 1)[0])
+        dialplan = configs["extensions.conf"].split("[voip-push-header]", 1)[0]
+        self.assertEqual(dialplan.count("exten => "), 4)   # mỗi máy lẻ: một hint và một tuyến
+        self.assertNotIn("exten => _", dialplan)
         self.assertIn("message_context=family-chat-101", configs["pjsip.conf"])
 
-    def test_only_selected_extension_uses_push(self):
-        self.options.update(push_extension="102", push_device_token="test_token_102_abcdEF012345")
-        dialplan = voip.render(self.options)["extensions.conf"]
-        self.assertIn("exten => 101,1,Gosub(voip-claim,s,1(101,0))", dialplan)
-        self.assertIn("AGI(/push.py,102,${VOIP_CALL},${VOIP_CALLER})", dialplan)
-        self.assertIn("X-VoIP-Call", dialplan)
-        self.assertNotIn(self.options["push_device_token"], dialplan)
+    def test_unlinked_extension_without_token_dials_without_agi(self):
+        for secret in ("", "too-short"):
+            self.options["internal_secret"] = secret
+            route = voip.render(self.options)["extensions.conf"].split("[voip-push-header]", 1)[0]
+            self.assertNotIn("AGI(", route)
+            for number in ("101", "102"):
+                self.assertIn(f"exten => {number},1,Gosub(voip-claim,s,1({number},0))", route)
+                self.assertIn(f"Dial(PJSIP/{number},60,U(voip-answered^{number}^${{VOIP_CALLER}}))", route)
 
-    def test_push_for_multiple_extensions_with_one_header_context(self):
-        self.options.update(push_extension="101", push_device_token="test_token_101_abcdEF012345")
+    def test_only_extension_with_fallback_token_uses_agi_when_unlinked(self):
+        self.options["extensions"][1]["push_token"] = "test_token_102_abcdEF012345"
+        route = voip.render(self.options)["extensions.conf"].split("[voip-push-header]", 1)[0]
+        self.assertNotIn("AGI(/push.py,101,", route)
+        self.assertIn("AGI(/push.py,102,", route)
+
+    def test_every_extension_asks_for_push_target(self):
+        self.options["internal_secret"] = "test_internal_secret_0123456789abcdef"
         self.options["extensions"][1]["push_token"] = "test_token_102_abcdEF012345"
         dialplan = voip.render(self.options)["extensions.conf"]
-        self.assertIn("AGI(/push.py,101,${VOIP_CALL},${VOIP_CALLER})", dialplan)
-        self.assertIn("AGI(/push.py,102,${VOIP_CALL},${VOIP_CALLER})", dialplan)
+        for number in ("101", "102"):
+            self.assertIn(f"AGI(/push.py,{number},${{VOIP_CALL}},${{VOIP_CALLER}})", dialplan)
+            self.assertIn(f"exten => {number},hint,PJSIP/{number}&Custom:voip-{number}", dialplan)
+            self.assertIn(f"Dial(PJSIP/{number},60,U(voip-answered^{number}^${{VOIP_CALLER}}))", dialplan)
+        self.assertIn('GotoIf($["${VOIP_PUSH_TARGET}" != "1"]?direct)', dialplan)
         self.assertEqual(dialplan.count("[voip-push-header]"), 1)
+        self.assertIn("X-VoIP-Call", dialplan)
+        self.assertNotIn(self.options["extensions"][1]["push_token"], dialplan)
+
+    def test_header_context_exists_without_any_token(self):
+        self.assertIn("[voip-push-header]", voip.render(self.options)["extensions.conf"])
+
+    def test_busy_state_is_cleared_on_release_and_startup(self):
+        configs = voip.render(self.options)
+        release = configs["extensions.conf"].split("[voip-release]", 1)[1]
+        self.assertLess(release.index("DEVICE_STATE(Custom:voip-${ARG2})=NOT_INUSE"),
+                        release.index("UNLOCK(voip-line-${ARG2})"))
+        self.assertIn('"${VOIP_PUSH_TARGET}" != "0"]?AGI(/push.py,cancel', release)
+        for number in ("101", "102"):
+            self.assertIn(f"devstate change Custom:voip-{number} NOT_INUSE = yes", configs["cli.conf"])
+
+    def test_cdr_is_enabled_including_unanswered(self):
+        configs = voip.render(self.options)
+        self.assertIn("enable=yes\nunanswered=yes", configs["cdr.conf"])
+        self.assertIn("table => cdr", configs["cdr_sqlite3_custom.conf"])
+        self.assertNotIn("noload=cdr_sqlite3_custom.so", configs["modules.conf"])
+        self.assertIn("queue_log=no", configs["logger.conf"])
 
     def test_internet_uses_tls_and_requires_encrypted_media(self):
         self.options["internet_host"] = "sip.example.net"
@@ -62,7 +94,7 @@ class ConfigurationTest(unittest.TestCase):
             voip.render(self.options)
 
     def test_push_route_polls_fast_and_logs_timing(self):
-        self.options.update(push_extension="102", push_device_token="test_token_102_abcdEF012345")
+        self.options["extensions"][1]["push_token"] = "test_token_102_abcdEF012345"
         configs = voip.render(self.options)
         dialplan = configs["extensions.conf"]
         self.assertIn("Wait(0.05)", dialplan)
@@ -73,10 +105,42 @@ class ConfigurationTest(unittest.TestCase):
             self.assertIn(f"VoIP Timing 102: {marker} call=${{VOIP_CALL}}", dialplan)
         self.assertIn("dateformat=%Y-%m-%d %H:%M:%S.%3q %z", configs["logger.conf"])
 
+    def test_codec_order_prefers_opus_with_fallbacks(self):
+        self.assertIn("disallow=all\nallow=opus,g722,alaw,ulaw\n", voip.render(self.options)["pjsip.conf"])
+
+    def test_rtp_keepalive_keeps_held_phone_receiving(self):
+        self.assertIn("\nrtp_keepalive=2\n", voip.render(self.options)["pjsip.conf"])
+
+    def test_jitterbuffer_on_both_legs_but_never_on_opus(self):
+        dialplan = voip.render(self.options)["extensions.conf"]
+        line = ('ExecIf($[${REGEX("opus" ${CHANNEL(audionativeformat)})} = 0]?'
+                'Set(JITTERBUFFER(adaptive)=default))')
+        for context in ("[voip-claim]", "[voip-answered]"):
+            self.assertIn(line, dialplan.split(context, 1)[1].split("\n[", 1)[0])
+
     def test_rejects_invalid_push_configuration(self):
-        self.options.update(push_extension="999", push_device_token="test_token_102_abcdEF012345")
+        self.options["extensions"][0]["push_token"] = "quá ngắn"
         with self.assertRaises(ValueError):
             voip.render(self.options)
+
+    def test_rejects_shared_push_token(self):
+        for account in self.options["extensions"]:
+            account["push_token"] = "test_token_102_abcdEF012345"
+        with self.assertRaises(ValueError):
+            voip.render(self.options)
+
+    def test_removed_push_options_are_ignored(self):
+        self.options.update(push_extension="999", push_device_token="test_token_102_abcdEF012345")
+        self.assertEqual(voip.configured_push_tokens(self.options), {})
+        voip.render(self.options)
+
+    def test_detects_directory_from_own_hostname(self):
+        self.assertEqual(voip.detect_directory_url("a0d7b954-voip-server"),
+                         "http://a0d7b954-family-directory:8101")
+        self.assertEqual(voip.detect_directory_url("local-voip-server"),
+                         "http://local-family-directory:8101")
+        for unknown in ("", None, "homeassistant", "evil.example-voip-server"):
+            self.assertEqual(voip.detect_directory_url(unknown), "")
 
     def test_rejects_config_injection(self):
         self.options["extensions"][0]["password"] += "\n[anonymous]"

@@ -1,54 +1,122 @@
 #!/usr/bin/env bash
+# Kiểm thử đầu-cuối SIP/RTP với Asterisk thật. Đặt VOIP_TEST_PUSH=1 để thử luồng đánh thức.
 set -euo pipefail
+# Git Bash trên Windows: không tự đổi đường dẫn trong container, chỉ đổi đường dẫn máy chủ.
+export MSYS_NO_PATHCONV=1
+# Không Push thì chạy hai lượt: bật liên thông nhưng danh bạ hỏng, rồi không liên thông.
+if [[ ${VOIP_TEST_PUSH:-0} != 1 && -z ${VOIP_TEST_LINK:-} ]]; then
+    VOIP_TEST_LINK=1 bash "$0"
+    VOIP_TEST_LINK=0 bash "$0"
+    exit 0
+fi
+link=${VOIP_TEST_LINK:-1}
+host_path() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
+image=${VOIP_IMAGE:-voip-server-test}
+secret=test_internal_secret_0123456789abcdef
 test_dir=$(mktemp -d)
 container=
+services=
+client=
+network=
+hassio=
 cleanup() {
-    if [[ -n "$container" ]]; then
-        docker rm -f "$container" >/dev/null
-    fi
+    for item in $client $services $container; do
+        docker rm -f "$item" >/dev/null || true
+    done
+    for item in $network $hassio; do
+        docker network rm "$item" >/dev/null || true
+    done
     rm -rf "$test_dir"
 }
 trap cleanup EXIT
-cat > "$test_dir/options.json" <<'JSON'
-{"lan_ip":"192.168.230.10","lan_subnet":"192.168.230.0/24","extensions":[{"number":"101","password":"test_only_password_101"},{"number":"102","password":"test_only_password_102"},{"number":"103","password":"test_only_password_103"}]}
-JSON
-server_mounts=(-v "$test_dir:/data")
-client_environment=()
-if [[ ${VOIP_TEST_PUSH:-0} == 1 ]]; then
-    python3 - "$test_dir/options.json" <<'PYTHON'
-import json
-from pathlib import Path
-import sys
 
-path = Path(sys.argv[1])
-options = json.loads(path.read_text())
-options.update(push_extension="102", push_device_token="test_lookup_token_102_abcdefgh")
-path.write_text(json.dumps(options))
-PYTHON
+directory=http://172.30.33.10:8101
+if [[ ${VOIP_TEST_PUSH:-0} != 1 ]]; then
+    directory=http://172.30.33.99:8101   # không có ai nghe: mô phỏng danh bạ hỏng
+fi
+configured_secret=$secret
+if [[ $link == 0 ]]; then
+    configured_secret=
+fi
+cat > "$test_dir/options.json" <<JSON
+{"lan_ip":"192.168.230.10","lan_subnet":"192.168.230.0/24","internal_secret":"$configured_secret","directory_url":"$directory","extensions":[{"number":"101","password":"test_only_password_101"},{"number":"102","password":"test_only_password_102"},{"number":"103","password":"test_only_password_103"}]}
+JSON
+tests_dir=$(host_path "$PWD/tests")
+server_mounts=(-v "$(host_path "$test_dir"):/data")
+client_environment=(-e "VOIP_TEST_LINK=$link" -e "VOIP_HOLD_SECONDS=${VOIP_HOLD_SECONDS:-}")
+if [[ ${VOIP_TEST_PUSH:-0} == 1 ]]; then
     cp "$PWD/tests/fake_push.py" "$test_dir/push.py"
     chmod 755 "$test_dir/push.py"
-    server_mounts+=(-v "$test_dir/push.py:/push.py:ro")
-    client_environment=(-e VOIP_TEST_PUSH_FILE=/call-data/wake -v "$test_dir:/call-data:ro")
+    server_mounts+=(-v "$(host_path "$test_dir/push.py"):/push.py:ro")
+    client_environment+=(-e VOIP_TEST_PUSH_FILE=/call-data/wake -v "$(host_path "$test_dir"):/call-data:ro")
 fi
-network=$(docker network create --subnet 192.168.230.0/24 "voip-test-$$")
-trap 'cleanup; docker network rm "$network" >/dev/null' EXIT
-container=$(docker run -d --network "$network" --ip 192.168.230.10 "${server_mounts[@]}" voip-server-test)
+# Hai mạng: LAN cho SIP và mạng giả Supervisor (gateway của HAOS thật là 172.30.32.1,
+# ở đây địa chỉ đó được gán cho container tổng đài).
+network="voip-test-$$"
+docker network create --subnet 192.168.230.0/24 "$network" >/dev/null
+hassio="voip-hassio-$$"
+docker network create --subnet 172.30.32.0/23 --gateway 172.30.33.254 "$hassio" >/dev/null
+
+services=$(docker create --network "$hassio" --ip 172.30.33.10 --entrypoint python3 \
+    -v "$tests_dir:/tests:ro" -v "$(host_path "$test_dir"):/data:ro" "$image" /tests/fake_services.py)
+docker start "$services" >/dev/null
+container=$(docker create --network "$network" --ip 192.168.230.10 \
+    -e SUPERVISOR_URL=http://172.30.33.10:8102 -e SUPERVISOR_TOKEN=test_supervisor_token \
+    "${server_mounts[@]}" "$image")
+docker network connect --ip 172.30.32.1 "$hassio" "$container"
+docker start "$container" >/dev/null
+
+asterisk_rx() { docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "$1"; }
 for attempt in {1..30}; do
-    if docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "pjsip show endpoints" | grep -F 'Objects found: 3' >/dev/null; then
-        docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "module show like res_srtp.so" \
-            | grep -E 'res_srtp\.so[[:space:]].*Running' >/dev/null
+    if asterisk_rx "pjsip show endpoints" 2>/dev/null | grep -F 'Objects found: 3' >/dev/null \
+        && docker logs "$container" 2>&1 | grep -F 'web quản trị đang nghe' >/dev/null; then
+        asterisk_rx "module show like res_srtp.so" | grep -E 'res_srtp\.so[[:space:]].*Running' >/dev/null
+        for module in res_format_attr_opus codec_opus_open_source func_jitterbuffer; do
+            asterisk_rx "module show like $module.so" | grep -E "$module\.so[[:space:]].*Running" >/dev/null
+        done
         if docker logs "$container" 2>&1 | grep -E 'load_modules:.*(res_ari|res_aeap|chan_websocket|res_hep|app_confbridge|app_queue|res_parking)' >/dev/null; then
             docker logs "$container"
             exit 1
         fi
         test "$(docker exec "$container" date +%z)" = "+0700"
         docker logs "$container" 2>&1 | grep -E '\[[0-9-]+ [0-9:.]+ \+0700\]' >/dev/null
-        docker run --rm --entrypoint python3 --network "$network" --ip 192.168.230.11 \
-        -v "$PWD/tests:/tests:ro" "${client_environment[@]}" voip-server-test /tests/sip_lan.py 192.168.230.10 192.168.230.11
+        dialplan=$(asterisk_rx "dialplan show 101@internal")
+        if [[ $link == 0 ]]; then
+            ! grep -F 'AGI(' <<<"$dialplan" >/dev/null || { echo "Không liên thông vẫn gọi AGI" >&2; exit 1; }
+        else
+            grep -F 'AGI(/push.py' <<<"$dialplan" >/dev/null
+        fi
+
+        # Nguồn khác Ingress trong mạng Supervisor bị web quản trị từ chối.
+        docker exec "$services" python3 -c '
+import urllib.request, urllib.error
+try:
+    urllib.request.urlopen("http://172.30.32.1:8098/", timeout=5)
+except urllib.error.HTTPError as error:
+    assert error.code == 403, error.code
+else:
+    raise SystemExit("Web quản trị chấp nhận nguồn lạ")
+'
+        client=$(docker create --network "$network" --ip 192.168.230.11 --entrypoint python3 \
+            -v "$tests_dir:/tests:ro" "${client_environment[@]}" "$image" /tests/sip_lan.py 192.168.230.10 192.168.230.11)
+        docker network connect --ip 172.30.32.2 "$hassio" "$client"
+        if ! docker start -a "$client"; then
+            docker logs "$container"
+            exit 1
+        fi
         if [[ ${VOIP_TEST_PUSH:-0} == 1 ]]; then
             for marker in ROUTE_ENTERED REGISTRATION_SEEN DIAL_START; do
                 docker logs "$container" 2>&1 | grep -F "VoIP Timing 102: $marker" >/dev/null
             done
+        fi
+        if docker logs "$container" 2>&1 | grep -E 'No path to translate|No joint capabilities|Unable to (build|create) .*translat' >/dev/null; then
+            docker logs "$container"
+            echo "Thương lượng codec hỏng" >&2
+            exit 1
+        fi
+        if docker logs "$container" 2>&1 | grep -E "$secret|test_directory_token|test_only_password|Traceback" >/dev/null; then
+            echo "Log chứa mã bí mật hoặc lỗi Python" >&2
+            exit 1
         fi
         exit 0
     fi

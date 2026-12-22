@@ -73,6 +73,11 @@ class TimelineTest(unittest.TestCase):
         for code, value in expected.items():
             self.assertAlmostEqual(ms[code], value, delta=1, msg=code)
 
+    def test_skips_direct_calls(self):
+        direct = server_log().splitlines()[0] + "\n"
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(timeline.analyze(self.write(folder, "direct.log", direct), year=2026), [])
+
     def test_server_only_and_failed_push(self):
         with tempfile.TemporaryDirectory() as folder:
             ok = timeline.analyze(self.write(folder, "ok.log", server_log()), year=2026)

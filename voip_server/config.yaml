@@ -1,5 +1,5 @@
 name: VoIP Server
-version: "0.1.0-alpha.18"
+version: "0.2.0"
 slug: voip_server
 description: Tổng đài Asterisk cho cuộc gọi nội bộ
 arch:
@@ -9,6 +9,10 @@ startup: application
 boot: auto
 init: false
 host_network: true
+ingress: true
+ingress_port: 8098
+panel_icon: mdi:phone-voip
+panel_title: Tổng đài
 map:
   - type: ssl
     read_only: true
@@ -17,12 +21,15 @@ options:
   lan_ip: ""
   lan_subnet: ""
   extensions: []
-  push_extension: ""
-  push_device_token: ""
+  internal_secret: ""
+  directory_url: ""
+  cdr_days: 90
 schema:
   internet_host: str?
-  push_extension: str?
-  push_device_token: password?
+  internal_secret: password?
+  directory_url: str?
+  api_bind: str?
+  cdr_days: int(1,3650)?
   lan_ip: str
   lan_subnet: str
   extensions:

@@ -1,10 +1,24 @@
 #!/usr/bin/env python3
-"""Signal wake delivery in tests without using a live FCM service."""
+"""Thay /push.py khi kiểm thử: chọn token bằng logic thật, không gọi FCM."""
 import base64
 import json
 import re
 from pathlib import Path
 import sys
+
+import targets
+
+
+def set_variable(name, value):
+    print(f"SET VARIABLE {name} {value}", flush=True)
+    sys.stdin.readline()
+
+
+def record(name, text):
+    temporary = Path(f"/data/{name}.tmp")
+    temporary.write_text(text)
+    temporary.rename(f"/data/{name}")
+
 
 for line in sys.stdin:
     if not line.strip():
@@ -12,22 +26,17 @@ for line in sys.stdin:
 if sys.argv[1] == "chat":
     print("GET VARIABLE VOIP_CHAT_BODY", flush=True)
     body = re.fullmatch(r"200 result=1 \(([^)]+)\)\s*", sys.stdin.readline())
-    target = Path("/data/chat.tmp")
-    target.write_text(json.dumps([*sys.argv[2:], base64.b64decode(body[1]).decode()]))
-    target.rename("/data/chat")
+    record("chat", json.dumps([*sys.argv[2:], base64.b64decode(body[1]).decode()]))
     sys.exit(0)
 if sys.argv[1] == "missed":
-    target = Path("/data/missed.tmp")
-    target.write_text(json.dumps(sys.argv[2:]))
-    target.rename("/data/missed")
+    record("missed", json.dumps(sys.argv[2:]))
     sys.exit(0)
 if sys.argv[1] == "cancel":
-    target = Path("/data/cancel.tmp")
-    target.write_text(sys.argv[3])
-    target.rename("/data/cancel")
+    record("cancel", sys.argv[3])
     sys.exit(0)
-target = Path("/data/wake.tmp")
-target.write_text(sys.argv[2])
-target.rename("/data/wake")
-print("SET VARIABLE VOIP_PUSH_SENT 1", flush=True)
-sys.stdin.readline()
+token = targets.resolve(sys.argv[1], targets.load_options())
+set_variable("VOIP_PUSH_TARGET", "1" if token else "0")
+if token:
+    record("wake-token", token)
+    record("wake", sys.argv[2])
+    set_variable("VOIP_PUSH_SENT", "1")

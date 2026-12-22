@@ -11,6 +11,9 @@ import struct
 import sys
 import time
 
+import hassio_check
+from fake_services import TOKENS
+
 
 SERVER_IP, CLIENT_IP = sys.argv[1:]
 SERVER = (SERVER_IP, 5060)
@@ -38,6 +41,9 @@ def receive(sock, predicate):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         data, peer = sock.recvfrom(65535)
+        if data.startswith(b"OPTIONS "):
+            hassio_check.reply_options(sock, peer, data)
+            continue
         head, _, body = data.decode().partition("\r\n\r\n")
         first, *lines = head.split("\r\n")
         headers = {}
@@ -80,6 +86,7 @@ class Phone:
     def __init__(self, number):
         self.number = number
         self.signaling = udp_socket()
+        hassio_check.PHONE_SOCKETS.append(self.signaling)
         self.media = None
         self.contact = f"sip:{number}@{CLIENT_IP}:{self.signaling.getsockname()[1]}"
         self.identity = f"<sip:{number}@{SERVER_IP}>;tag={token()}"
@@ -105,7 +112,7 @@ class Phone:
             and header(h, "cseq") == cseq
         ))
 
-    def register(self, expiry=120, password=None, expected=200):
+    def register(self, expiry=600, password=None, expected=200):
         uri = f"sip:{SERVER_IP}"
         target = f"<sip:{self.number}@{SERVER_IP}>"
         call_id = token()
@@ -144,6 +151,252 @@ def assert_media(caller, callee, caller_peer, callee_peer):
     for phone, other in ((caller, callee), (callee, caller)):
         packet, _ = phone.media.recvfrom(2048)
         assert packet[12:] == payloads[other.media], "Unexpected RTP payload"
+
+
+# Codec dùng trong kiểm thử: tên rtpmap, payload type mà máy giả đề nghị, rtpmap đầy đủ.
+CODECS = {
+    "opus": (111, "opus/48000/2", 960),
+    "G722": (9, "G722/8000", 160),
+    "PCMA": (8, "PCMA/8000", 160),
+}
+OPUS_FMTP = ("useinbandfec=1", "usedtx=1", "maxaveragebitrate=24000")
+
+
+def codec_sdp(phone, names, payload_types=None):
+    payload_types = payload_types or {name: CODECS[name][0] for name in names}
+    lines = [
+        "v=0", f"o=- 1 1 IN IP4 {CLIENT_IP}", "s=LAN test", f"c=IN IP4 {CLIENT_IP}", "t=0 0",
+        f"m=audio {phone.media.getsockname()[1]} RTP/AVP "
+        + " ".join(str(payload_types[name]) for name in names),
+    ]
+    for name in names:
+        lines.append(f"a=rtpmap:{payload_types[name]} {CODECS[name][1]}")
+        if name == "opus":
+            lines.append(f"a=fmtp:{payload_types[name]} {';'.join(OPUS_FMTP)}")
+    return "\r\n".join([*lines, "a=ptime:20", "a=sendrecv", ""])
+
+
+def parse_codecs(sdp):
+    """Trả ([tên codec theo thứ tự ưu tiên], {tên: payload type})."""
+    order = [int(value) for value in re.search(r"m=audio \d+ RTP/AVP([ \d]+)", sdp)[1].split()]
+    names = {int(pt): name for pt, name in re.findall(r"a=rtpmap:(\d+) ([A-Za-z0-9-]+)/", sdp)}
+    listed = [names[pt] for pt in order if names.get(pt) in CODECS]
+    return listed, {names[pt]: pt for pt in order if pt in names}
+
+
+def assert_opus_fmtp(sdp, payload_type):
+    fmtp = re.search(rf"a=fmtp:{payload_type} ([^\r\n]*)", sdp)
+    assert fmtp, f"SDP thiếu fmtp Opus:\n{sdp}"
+    values = fmtp[1].split(";")
+    for expected in OPUS_FMTP:
+        assert expected in values, f"fmtp Opus thiếu {expected}: {fmtp[1]}"
+    assert "stereo=1" not in values
+    assert "a=ptime:20" in sdp, sdp
+
+
+def rtp_payload(codec, side, seq):
+    if codec == "opus":
+        # TOC 0xf8: CELT 20 ms mono, phần sau tùy ý vẫn giải mã được.
+        return bytes((0xf8, side, seq)) + bytes((0x55,)) * 20
+    return bytes((0x20 + side,)) * 160
+
+
+def assert_transmit(sender, receiver, send_peer, send_codec, send_pt, recv_codec, recv_pt, side):
+    """Gửi thoại, máy kia phải nhận đúng codec của chân mình.
+
+    Máy gửi Opus có thêm một quãng DTX (5 gói cách nhau 400 ms) rồi nói tiếp: bộ đệm jitter
+    không được nuốt phần thoại sau quãng im lặng.
+    """
+    receiver.media.settimeout(0.002)
+    sent, received = set(), []
+
+    def drain():
+        try:
+            while True:
+                received.append(receiver.media.recvfrom(2048)[0])
+        except (BlockingIOError, socket.timeout):
+            pass
+
+    timestamp, resumed, first_delay, started = 0, 0, None, time.monotonic()
+    for seq in range(1, 61):
+        silent = send_codec == "opus" and 21 <= seq <= 25
+        timestamp += CODECS[send_codec][2] * (20 if silent else 1)
+        if seq == 31:
+            resumed = len(received)
+        payload = rtp_payload(send_codec, side, seq)
+        sent.add(payload)
+        header_bytes = struct.pack("!BBHII", 0x80, send_pt, seq, timestamp, side)
+        sender.media.sendto(header_bytes + payload, send_peer)
+        time.sleep(0.398 if silent else 0.018)
+        drain()
+        if received and first_delay is None:
+            first_delay = time.monotonic() - started
+    time.sleep(0.4)
+    drain()
+    good = [packet for packet in received if packet[1] & 0x7f == recv_pt and len(packet) > 12]
+    assert len(good) >= 35, (f"{send_codec}->{recv_codec}: chỉ nhận {len(good)}/60 gói PT {recv_pt}, "
+                             f"PT thấy được: {sorted({p[1] & 0x7f for p in received})}")
+    assert len(received) - resumed >= 20, (f"{send_codec}->{recv_codec}: mất thoại sau quãng im lặng, "
+                                           f"chỉ thêm {len(received) - resumed} gói")
+    # Chân gửi Opus không qua bộ đệm jitter: tổng đài không được tự chèn thêm khung nội suy.
+    if send_codec == "opus":
+        assert len(good) <= 70, f"{send_codec}->{recv_codec}: {len(good)}/60 gói, Opus lọt vào jitter buffer"
+    print(f"  {send_codec}->{recv_codec}: nhận {len(good)}/60, gói đầu sau {first_delay * 1000:.0f} ms")
+    if send_codec == recv_codec == "opus":
+        # Cùng Opus thì chuyển thẳng, không giải mã lại (giữ nguyên FEC/DTX của máy gửi).
+        assert all(packet[12:] in sent for packet in good), "Opus bị chuyển mã dù hai máy cùng codec"
+    receiver.media.settimeout(8)
+    sender.media.settimeout(8)
+
+
+# Thời gian giữ máy trong kiểm thử; đặt VOIP_HOLD_SECONDS=65 để đo dài.
+HOLD_SECONDS = float(os.environ.get("VOIP_HOLD_SECONDS") or 14)
+# Ứng dụng coi 6 giây không có RTP là mất luồng.
+MAX_RTP_GAP = 6
+
+
+def reinvite(phone, target, call_id, cseq, contact, sdp):
+    """Đổi hướng media trong hội thoại (giữ máy / tiếp tục), kèm xác thực nếu bị hỏi."""
+    extra = ["Content-Type: application/sdp"]
+    branch = phone.request("INVITE", contact, target, call_id, cseq, extra, sdp)
+    status, headers, answer, _ = phone.response(call_id, f"{cseq} INVITE")
+    if status.startswith("SIP/2.0 401"):
+        phone.request("ACK", contact, header(headers, "to"), call_id, cseq, branch=branch)
+        auth = digest(header(headers, "www-authenticate"), "INVITE", contact,
+                      phone.number, phone.password)
+        cseq += 1
+        phone.request("INVITE", contact, target, call_id, cseq, [*extra, auth], sdp)
+        status, headers, answer, _ = phone.response(call_id, f"{cseq} INVITE")
+    assert status.startswith("SIP/2.0 200"), status
+    phone.request("ACK", contact, target, call_id, cseq)
+    return answer
+
+
+def assert_hold(holder, held, held_peer, held_codec, held_pt, target, call_id, contact,
+                sdp, label):
+    """Máy gọi giữ máy (sendonly, không gửi RTP): máy bị giữ vẫn phải nhận RTP đều đặn."""
+    answer = reinvite(holder, target, call_id, 3, contact, sdp.replace("a=sendrecv", "a=sendonly"))
+    assert "a=recvonly" in answer, answer
+    for sock in (holder.media, held.media):
+        sock.settimeout(0)
+        try:
+            while True:
+                sock.recvfrom(2048)
+        except BlockingIOError:
+            pass
+    started = time.monotonic()
+    arrivals, types, seq = [started], {}, 100
+    while time.monotonic() - started < HOLD_SECONDS:
+        # Máy bị giữ vẫn nói như thường.
+        seq += 1
+        held.media.sendto(struct.pack("!BBHII", 0x80, held_pt, seq, seq * CODECS[held_codec][2], 2)
+                          + rtp_payload(held_codec, 2, seq % 256), held_peer)
+        time.sleep(0.02)
+        try:
+            while True:
+                packet = held.media.recvfrom(2048)[0]
+                arrivals.append(time.monotonic())
+                types[packet[1] & 0x7f] = types.get(packet[1] & 0x7f, 0) + 1
+        except BlockingIOError:
+            pass
+        if seq % 25 == 0:
+            hassio_check.answer_qualify()
+    arrivals.append(time.monotonic())
+    gap = max(later - earlier for earlier, later in zip(arrivals, arrivals[1:]))
+    print(f"  giữ máy {label} {HOLD_SECONDS:.0f}s: máy bị giữ nhận {len(arrivals) - 2} gói "
+          f"(PT: {types}), khoảng trống lớn nhất {gap:.1f}s", flush=True)
+    for sock in (holder.media, held.media):
+        sock.settimeout(8)
+    assert gap < MAX_RTP_GAP, f"giữ máy {label}: máy bị giữ không nhận RTP trong {gap:.1f}s"
+    answer = reinvite(holder, target, call_id, 5, contact, sdp)
+    assert "a=sendrecv" in answer, answer
+
+
+def codec_call(caller, callee, caller_codecs, callee_codecs, hold=False):
+    for phone in (caller, callee):
+        if phone.media is not None:
+            phone.media.close()
+        phone.media = udp_socket()
+    label = f"{'+'.join(caller_codecs)} -> {'+'.join(callee_codecs)}"
+    call_id = token()
+    uri = f"sip:{callee.number}@{SERVER_IP}"
+    target = f"<{uri}>"
+    extra = ["Content-Type: application/sdp"]
+    offer_body = codec_sdp(caller, caller_codecs)
+    branch = caller.request("INVITE", uri, target, call_id, 1, extra, offer_body)
+    status, headers, _, _ = caller.response(call_id, "1 INVITE")
+    assert status.startswith("SIP/2.0 401"), status
+    caller.request("ACK", uri, header(headers, "to"), call_id, 1, branch=branch)
+    auth = digest(header(headers, "www-authenticate"), "INVITE", uri,
+                  caller.number, caller.password)
+    branch = caller.request("INVITE", uri, target, call_id, 2, [*extra, auth], offer_body)
+
+    _, incoming, offer, peer = receive(callee.signaling, lambda first, _: first.startswith("INVITE "))
+    offered, offered_pt = parse_codecs(offer)
+    # Tổng đài phải luôn đề nghị được codec máy nhận hiểu, và Opus kèm đủ tham số.
+    assert set(offered) >= set(CODECS), f"{label}: tổng đài chỉ đề nghị {offered}"
+    assert_opus_fmtp(offer, offered_pt["opus"])
+    if "opus" in caller_codecs:
+        assert offered[0] == "opus", f"{label}: {offered}"
+    # Như điện thoại thật: trả lời theo thứ tự của bên đề nghị, chỉ giữ codec mình có.
+    accepted = [name for name in offered if name in callee_codecs]
+    answer_body = codec_sdp(callee, accepted[:1], offered_pt)
+    answer_headers = [f"Via: {value}" for value in incoming["via"]]
+    answer_headers += [
+        f"From: {header(incoming, 'from')}", f"To: {header(incoming, 'to')};tag={token()}",
+        f"Call-ID: {header(incoming, 'call-id')}", f"CSeq: {header(incoming, 'cseq')}",
+        f"Contact: <{callee.contact}>", *extra,
+    ]
+    send(callee.signaling, peer, "SIP/2.0 200 OK", answer_headers, answer_body)
+    status, headers, answer, _ = caller.response(call_id, "2 INVITE")
+    assert status.startswith("SIP/2.0 200"), f"{label}: {status}"
+    answered, answered_pt = parse_codecs(answer)
+    assert answered and answered[0] in caller_codecs, f"{label}: {answered}"
+    assert set(answered) <= set(caller_codecs), f"{label}: {answered}"
+    if "opus" in caller_codecs:
+        assert answered[0] == "opus", f"{label}: {answered}"
+        assert_opus_fmtp(answer, answered_pt["opus"])
+    contact = re.search(r"<([^>]+)>", header(headers, "contact"))[1]
+    caller.request("ACK", contact, header(headers, "to"), call_id, 2)
+    receive(callee.signaling, lambda first, _: first.startswith("ACK "))
+
+    caller_codec, callee_codec = answered[0], accepted[0]
+    assert_transmit(caller, callee, media_peer(answer), caller_codec, answered_pt[caller_codec],
+                    callee_codec, offered_pt[callee_codec], 1)
+    assert_transmit(callee, caller, media_peer(offer), callee_codec, offered_pt[callee_codec],
+                    caller_codec, answered_pt[caller_codec], 2)
+
+    if hold:
+        assert_hold(caller, callee, media_peer(offer), callee_codec, offered_pt[callee_codec],
+                    header(headers, "to"), call_id, contact, offer_body, label)
+        # Tiếp tục cuộc gọi: thoại hai chiều phải trở lại.
+        assert_transmit(callee, caller, media_peer(offer), callee_codec, offered_pt[callee_codec],
+                        caller_codec, answered_pt[caller_codec], 3)
+
+    caller.request("BYE", contact, header(headers, "to"), call_id, 7)
+    status, _, _, _ = caller.response(call_id, "7 BYE")
+    assert status.startswith("SIP/2.0 200"), status
+    _, bye, _, endpoint = receive(callee.signaling, lambda first, _: first.startswith("BYE "))
+    reply = [f"Via: {value}" for value in bye["via"]]
+    reply += [f"{title}: {header(bye, name)}" for name, title in
+              (("from", "From"), ("to", "To"), ("call-id", "Call-ID"), ("cseq", "CSeq"))]
+    send(callee.signaling, endpoint, "SIP/2.0 200 OK", reply)
+    hassio_check.wait_states(n101="idle", n102="idle")
+    print(f"PASS: codec {label}: thoại {caller_codec}<->{callee_codec} hai chiều")
+
+
+def verify_codecs(first, second):
+    modern = ("opus", "G722", "PCMA")
+    codec_call(first, second, modern, modern, hold=True)
+    codec_call(first, second, modern, ("G722",), hold=True)
+    for legacy in (("G722",), ("PCMA",)):
+        codec_call(first, second, modern, legacy)
+        codec_call(second, first, legacy, modern)
+    # Máy gọi không có Opus, máy nhận chỉ chạy Opus: tổng đài buộc phải chuyển mã.
+    codec_call(second, first, ("G722",), ("opus",))
+    codec_call(second, first, ("PCMA",), ("opus",))
+    codec_call(first, second, ("G722",), ("G722",))
+    codec_call(second, first, ("PCMA",), ("PCMA",))
 
 
 def assert_busy(callee, receipt):
@@ -196,6 +449,9 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
         while time.monotonic() < deadline and (not push_file.exists() or push_file.read_text() == previous_wake):
             time.sleep(0.05)
         expected_wake_id = push_file.read_text().strip()
+        assert push_file.with_name("wake-token").read_text() == TOKENS[callee.number]
+        # Đang chờ đánh thức: cả hai máy phải bận (ringing) dù máy nhận chưa đăng ký mới.
+        hassio_check.wait_states(n101="ringing", n102="ringing")
         if cancel_before_answer:
             caller.request("CANCEL", uri, target, call_id, 2, branch=branch)
             status, headers, _, _ = caller.response(call_id, "2 INVITE")
@@ -206,6 +462,7 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
             while not cancelled.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert cancelled.read_text().strip() == expected_wake_id
+            hassio_check.wait_states(n101="idle", n102="unavailable")
             return
         callee.register()
 
@@ -219,6 +476,9 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
         f"Call-ID: {header(incoming, 'call-id')}", f"CSeq: {header(incoming, 'cseq')}",
         f"Contact: <{callee.contact}>", *extra,
     ]
+    if push_file is None:
+        # Đang đổ chuông: cả hai máy bận cho đến khi nghe máy hoặc kết thúc.
+        hassio_check.wait_states(**{f"n{caller.number}": "ringing", f"n{callee.number}": "ringing"})
     if decline:
         send(callee.signaling, peer, "SIP/2.0 603 Decline", answer_headers[:-1])
         status, headers, _, _ = caller.response(call_id, "2 INVITE")
@@ -234,6 +494,9 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
     receive(callee.signaling, lambda first, _: first.startswith("ACK "))
     if push_file is not None:
         assert_busy(callee, push_file.with_name("missed"))
+    hassio_check.wait_states(**{f"n{caller.number}": "inuse", f"n{callee.number}": "inuse"})
+    if push_file is not None:
+        hassio_check.edit_extensions_during_call()
     assert_media(caller, callee, media_peer(answer), media_peer(offer))
     caller.request("BYE", contact, header(headers, "to"), call_id, 3)
     status, _, _, _ = caller.response(call_id, "3 BYE")
@@ -250,6 +513,14 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
         while time.monotonic() < deadline and cancelled.read_text().strip() != expected_wake_id:
             time.sleep(0.05)
         assert cancelled.read_text().strip() == expected_wake_id
+
+
+def verify_direct_call_sends_no_cancel(caller, callee, push_file):
+    """Máy không có token gọi SIP thẳng: không đánh thức, không hủy Push."""
+    before = [push_file.read_text(), push_file.with_name("cancel").read_text()]
+    call(caller, callee)
+    time.sleep(1)
+    assert [push_file.read_text(), push_file.with_name("cancel").read_text()] == before
 
 
 def verify_chat(caller, callee, receipt):
@@ -275,6 +546,8 @@ def verify_chat(caller, callee, receipt):
 def main():
     caller = Phone(CALLER)
     callee = Phone(CALLEE)
+    hassio_check.check_isolation(SERVER_IP)
+    assert hassio_check.states()["101"] == (False, "unavailable")
     caller.register(password="incorrect_test_password", expected=401)
     caller.register()
     push_file = os.environ.get("VOIP_TEST_PUSH_FILE")
@@ -284,12 +557,26 @@ def main():
         print("PASS: bỏ cuộc gọi khi chưa nghe gửi hủy Push đúng mã")
         call(caller, callee, Path(push_file))
         print("PASS: đợi thiết bị đăng ký sau Push, đối chiếu mã cuộc gọi, RTP hai chiều")
+        print("PASS: thêm/xóa máy lẻ qua web khi đang gọi không làm rớt cuộc gọi")
+        verify_direct_call_sends_no_cancel(callee, caller, Path(push_file))
     else:
         callee.register()
         call(caller, callee)
-    call(callee, caller)
+        print("PASS: danh bạ hỏng, máy lẻ SIP thường vẫn gọi được" if hassio_check.LINKED
+              else "PASS: không liên thông, gọi SIP thẳng không qua AGI")
+        hassio_check.wait_states(n101="idle", n102="idle")
+        call(callee, caller)
+        hassio_check.wait_states(n101="idle", n102="idle")
+        verify_codecs(caller, callee)
+    hassio_check.wait_states(n101="idle", n102="idle")
     call(callee, caller, decline=True)
     print("PASS: SIP 603 kết thúc cuộc gọi phía máy gọi")
+    hassio_check.wait_states(n101="idle", n102="idle", n103="unavailable")
+    print("PASS: trạng thái busy/idle/unavailable đúng ở mọi đường kết thúc; 8098/8200 kín với LAN")
+    if push_file:
+        time.sleep(1)
+        hassio_check.check_history()
+        print("PASS: lịch sử cuộc gọi trên web quản trị")
     caller.register(expiry=0)
     callee.register(expiry=0)
     print("PASS: Digest, hai chiều gọi, RTP PCMU hai chiều, hủy đăng ký")

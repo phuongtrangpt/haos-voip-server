@@ -9,7 +9,7 @@ import math
 import os
 import secrets
 import json
-from run import configured_push_tokens
+import targets
 from pathlib import Path
 import re
 import subprocess
@@ -17,6 +17,9 @@ import sys
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+
+KEY_FILE = Path("/ssl/voip-firebase.json")
 
 
 def message(token, extension, call_id, caller=None):
@@ -27,7 +30,8 @@ def message(token, extension, call_id, caller=None):
                 "event": "incoming_call", "extension": extension, "call": call_id,
                 "deadline": str(int(time.time() * 1000) + 60_000),
             },
-            "android": {"priority": "high", "ttl": "30s"},
+            # Mạng yếu: FCM giữ tin đến hết hạn đổ chuông (60 giây) thay vì bỏ sau 30 giây.
+            "android": {"priority": "high", "ttl": "60s"},
         }
     }
 
@@ -36,26 +40,42 @@ def message(token, extension, call_id, caller=None):
     return payload
 
 
-def firebase_access(key_file=Path("/ssl/voip-firebase.json"),
-                    cache_file=Path("/run/voip-server/firebase-token.json"), timings=None):
+def cached_access(cache_file, identity, margin):
+    """(project, token) trong cache nếu còn hạn hơn `margin` giây, ngược lại None."""
+    try:
+        cached = json.loads(cache_file.read_text())
+        if (cached["key"] == identity and cached["expires"] > time.time() + margin
+                and re.fullmatch("[a-z][a-z0-9-]{4,29}", cached["project"])
+                and cached["token"]):
+            return cached["project"], cached["token"]
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
+def firebase_access(key_file=KEY_FILE,
+                    cache_file=Path("/run/voip-server/firebase-token.json"), timings=None,
+                    margin=90):
     started = time.monotonic()
 
     key = key_file.read_bytes()
     identity = hashlib.sha256(key).hexdigest()
+    def hit(found):
+        if timings is not None:
+            timings.update(cache="hit", auth_ms=elapsed_ms(started))
+        return found
+
+    # Đọc không khóa (tệp được thay nguyên tử): cuộc gọi không phải chờ tiến trình làm nóng.
+    found = cached_access(cache_file, identity, margin)
+    if found:
+        return hit(found)
     # The Asterisk runtime directory is private. AGI processes share this lock and token.
     lock_fd = os.open(cache_file.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(lock_fd, "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            cached = json.loads(cache_file.read_text())
-            if (cached["key"] == identity and cached["expires"] > time.time() + 90
-                    and re.fullmatch("[a-z][a-z0-9-]{4,29}", cached["project"])
-                    and cached["token"]):
-                if timings is not None:
-                    timings.update(cache="hit", auth_ms=elapsed_ms(started))
-                return cached["project"], cached["token"]
-        except (OSError, ValueError, TypeError, KeyError):
-            pass
+        found = cached_access(cache_file, identity, margin)
+        if found:
+            return hit(found)
 
         imports_started = time.monotonic()
         from google.auth.transport.requests import Request as AuthRequest
@@ -93,9 +113,21 @@ def elapsed_ms(started):
     return int((time.monotonic() - started) * 1000)
 
 
-def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None, timings=None):
-    options = json.loads(Path("/data/options.json").read_text())
-    token = configured_push_tokens(options).get(extension)
+def unregistered(error):
+    """FCM trả UNREGISTERED: token không còn dùng được."""
+    try:
+        details = json.loads(error.read(16384))["error"]["details"]
+        return any(item.get("errorCode") == "UNREGISTERED" for item in details)
+    except Exception:
+        return False
+
+
+def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None, timings=None,
+         token=None, options=None):
+    options = options or targets.load_options()
+    token = token or targets.resolve(extension, options)
+    if not token and (cancel or missed is not None):
+        return   # máy không dùng Push thì không có gì để báo
     if not token or not re.fullmatch("[a-f0-9]{32}", call_id):
         raise ValueError("Invalid push target")
     project, access_token = firebase_access(timings=timings)
@@ -112,7 +144,8 @@ def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None, 
         }, "android": {"priority": "high", "ttl": "3600s"}}}
     elif cancel:
         payload["message"]["data"]["event"] = "cancel_call"
-        payload["message"]["android"]["ttl"] = "30s"
+        # Không ngắn hơn TTL cuộc gọi đến, nếu không máy nhận được cuộc gọi mà mất lệnh hủy.
+        payload["message"]["android"]["ttl"] = "60s"
     request = Request(
         f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
         data=json.dumps(payload).encode(),
@@ -124,12 +157,29 @@ def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None, 
         with urlopen(request, timeout=4) as response:
             if response.status != 200:
                 raise RuntimeError("FCM delivery request failed")
+    except HTTPError as error:
+        if unregistered(error):
+            targets.invalidate(extension, token, options)
+        raise
     finally:
         if timings is not None:
             timings["http_ms"] = elapsed_ms(http_started)
 
 
+def set_variable(name, value):
+    print(f"SET VARIABLE {name} {value}", flush=True)
+    sys.stdin.readline()
+
+
 def main():
+    if sys.argv[1:] == ["--warm"]:
+        # services.py gọi định kỳ: làm mới access token trước khi hết hạn để cuộc gọi
+        # không phải chờ nạp google-auth và OAuth.
+        try:
+            firebase_access(margin=900)
+        except Exception as error:
+            print(f"VoIP token warm-up failed: {type(error).__name__}", file=sys.stderr)
+        return
     if len(sys.argv) == 4 and sys.argv[1] == "--missed":
         try:
             send(sys.argv[3], secrets.token_hex(16), missed=sys.argv[2])
@@ -179,7 +229,18 @@ def main():
     timings = {}
     try:
         extension, call_id, *caller = sys.argv[1:]
-        send(extension, call_id, caller=caller[0] if caller else None, timings=timings)
+        options = targets.load_options()
+        token = targets.resolve(extension, options)
+        if token and not KEY_FILE.exists():
+            # Chưa cấu hình FCM: không thể đánh thức, gọi SIP trực tiếp như máy không có token.
+            print("VoIP push disabled: KEY_FILE_MISSING", file=sys.stderr)
+            token = None
+        # Dialplan chọn luồng theo biến này, đặt trước khi gửi để bỏ máy giữa chừng vẫn có hủy Push.
+        set_variable("VOIP_PUSH_TARGET", "1" if token else "0")
+        if not token:
+            return
+        send(extension, call_id, caller=caller[0] if caller else None, timings=timings,
+             token=token, options=options)
     except FileNotFoundError:
         result = "KEY_FILE_MISSING"
     except PermissionError:
@@ -190,11 +251,9 @@ def main():
         result = type(error).__name__
     else:
         result = f"FCM_ACCEPTED {elapsed_ms(started)}ms"
-        print("SET VARIABLE VOIP_PUSH_SENT 1", flush=True)
-        sys.stdin.readline()
+        set_variable("VOIP_PUSH_SENT", "1")
     details = "".join(f" {name}={value}" for name, value in timings.items())
-    print(f'SET VARIABLE VOIP_PUSH_RESULT "{result}{details}"', flush=True)
-    sys.stdin.readline()
+    set_variable("VOIP_PUSH_RESULT", f'"{result}{details}"')
 
 
 if __name__ == "__main__":
