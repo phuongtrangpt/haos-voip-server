@@ -56,9 +56,8 @@ final class CallAlerts {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setTimeoutAfter(Math.max(1, deadline - System.currentTimeMillis()));
         boolean fullscreen = Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent();
-        if (fullscreen) {
-            builder.setFullScreenIntent(screen, true);
-        }
+        // Luôn đặt: CallStyle không có fullScreenIntent bị từ chối; khi thiếu quyền Android chỉ hiện thông báo nổi.
+        builder.setFullScreenIntent(screen, true);
         manager.notify(call, 1, builder.build());
         Log.i("CallGiaDinh", "NOTIFICATION_POSTED call=" + call + " fullscreenAllowed=" + fullscreen);
     }

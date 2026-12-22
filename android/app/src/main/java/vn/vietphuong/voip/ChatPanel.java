@@ -1,9 +1,10 @@
 package vn.vietphuong.voip;
 
-import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Typeface;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import androidx.appcompat.app.AlertDialog;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.os.Handler;
@@ -55,29 +56,28 @@ final class ChatPanel extends LinearLayout {
         this.book = book;
         setOrientation(VERTICAL);
         setPadding(dp(14), dp(12), dp(14), dp(8));
-        setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xff292949, 0xff17374b, 0xff152c35}));
+        setBackgroundColor(color(R.color.app_background));
         LinearLayout header = new LinearLayout(activity);
         header.setGravity(Gravity.CENTER_VERTICAL);
         addView(header, new LayoutParams(-1, dp(54)));
-        back = button("‹", 0xff526184, 0xfff7fbff);
+        back = button("‹", color(R.color.app_surface_variant), color(R.color.app_on_surface));
         back.setContentDescription("Danh sách đoạn chat");
         back.setOnClickListener(view -> backToThreads());
-        header.addView(back, new LayoutParams(dp(42), dp(42)));
-        title = text("Tin nhắn", 24, 0xfff7fbff);
+        header.addView(back, new LayoutParams(dp(48), dp(48)));
+        title = text("Tin nhắn", 24, color(R.color.app_on_surface));
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         title.setPadding(dp(10), 0, dp(6), 0);
         header.addView(title, new LayoutParams(0, -2, 1));
-        TextView start = button("+ Tin mới", 0xffb6ebd6, 0xff122e30);
+        TextView start = button("+ Tin mới", color(R.color.app_primary), color(R.color.app_on_primary));
         start.setOnClickListener(view -> selectRecipient());
-        header.addView(start, new LayoutParams(dp(92), dp(42)));
+        header.addView(start, new LayoutParams(dp(100), dp(48)));
 
         scroll = new ScrollView(activity);
         messages = new LinearLayout(activity);
         messages.setOrientation(VERTICAL);
         scroll.addView(messages);
         addView(scroll, new LayoutParams(-1, 0, 1));
-        status = text("", 13, 0xffdae8f6);
+        status = text("", 14, color(R.color.app_on_surface_variant));
         addView(status);
         entry = new LinearLayout(activity);
         entry.setGravity(Gravity.CENTER_VERTICAL);
@@ -87,12 +87,12 @@ final class ChatPanel extends LinearLayout {
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         composer.setMaxLines(3);
         composer.setHint("Nhập tin nhắn");
-        composer.setTextColor(0xff142b41);
-        composer.setHintTextColor(0xff4c647b);
+        composer.setTextColor(color(R.color.app_on_surface));
+        composer.setHintTextColor(color(R.color.app_on_surface_variant));
         composer.setPadding(dp(12), dp(9), dp(12), dp(9));
-        composer.setBackground(shape(0xffeef3ff, 20));
+        composer.setBackground(shape(color(R.color.app_surface_variant), 20));
         entry.addView(composer, new LayoutParams(0, -2, 1));
-        send = button("Gửi", 0xffa9edcf, 0xff153937);
+        send = button("Gửi", color(R.color.app_primary), color(R.color.app_on_primary));
         send.setOnClickListener(view -> sendMessage());
         LayoutParams sendSize = new LayoutParams(dp(62), dp(48));
         sendSize.leftMargin = dp(8);
@@ -136,7 +136,7 @@ final class ChatPanel extends LinearLayout {
         EditText number = new EditText(activity);
         number.setHint("Số máy lẻ");
         number.setInputType(InputType.TYPE_CLASS_NUMBER);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Tin nhắn mới")
+        AlertDialog dialog = new MaterialAlertDialogBuilder(activity).setTitle("Tin nhắn mới")
                 .setView(number).setNegativeButton("Hủy", null).setPositiveButton("Mở chat", null).create();
         dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String target = number.getText().toString().trim();
@@ -155,6 +155,7 @@ final class ChatPanel extends LinearLayout {
         back.setVisibility(threads ? View.GONE : View.VISIBLE);
         entry.setVisibility(threads ? View.GONE : View.VISIBLE);
         title.setText(threads ? "Tin nhắn" : contactName(peer));
+        if (!threads && isShown()) ChatReads.markRead(activity, peer);
         try (Cursor rows = threads ? book.threads() : book.messages(peer)) {
             StringBuilder signature = new StringBuilder(peer).append(':').append(rows.getCount());
             while (rows.moveToNext()) signature.append(':').append(rows.getString(threads ? 3 : 4))
@@ -164,7 +165,7 @@ final class ChatPanel extends LinearLayout {
             rendered = latest;
             messages.removeAllViews();
             if (rows.getCount() == 0) {
-                TextView empty = text(threads ? "Chưa có đoạn chat" : "Chưa có tin nhắn", 16, 0xffe4e8ff);
+                TextView empty = text(threads ? "Chưa có đoạn chat" : "Chưa có tin nhắn", 16, color(R.color.app_on_surface_variant));
                 empty.setPadding(dp(12), dp(18), dp(12), dp(18));
                 messages.addView(empty);
             }
@@ -181,16 +182,16 @@ final class ChatPanel extends LinearLayout {
     private void addThread(String number, String body, long time) {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(VERTICAL);
-        card.setBackground(shape(0xff404875, 20));
+        card.setBackground(shape(color(R.color.app_surface), 20));
         card.setPadding(dp(14), dp(10), dp(14), dp(10));
-        TextView name = text(contactName(number) + " · " + number, 17, 0xfff4f7ff);
+        TextView name = text(contactName(number) + " · " + number, 18, color(R.color.app_on_surface));
         name.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         card.addView(name);
-        TextView preview = text(body.replace('\n', ' '), 14, 0xffcde4fa);
+        TextView preview = text(body.replace('\n', ' '), 15, color(R.color.app_on_surface_variant));
         preview.setMaxLines(1);
         preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
         card.addView(preview);
-        card.addView(text(android.text.format.DateFormat.format("dd/MM HH:mm", time).toString(), 11, 0xffdfd6fd));
+        card.addView(text(android.text.format.DateFormat.format("dd/MM HH:mm", time).toString(), 12, color(R.color.app_on_surface_variant)));
         LayoutParams size = new LayoutParams(-1, -2);
         size.bottomMargin = dp(8);
         messages.addView(card, size);
@@ -200,15 +201,17 @@ final class ChatPanel extends LinearLayout {
     private void addBubble(boolean incoming, String body, long time, String result) {
         LinearLayout bubble = new LinearLayout(activity);
         bubble.setOrientation(VERTICAL);
-        bubble.setBackground(shape(incoming ? 0xffeadfff : 0xffbbf0df, 20));
+        bubble.setBackground(shape(color(incoming
+                ? R.color.app_surface_variant : R.color.app_primary_container), 20));
         bubble.setPadding(dp(13), dp(9), dp(13), dp(7));
-        TextView words = text(body, 17, 0xff202540);
+        int ink = color(incoming ? R.color.app_on_surface : R.color.app_on_primary_container);
+        TextView words = text(body, 17, ink);
         words.setMaxWidth(dp(280));
         bubble.addView(words);
         String stamp = android.text.format.DateFormat.format("dd/MM HH:mm", time).toString();
         if (!incoming && "failed".equals(result)) stamp += " · Gửi thất bại";
         else if (!incoming && !"sent".equals(result)) stamp += " · Chưa xác nhận";
-        bubble.addView(text(stamp, 11, 0xff42526d));
+        bubble.addView(text(stamp, 12, ink));
         LayoutParams size = new LayoutParams(-2, -2);
         size.gravity = incoming ? Gravity.START : Gravity.END;
         size.setMargins(dp(3), dp(5), dp(3), dp(5));
@@ -218,6 +221,10 @@ final class ChatPanel extends LinearLayout {
     private String contactName(String number) {
         PhoneBook.Contact contact = book.contact(number);
         return contact == null ? "Máy lẻ " + number : contact.name;
+    }
+
+    private int color(int resource) {
+        return getContext().getColor(resource);
     }
 
     private TextView text(String value, int size, int color) {
@@ -260,6 +267,11 @@ final class ChatPanel extends LinearLayout {
         String password = settings.getString("password", "");
         if (host.isEmpty() || number.isEmpty() || password.isEmpty()) {
             status.setText("Lưu thông tin tài khoản trước khi chat.");
+            return;
+        }
+        String blocked = NetworkStatus.blockReason(activity, host, settings.getBoolean("sip_tls", false));
+        if (blocked != null) {
+            status.setText(blocked);
             return;
         }
         String destination = peer;

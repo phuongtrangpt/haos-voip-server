@@ -5,6 +5,10 @@ import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 
 public class WakeService extends FirebaseMessagingService {
+    @Override public void onNewToken(String token) {
+        DeviceSync.registerAsync(this);
+    }
+
     @Override public void onMessageReceived(RemoteMessage message) {
         String extension = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getString("extension", "");
         String call = message.getData().get("call");
@@ -47,6 +51,8 @@ public class WakeService extends FirebaseMessagingService {
         } else {
             try {
                 CallAlerts.show(this, call, message.getSentTime() + CallAlerts.WINDOW_MS,
+                        message.getData().get("caller"));
+                ActiveCallService.prewarm(this, call, message.getSentTime() + CallAlerts.WINDOW_MS,
                         message.getData().get("caller"));
                 result = "Đã nhận Push và yêu cầu Android hiển thị thông báo.";
             } catch (RuntimeException error) {

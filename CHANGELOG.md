@@ -1,5 +1,31 @@
 # Lịch sử thay đổi
 
+## 0.2.0 (chưa phát hành)
+
+Phiên bản: VoIP Server 0.2.0, Danh bạ 0.3.0, Android 0.2.0 (28). Cập nhật theo thứ tự **danh bạ → tổng đài → ứng dụng**.
+
+**Cần làm khi nâng cấp**
+
+- Đã xóa tùy chọn `push_extension` và `push_device_token`. Trước khi nâng cấp tổng đài, chuyển mã sang `extensions[].push_token`, hoặc cập nhật ứng dụng và đồng bộ danh bạ.
+- Đặt cùng một `internal_secret` (32–256 ký tự ASCII, không khoảng trắng) ở cả hai add-on để bật liên thông.
+
+**Thay đổi**
+
+- Ứng dụng Android tự đăng ký Push token với danh bạ; tổng đài lấy token khi có cuộc gọi, có cache và phương án dự phòng.
+- Đèn trạng thái `busy`, `online`, `push_ready`, `offline`.
+- Giao diện Material 3 sáng/tối, 3 tab (Gia đình, Bàn phím số, Lịch sử); Chat và Cài đặt ở thanh trên.
+- Cuộc gọi chạy trong foreground service, thêm Giữ máy và chỉ báo mạng.
+- Web quản trị tổng đài qua Ingress: máy lẻ, trạng thái, lịch sử cuộc gọi.
+
+**Tối ưu cho mạng yếu**
+
+- Codec ưu tiên Opus (FEC, DTX, 24 kbps), dự phòng G.722, PCMA, PCMU; tổng đài chuyển mã được cho máy không có Opus.
+- Add-on tổng đài biên dịch lại hai mô-đun Opus khi build, nên lúc cài cần truy cập được GitHub.
+- Tổng đài thêm bộ đệm jitter thích ứng cho chân không dùng Opus, giữ FCM cuộc gọi 60 giây và làm nóng token FCM định kỳ.
+- Ứng dụng kết nối SIP ngay khi nhận push (chỉ mở micro sau khi bấm Nghe), chuyển Wi-Fi ↔ di động nhanh hơn, khử vọng.
+- Ảnh đại diện thu về tối đa 160x160 JPEG, có ETag và cache. Ảnh cũ được chuyển đổi một lần khi nâng cấp và **không hoàn tác được**: hãy sao lưu add-on danh bạ trước.
+- API presence đổi sang dạng gọn `statuses`, chu kỳ hỏi 15 giây.
+
 ## 0.1.0-alpha.1
 
 - Nền tảng HAOS cho AMD64 và ARM64.

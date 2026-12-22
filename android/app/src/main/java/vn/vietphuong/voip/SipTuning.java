@@ -1,0 +1,61 @@
+package vn.vietphuong.voip;
+
+import android.util.Log;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import org.linphone.core.Core;
+import org.linphone.core.PayloadType;
+
+/**
+ * Cấu hình âm thanh cho mạng yếu. Phải gọi trước khi Core bắt đầu cuộc gọi.
+ *
+ * Lọc ồn và tự cân bằng âm lượng do đường thoại VOICE_COMMUNICATION của Android đảm nhiệm
+ * (Linphone tự mở luồng thu này và chuyển chế độ MODE_IN_COMMUNICATION khi có cuộc gọi), chất lượng
+ * phụ thuộc phần cứng từng máy. Không bật thêm AGC phần mềm để tránh hai tầng xử lý gây méo.
+ */
+final class SipTuning {
+    /** Thứ tự ưu tiên; mọi codec khác bị tắt. G.722/PCMA/PCMU là dự phòng khi Opus không qua được. */
+    private static final List<String> CODECS = Arrays.asList("opus", "g722", "pcma", "pcmu");
+    private static final String OPUS_FMTP =
+            "useinbandfec=1;usedtx=1;maxaveragebitrate=24000;stereo=0;sprop-stereo=0";
+
+    private SipTuning() {
+    }
+
+    static void apply(Core core) {
+        PayloadType[] available = core.getAudioPayloadTypes();
+        List<PayloadType> ordered = new ArrayList<>();
+        for (String codec : CODECS) {
+            for (PayloadType payload : available) {
+                if (!codec.equalsIgnoreCase(payload.getMimeType())) continue;
+                if ("opus".equals(codec)) {
+                    payload.setRecvFmtp(OPUS_FMTP);
+                    payload.setSendFmtp(OPUS_FMTP);
+                }
+                if (payload.enable(true) != 0) Log.w("CallGiaDinh", "Không bật được codec " + codec);
+                ordered.add(payload);
+            }
+        }
+        // SDK thiếu toàn bộ codec mong muốn thì giữ nguyên mặc định còn hơn không gọi được.
+        if (ordered.isEmpty()) return;
+        for (PayloadType payload : available) {
+            if (CODECS.contains(payload.getMimeType().toLowerCase(java.util.Locale.ROOT))) continue;
+            payload.enable(false);
+            ordered.add(payload);
+        }
+        core.setAudioPayloadTypes(ordered.toArray(new PayloadType[0]));
+        core.setUploadPtime(20);
+        core.setDownloadPtime(20);
+        // Bộ đệm jitter thích ứng và tự hạ bitrate theo báo cáo RTCP.
+        core.setAudioAdaptiveJittcompEnabled(true);
+        core.setAudioJittcomp(60);
+        core.setAdaptiveRateControlEnabled(true);
+        // Máy có khử vọng phần cứng thì Linphone dùng phần cứng, không chạy chồng bộ phần mềm.
+        core.setEchoCancellationEnabled(true);
+        core.setEchoLimiterEnabled(false);
+        core.setAgcEnabled(false);
+        // Đủ dài để một lần chuyển Wi-Fi ↔ di động không làm rớt cuộc gọi.
+        core.setNortpTimeout(45);
+    }
+}

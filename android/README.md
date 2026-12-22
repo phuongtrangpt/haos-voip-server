@@ -1,28 +1,37 @@
-# VoIP Server Android — cài đặt trên nhiều máy
+# Call Gia đình (Android) — cài đặt trên nhiều máy
 
-Bản `0.1.0-alpha.6` hỗ trợ gọi đi, nghe cuộc gọi tới và gửi từ chối cho tổng đài. Yêu cầu Android 12 trở lên và Google Play services. Thiết bị dùng Wi-Fi LAN hoặc VPN để kết nối tổng đài. Push cần Internet.
+Bản `0.2.0` (versionCode 28). Yêu cầu Android 12 trở lên và Google Play services. Trong nhà dùng Wi-Fi LAN hoặc VPN; bên ngoài dùng SIP TLS + SRTP. Push cần Internet.
 
-1. **Firebase.** Dùng cùng dự án đã thiết lập và cùng ba mục Firebase Project ID, App ID, API key trên các điện thoại Android. Giữ khóa Service Account hiện tại tại `/ssl/voip-firebase.json` trên Pi.
-2. **Máy lẻ.** Trên mỗi thiết bị cài cùng APK, nhập IP tổng đài, số máy lẻ và mật khẩu của thiết bị đó. Cấp quyền thông báo và micro. Bấm **Lưu và sao chép mã thiết bị**.
-3. **Home Assistant.** Cập nhật Add-on lên `0.1.0-alpha.6`. Dán mã thiết bị vào `push_token` của đúng máy lẻ trong danh sách `extensions`. Cấu hình cũ dùng `push_extension` và `push_device_token` vẫn chạy. Nếu một máy lẻ có cả hai cách cấu hình, `extensions[].push_token` được ưu tiên.
+Nên cập nhật theo thứ tự: **danh bạ → tổng đài → ứng dụng**. Ứng dụng vẫn gọi được với máy chủ cũ, nhưng không có đèn trạng thái và phải dán mã thiết bị thủ công.
 
-```yaml
-extensions:
-  - number: "101"
-    password: "MAT_KHAU_SIP_RIENG_CUA_101"
-    push_token: "MA_THIET_BI_XIAOMI_101"
-  - number: "102"
-    password: "MAT_KHAU_SIP_RIENG_CUA_102"
-    push_token: "MA_THIET_BI_MAY_TINH_BANG_102"
-```
+## Cài mới
 
-Giữ `lan_ip` và `lan_subnet` hiện có. Lưu cấu hình và khởi động lại Add-on sau khi thêm mã. Mỗi máy lẻ dùng một thiết bị Push. Nếu thiết bị đang dùng Linphone với cùng máy lẻ, đăng xuất tài khoản Linphone trước khi chuyển sang app VoIP Server.
+1. Cài APK, cấp quyền thông báo và micro.
+2. **Cài đặt → Tài khoản:** nhập địa chỉ tổng đài, số máy lẻ, mật khẩu SIP rồi bấm **Lưu tài khoản**. Bản APK không nhúng khóa Firebase thì nhập thêm Project ID, App ID, API key.
+3. **Cài đặt → Đồng bộ danh bạ:** nhập địa chỉ HTTPS và mã đồng bộ của máy lẻ rồi bấm **Lưu và đồng bộ**. Ứng dụng tự đăng ký Push token; không cần dán mã vào Home Assistant.
+4. **Cài đặt → Nhận cuộc gọi ổn định:** làm theo các mục còn thiếu (toàn màn hình trên Android 14+, pin, và trên Xiaomi là Tự khởi động, Hiển thị trên màn hình khóa).
 
-4. **Thử gọi.** Cuộc gọi chờ khoảng 60 giây. Android phát nhạc chuông mặc định và rung theo cài đặt của kênh **Nhạc chuông cuộc gọi đến**. Từ máy 102, nhập 101 và bấm **Gọi**. Trên 101, thử **Nghe** và kiểm tra âm thanh hai chiều. Gọi lại, bấm **Từ chối** và kiểm tra 102 ngừng reo. Để gửi tín hiệu từ chối khi ở ngoài nhà, máy nhận cũng cần đường VPN tới Pi. Khi Firebase hiển thị thông báo kiểu hệ thống lúc app ở nền, chạm thông báo để nghe.
-5. **Cập nhật APK.** Bản thử nghiệm ký debug trên runner. Nếu Android báo chữ ký không khớp, giữ lại các thông tin cấu hình trước khi gỡ app cũ, rồi đăng ký lại mã thiết bị sau khi cài APK mới. Mỗi máy cài cùng một bản APK. Giữ mã thiết bị và khóa Firebase riêng.
+Địa chỉ không mã hóa (tắt **Kết nối Internet**) chỉ nhận IP mạng nội bộ (10.x, 172.16–31.x, 192.168.x, 169.254.x, 100.64–127.x) và không kết nối qua 4G/5G.
+
+**Máy chủ danh bạ cũ:** vào **Tài khoản**, bấm **Sao chép mã thiết bị** và dán vào `extensions[].push_token` của đúng máy lẻ.
+
+## Sử dụng
+
+- Ba tab dưới: **Gia đình** (chạm thẻ để gọi), **Bàn phím số**, **Lịch sử**. **Chat** và **Cài đặt** nằm trên thanh trên cùng.
+- Đèn trạng thái: đỏ *Đang bận*, xanh lá *Đang hoạt động*, xanh dương *Sẵn sàng nhận cuộc gọi*, xám *Không khả dụng*. Đèn mờ là dữ liệu có thể đã cũ; không có đèn là máy chủ chưa cung cấp.
+- Trong cuộc gọi: Tắt mic, Loa ngoài, Giữ máy, Thu nhỏ, Kết thúc. Cuộc gọi chạy trong dịch vụ nền nên vẫn tiếp tục khi màn hình bị đóng.
+
+## Mạng yếu và chất lượng thoại
+
+- Codec ưu tiên: Opus (FEC, DTX, tối đa 24 kbps, ptime 20 ms), sau đó G.722, PCMA, PCMU; codec khác bị tắt.
+- Bộ đệm jitter thích ứng và tự điều chỉnh bitrate theo báo cáo mạng.
+- Khử vọng dùng phần cứng nếu máy có, nếu không thì dùng bộ phần mềm của Linphone. Lọc ồn và tự cân bằng âm lượng do đường thoại của Android đảm nhiệm, chất lượng tùy từng máy.
+- Nhận Push là ứng dụng đăng ký SIP và nhận cuộc gọi ngay khi đang đổ chuông; micro chỉ mở sau khi bấm **Nghe**.
+- Đổi Wi-Fi ↔ di động (chế độ Internet) hoặc mất luồng thoại quá 6 giây thì ứng dụng đăng ký lại và thương lượng lại đường thoại. Wi-Fi yếu nhưng còn kết nối thì việc chuyển sang di động do Android quyết định.
+
+Dùng mỗi máy lẻ cho một thiết bị. Nếu thiết bị đang dùng Linphone với cùng máy lẻ, đăng xuất tài khoản Linphone trước.
 
 Phần Android dùng SDK Linphone theo GPL-3.0-only. Mã Add-on dùng GPL-2.0-only.
-
 
 ## Ký APK để cập nhật tại chỗ
 

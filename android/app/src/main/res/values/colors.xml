@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bảng màu sáng. Chữ đạt tương phản tối thiểu 4,5:1 trên nền tương ứng. -->
+<resources>
+    <color name="app_background">#F4F7FB</color>
+    <color name="app_surface">#FFFFFF</color>
+    <color name="app_surface_variant">#E3EAF3</color>
+    <color name="app_on_surface">#16202B</color>
+    <color name="app_on_surface_variant">#44515F</color>
+    <color name="app_primary">#1A5A96</color>
+    <color name="app_on_primary">#FFFFFF</color>
+    <color name="app_primary_container">#D2E4FF</color>
+    <color name="app_on_primary_container">#001C37</color>
+    <color name="app_outline">#6F7C8B</color>
+    <color name="call_green">#136C41</color>
+    <color name="on_call_green">#FFFFFF</color>
+    <color name="call_red">#B3261E</color>
+    <color name="on_call_red">#FFFFFF</color>
+    <color name="presence_busy">#C62828</color>
+    <color name="presence_online">#1B7F3B</color>
+    <color name="presence_push_ready">#1565C0</color>
+    <color name="presence_offline">#6B7280</color>
+</resources>

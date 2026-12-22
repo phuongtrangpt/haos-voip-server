@@ -1,329 +1,238 @@
 package vn.vietphuong.voip;
 
-import android.Manifest;
-import android.app.Activity;
-import android.content.Intent;
-import android.media.AudioDeviceInfo;
-import android.media.AudioManager;
-import android.net.Uri;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
-import com.bumptech.glide.Glide;
 import android.app.PictureInPictureParams;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.IBinder;
 import android.os.SystemClock;
-import android.media.AudioAttributes;
-import android.media.MediaPlayer;
 import android.util.Log;
 import android.util.Rational;
-import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Chronometer;
-import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
-import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.widget.Button;
-import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.TextView;
-import org.linphone.core.Account;
-import org.linphone.core.AccountParams;
-import org.linphone.core.Address;
-import org.linphone.core.Call;
-import org.linphone.core.CallStats;
-import org.linphone.core.GlobalState;
-import org.linphone.core.CallParams;
-import org.linphone.core.Core;
-import org.linphone.core.CoreListenerStub;
-import org.linphone.core.Factory;
-import org.linphone.core.MediaEncryption;
-import org.linphone.core.Reason;
-import org.linphone.core.RegistrationState;
-import org.linphone.core.Transports;
+import androidx.activity.OnBackPressedCallback;
+import androidx.appcompat.app.AppCompatActivity;
+import com.bumptech.glide.Glide;
+import com.google.android.material.button.MaterialButton;
 
-public class AnswerActivity extends Activity {
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private Core core;
-    private Call active;
-    private TextView status;
-    private String wakeId;
-    private String outgoing;
-    private boolean decline;
-    private boolean dialStarted;
-    private boolean completed;
-    private boolean talking;
-    private boolean showingActiveCall;
-    private String historyNumber;
-    private boolean historySaved;
-    private long callStarted;
-    private long connectedAt;
+/** Màn hình cuộc gọi. Cuộc gọi thật nằm trong ActiveCallService; đóng màn hình không làm mất Core. */
+public class AnswerActivity extends AppCompatActivity implements ActiveCallService.Screen {
+    static final String ACTION_SHOW = "vn.vietphuong.voip.SHOW_ACTIVE_CALL";
+
+    private ActiveCallService service;
+    private boolean bound;
+    private CallSession.Request pending;
+    private View root;
+    private View avatarArea;
+    private PulseView pulse;
+    private TextView initial;
+    private ImageView photo;
+    private TextView network;
     private TextView peer;
+    private TextView status;
     private Chronometer timer;
-    private LinearLayout controls;
-    private TextView avatar;
-    private FrameLayout avatarFrame;
-    private ImageView avatarPhoto;
-    private Button speakerButton;
-    private Button micButton;
-    private Button endButton;
-    private LinearLayout audioControls;
-    private AudioDeviceInfo previousOutput;
-    private boolean routeSelected;
-    private boolean awaitingAnswer;
-    private Button answerButton;
-    private long setupStarted;
-    private MediaPlayer ringback;
-    private boolean answered;
-    private boolean ending;
-    private boolean awaitingMedia;
-    private SharedPreferences cancellations;
-    private final SharedPreferences.OnSharedPreferenceChangeListener cancelListener =
-            (preferences, key) -> {
-                if (wakeId != null && wakeId.equals(key) && CallAlerts.wasCancelled(this, wakeId)
-                        && !completed && !ending) {
-                    endCall();
-                }
-            };
+    private View audio;
+    private View actions;
+    private MaterialButton mic;
+    private MaterialButton speaker;
+    private MaterialButton hold;
+    private MaterialButton minimize;
+    private MaterialButton answer;
+    private MaterialButton end;
+    private String loadedAvatar = "";
+    private boolean pipReady;
+
+    private final ServiceConnection connection = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            service = ((ActiveCallService.Local) binder).service();
+            service.attach(AnswerActivity.this);
+            CallSession.Request request = pending;
+            pending = null;
+            if (request != null) service.handle(request);
+            // Phiên đã kết thúc trong lúc màn hình bị đóng.
+            if (service.session() == null) finish();
+            else render();
+        }
+
+        @Override public void onServiceDisconnected(ComponentName name) {
+            service = null;
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        if ("vn.vietphuong.voip.SHOW_ACTIVE_CALL".equals(getIntent().getAction())) {
-            ActiveCallService.hide(this);
-            finish();
-            return;
-        }
-        decline = getIntent().getBooleanExtra("decline", false);
-        outgoing = getIntent().getStringExtra("outgoing");
-        wakeId = getIntent().getStringExtra("call");
-        awaitingAnswer = outgoing == null && getIntent().getBooleanExtra("preview", false);
-        historyNumber = outgoing;
-        callStarted = System.currentTimeMillis();
-        setupStarted = SystemClock.elapsedRealtime();
-        traceSip("ONCREATE_ENTERED");
         createCallScreen();
-        logFirstFrame();
-        String caller = getIntent().getStringExtra("caller");
-        if (outgoing == null && caller != null && caller.matches("[1-9][0-9]{2,5}")) showPeer(caller);
-        long deadline = getIntent().getLongExtra("deadline", 0);
-        long remaining = deadline - System.currentTimeMillis();
-        if (outgoing != null && !outgoing.matches("[1-9][0-9]{2,5}")) {
-            status.setText("Số máy lẻ không hợp lệ.");
-            return;
+        // Chỉ xử lý yêu cầu ở lần mở đầu; dựng lại màn hình thì gắn vào phiên đang có, không gọi lại.
+        if (state == null && !ACTION_SHOW.equals(getIntent().getAction())) {
+            pending = CallSession.Request.from(getIntent(), SystemClock.elapsedRealtime());
+            trace("ONCREATE_ENTERED", pending);
+            logFirstFrame(pending);
         }
-        if (outgoing == null && (wakeId == null || !wakeId.matches("[a-f0-9]{32}") || remaining <= 0)) {
-            status.setText("Cuộc gọi đã hết thời gian chờ.");
-            return;
-        }
-        if (wakeId != null) {
-            if (!awaitingAnswer) CallAlerts.cancel(this, wakeId);
-            cancellations = getSharedPreferences("call_cancellations", MODE_PRIVATE);
-            cancellations.registerOnSharedPreferenceChangeListener(cancelListener);
-            if (CallAlerts.wasCancelled(this, wakeId)) {
-                status.setText("Người gọi đã kết thúc.");
-                return;
-            }
-        }
-        if (!decline && !awaitingAnswer && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            status.setText("Mở VoIP Server và cấp quyền micro trước khi nhận cuộc gọi.");
-            return;
-        }
-        status.setText(awaitingAnswer ? "Cuộc gọi đến" : decline ? "Đang gửi từ chối…" : "Đang kết nối tổng đài…");
-        try {
-            traceSip("SIP_SETUP_STARTED");
-            configureSip();
-            handler.postDelayed(() -> {
-                if (!completed && awaitingAnswer) {
-                    declineIncoming();
-                    finish();
-                } else if (!completed && active == null) {
-                    stopCore();
-                    status.setText("Hết thời gian chờ. Kiểm tra Wi-Fi nhà hoặc VPN và gọi lại.");
+        bound = bindService(new Intent(this, ActiveCallService.class), connection, Context.BIND_AUTO_CREATE);
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                CallSession session = session();
+                // Đang đàm thoại: thu nhỏ để tránh bấm nhầm làm rớt máy. Chưa kết nối: hủy như trước.
+                if (session != null && session.talking) {
+                    minimizeCall();
+                    return;
                 }
-            }, outgoing == null ? remaining + 5_000 : 15_000);
-        } catch (IllegalStateException error) {
-            stopCore();
-            status.setText("Không khởi tạo được SIP. Kiểm tra cấu hình VoIP Server.");
-        }
+                if (session != null) session.end();
+                finish();
+            }
+        });
     }
 
-        /** Ghi mốc "màn hình đã hiện" đúng lúc khung hình đầu tiên sắp được vẽ, tức sau khi onCreate chạy xong. */
-    private void logFirstFrame() {
-        final boolean preview = awaitingAnswer;
-        final View root = getWindow().getDecorView();
-        root.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+    private CallSession session() {
+        return service == null ? null : service.session();
+    }
+
+    private void createCallScreen() {
+        setContentView(R.layout.activity_call);
+        root = findViewById(R.id.call_root);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            return WindowInsets.CONSUMED;
+        });
+        avatarArea = findViewById(R.id.call_avatar_area);
+        pulse = findViewById(R.id.call_pulse);
+        initial = findViewById(R.id.call_initial);
+        photo = findViewById(R.id.call_photo);
+        network = findViewById(R.id.call_network);
+        peer = findViewById(R.id.call_peer);
+        status = findViewById(R.id.call_status);
+        timer = findViewById(R.id.call_timer);
+        audio = findViewById(R.id.call_audio);
+        actions = findViewById(R.id.call_actions);
+        mic = findViewById(R.id.call_mic);
+        speaker = findViewById(R.id.call_speaker);
+        hold = findViewById(R.id.call_hold);
+        minimize = findViewById(R.id.call_minimize);
+        answer = findViewById(R.id.call_answer);
+        end = findViewById(R.id.call_end);
+        android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
+        circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        circle.setColor(getColor(R.color.app_primary_container));
+        initial.setBackground(circle);
+        mic.setOnClickListener(view -> {
+            if (session() != null) session().toggleMic();
+        });
+        speaker.setOnClickListener(view -> {
+            if (session() != null) session().toggleSpeaker();
+        });
+        hold.setOnClickListener(view -> {
+            if (session() != null) session().toggleHold();
+        });
+        minimize.setOnClickListener(view -> minimizeCall());
+        answer.setOnClickListener(view -> {
+            if (session() != null) session().answer();
+        });
+        end.setOnClickListener(view -> {
+            CallSession session = session();
+            if (session == null) finish();
+            else if (session.awaitingAnswer) session.declineIncoming();
+            else session.end();
+        });
+        root.requestApplyInsets();
+    }
+
+    @Override public void render() {
+        CallSession session = session();
+        if (session == null) return;
+        peer.setText(session.peerName);
+        String name = session.peerName.trim();
+        initial.setText(name.startsWith("Máy lẻ") ? session.peerNumber : name.isEmpty() ? "?"
+                : new String(Character.toChars(Character.toUpperCase(name.codePointAt(0)))));
+        if (!session.avatar.equals(loadedAvatar)) {
+            loadedAvatar = session.avatar;
+            if (loadedAvatar.isEmpty()) Glide.with(this).clear(photo);
+            else Glide.with(this).load(Uri.parse(loadedAvatar)).centerCrop().dontAnimate().into(photo);
+        }
+        status.setText(session.status);
+        network.setText(session.network);
+        boolean pip = isInPictureInPictureMode();
+        boolean talking = session.talking && !session.ending;
+        if (talking) {
+            if (timer.getVisibility() != View.VISIBLE) {
+                timer.setBase(session.connectedAt);
+                timer.setVisibility(View.VISIBLE);
+                timer.start();
+            }
+        } else {
+            timer.stop();
+            if (session.connectedAt == 0) timer.setVisibility(View.GONE);
+        }
+        pulse.setPulsing(!pip && !session.talking && session.live());
+        audio.setVisibility(!pip && talking ? View.VISIBLE : View.GONE);
+        minimize.setVisibility(!pip && talking ? View.VISIBLE : View.GONE);
+        if (talking) {
+            toggle(mic, session.micMuted(), session.micMuted() ? "Mở mic" : "Tắt mic");
+            toggle(speaker, session.speakerOn(), session.speakerOn() ? "Tắt loa" : "Loa ngoài");
+            speaker.setEnabled(session.speakerAvailable());
+            toggle(hold, session.held, session.held ? "Tiếp tục" : "Giữ máy");
+        }
+        answer.setVisibility(session.awaitingAnswer ? View.VISIBLE : View.GONE);
+        end.setText(session.awaitingAnswer ? "Từ chối" : session.showClose ? "Đóng" : "Kết thúc");
+        end.setEnabled(!session.ending);
+        if (pipReady != talking && supportsMinimize()) {
+            pipReady = talking;
+            setPictureInPictureParams(pipParams(talking));
+        }
+        if (pip && session.completed) finish();
+    }
+
+    private void toggle(MaterialButton button, boolean on, String text) {
+        button.setText(text);
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                getColor(on ? R.color.app_primary : R.color.app_surface_variant)));
+        int ink = getColor(on ? R.color.app_on_primary : R.color.app_on_surface);
+        button.setTextColor(ink);
+        button.setIconTint(android.content.res.ColorStateList.valueOf(ink));
+    }
+
+    @Override public void close() {
+        // Từ chối từ thông báo hoặc kết thúc bình thường đều đóng màn hình.
+        if (!isFinishing()) finish();
+    }
+
+    private void trace(String phase, CallSession.Request request) {
+        Log.i("CallGiaDinh", phase + " call=" + (request.wakeId == null ? "-" : request.wakeId)
+                + " elapsedMs=" + (SystemClock.elapsedRealtime() - request.setupStarted));
+    }
+
+    /** Ghi mốc "màn hình đã hiện" đúng lúc khung hình đầu tiên sắp được vẽ, tức sau khi onCreate chạy xong. */
+    private void logFirstFrame(CallSession.Request request) {
+        final View decor = getWindow().getDecorView();
+        decor.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
-                root.getViewTreeObserver().removeOnPreDrawListener(this);
-                if (outgoing != null) traceSip("OUTGOING_SCREEN_OPENED");
-                if (wakeId != null && wakeId.matches("[a-f0-9]{32}")) {
-                    Log.i("CallGiaDinh", "CALL_SCREEN_OPENED call=" + wakeId + " preview=" + preview);
+                decor.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (request.outgoing != null) trace("OUTGOING_SCREEN_OPENED", request);
+                if (request.wakeId != null && request.wakeId.matches("[a-f0-9]{32}")) {
+                    Log.i("CallGiaDinh", "CALL_SCREEN_OPENED call=" + request.wakeId + " preview=" + request.preview);
                 }
                 return true;
             }
         });
     }
 
-    private void createCallScreen() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setGravity(Gravity.CENTER);
-        layout.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xff193451, 0xff101720, 0xff122a2d}));
-        layout.setOnApplyWindowInsetsListener((view, insets) -> {
-            android.graphics.Insets safe = insets.getInsets(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            view.setPadding(safe.left + dp(18), safe.top + dp(10), safe.right + dp(18), safe.bottom + dp(10));
-            return insets;
-        });
-
-        avatar = label(outgoing == null ? "☎" : outgoing, 36, 0xffd3edff);
-        avatar.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        GradientDrawable circle = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xff427a99, 0xff223954});
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setStroke(dp(2), 0xff80bbcf);
-        avatarFrame = new FrameLayout(this);
-        avatarFrame.setBackground(circle);
-        avatarFrame.setClipToOutline(true);
-        avatarFrame.addView(avatar, new FrameLayout.LayoutParams(-1, -1));
-        avatarPhoto = new ImageView(this);
-        avatarPhoto.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        avatarPhoto.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        avatarFrame.addView(avatarPhoto, new FrameLayout.LayoutParams(-1, -1));
-        layout.addView(avatarFrame, new LinearLayout.LayoutParams(dp(118), dp(118)));
-
-        peer = label(outgoing == null ? "Cuộc gọi nội bộ" : "Máy lẻ " + outgoing, 26, 0xfff4f8fc);
-        peer.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        layout.addView(peer, new LinearLayout.LayoutParams(-1, dp(55)));
-        if (outgoing != null && outgoing.matches("[1-9][0-9]{2,5}")) showPeer(outgoing);
-        status = label("", 15, 0xffb9cfdf);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        layout.addView(status, new LinearLayout.LayoutParams(-1, -2));
-        timer = new Chronometer(this);
-        timer.setGravity(Gravity.CENTER);
-        timer.setTextColor(0xff75e5b1);
-        timer.setTextSize(23);
-        timer.setVisibility(View.GONE);
-        layout.addView(timer, new LinearLayout.LayoutParams(-1, dp(40)));
-
-        audioControls = new LinearLayout(this);
-        audioControls.setGravity(Gravity.CENTER);
-        audioControls.setVisibility(View.GONE);
-        layout.addView(audioControls, new LinearLayout.LayoutParams(-1, -2));
-        speakerButton = control(audioControls, "Bật loa ngoài", 0xff294358, 0xfff4f8fc);
-        speakerButton.setOnClickListener(view -> toggleSpeaker());
-        micButton = control(audioControls, "Tắt mic", 0xff294358, 0xfff4f8fc);
-        micButton.setOnClickListener(view -> {
-            if (active == null || ending) return;
-            active.setMicrophoneMuted(!active.getMicrophoneMuted());
-            updateAudioControls();
-        });
-
-        controls = new LinearLayout(this);
-        controls.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams controlRow = new LinearLayout.LayoutParams(-1, -2);
-        controlRow.topMargin = dp(28);
-        layout.addView(controls, controlRow);
-        Button minimize = control(controls, "Thu nhỏ", 0xff294358, 0xfff4f8fc);
-        minimize.setVisibility(View.GONE);
-        minimize.setOnClickListener(view -> minimizeCall());
-        answerButton = control(controls, "Nghe", 0xff75e5b1, 0xff15261d);
-        answerButton.setVisibility(awaitingAnswer ? View.VISIBLE : View.GONE);
-        answerButton.setOnClickListener(view -> answerIncoming());
-        endButton = control(controls, awaitingAnswer ? "Từ chối" : "Kết thúc", 0xffee5366, 0xff170e16);
-        endButton.setOnClickListener(view -> {
-            if (awaitingAnswer) declineIncoming();
-            else endCall();
-        });
-        timer.setTag(minimize);
-        setContentView(layout);
-        layout.requestApplyInsets();
-    }
-
-    private void showPeer(String number) {
-        try (PhoneBook book = new PhoneBook(this)) {
-            PhoneBook.Contact contact = book.contact(number);
-            peer.setText(contact == null ? "Máy lẻ " + number : contact.name);
-            avatar.setText(number);
-            if (contact != null && !contact.avatar.isEmpty()) {
-                Glide.with(this).load(Uri.parse(contact.avatar)).centerCrop().dontAnimate().into(avatarPhoto);
-            }
-        }
-    }
-
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (!awaitingAnswer || wakeId == null || !wakeId.equals(intent.getStringExtra("call"))
-                || intent.getBooleanExtra("preview", false) || completed || ending) return;
-        if (intent.getBooleanExtra("decline", false)) declineIncoming();
-        else answerIncoming();
-    }
-
-    private void answerIncoming() {
-        if (!awaitingAnswer || completed || ending) return;
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            status.setText("Mở Call Gia đình và cấp quyền micro.");
-            return;
-        }
-        awaitingAnswer = false;
-        CallAlerts.cancel(this, wakeId);
-        answerButton.setVisibility(View.GONE);
-        endButton.setText("Kết thúc");
-        Log.i("CallGiaDinh", "ANSWER_TAPPED call=" + wakeId);
-        status.setText("Đang kết nối cuộc gọi…");
-        if (active != null) acceptIncoming(active);
-    }
-
-    private void acceptIncoming(Call call) {
-        traceSip("SIP_ACCEPT_CALLED");
-        if (call.accept() != 0) status.setText("Không kết nối được cuộc gọi.");
-    }
-
-    private void declineIncoming() {
-        awaitingAnswer = false;
-        decline = true;
-        CallAlerts.cancel(this, wakeId);
-        answerButton.setVisibility(View.GONE);
-        endButton.setText("Đóng");
-        status.setText("Đang gửi từ chối…");
-        if (active == null) return;
-        Call pending = active;
-        active = null;
-        int result = pending.decline(Reason.Declined);
-        completed = true;
-        saveHistory(result == 0 ? "Đã từ chối" : "Từ chối thất bại");
-        handler.postDelayed(this::finish, 1_200);
-    }
-
-    private TextView label(String text, int size, int color) {
-        TextView view = new TextView(this);
-        view.setGravity(Gravity.CENTER);
-        view.setText(text);
-        view.setTextColor(color);
-        view.setTextSize(size);
-        return view;
-    }
-
-    private Button control(LinearLayout row, String title, int color, int textColor) {
-        Button button = new Button(this);
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(color);
-        background.setCornerRadius(dp(26));
-        button.setBackground(background);
-        button.setText(title);
-        button.setAllCaps(false);
-        button.setTextColor(textColor);
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(54), 1);
-        size.setMargins(dp(5), 0, dp(5), 0);
-        row.addView(button, size);
-        return button;
-    }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+        if (ACTION_SHOW.equals(intent.getAction())) return;
+        CallSession.Request request = CallSession.Request.from(intent, SystemClock.elapsedRealtime());
+        setIntent(intent);
+        if (service == null) pending = request;
+        else service.handle(request);
+        render();
     }
 
     private boolean supportsMinimize() {
@@ -338,345 +247,33 @@ public class AnswerActivity extends Activity {
     }
 
     private void minimizeCall() {
-        if (!talking) return;
+        CallSession session = session();
+        if (session == null || !session.talking) return;
         if (!supportsMinimize() || (!isInPictureInPictureMode()
                 && !enterPictureInPictureMode(pipParams(true)))) moveTaskToBack(true);
     }
 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
         super.onPictureInPictureModeChanged(inPip, configuration);
-        avatarFrame.setVisibility(inPip ? View.GONE : View.VISIBLE);
-        controls.setVisibility(inPip ? View.GONE : View.VISIBLE);
-        audioControls.setVisibility(!inPip && talking && !ending ? View.VISIBLE : View.GONE);
+        avatarArea.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        actions.setVisibility(inPip ? View.GONE : View.VISIBLE);
         status.setVisibility(inPip ? View.GONE : View.VISIBLE);
-        peer.getLayoutParams().height = dp(inPip ? 32 : 55);
-        peer.requestLayout();
-    }
-
-    private void showConnected() {
-        if (talking || ending || completed) return;
-        talking = true;
-        connectedAt = SystemClock.elapsedRealtime();
-        status.setText("Đang đàm thoại");
-        timer.setBase(connectedAt);
-        timer.setVisibility(View.VISIBLE);
-        timer.start();
-        audioControls.setVisibility(isInPictureInPictureMode() ? View.GONE : View.VISIBLE);
-        updateAudioControls();
-        awaitingMedia = true;
-        handler.post(this::sampleFirstRtp);
-        handler.postDelayed(this::checkAudio, 5_000);
-        showingActiveCall = true;
-        ActiveCallService.show(this, peer.getText().toString(), System.currentTimeMillis());
-        ((View) timer.getTag()).setVisibility(View.VISIBLE);
-        if (supportsMinimize()) {
-            setPictureInPictureParams(pipParams(true));
-        }
-    }
-
-    private void configureSip() {
-        SharedPreferences preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
-        String host = preferences.getString("host", "");
-        boolean tls = preferences.getBoolean("sip_tls", false);
-        String route = tls ? ":5061;transport=tls" : ":5060;transport=udp";
-        String number = preferences.getString("extension", "");
-        String password = preferences.getString("password", "");
-        Factory factory = Factory.instance();
-        traceSip("SIP_FACTORY_READY");
-        core = factory.createCore(null, null, getApplicationContext());
-        if (core == null) throw new IllegalStateException();
-        traceSip("SIP_CORE_CREATED");
-        Transports transports = factory.createTransports();
-        transports.setUdpPort(tls ? 0 : -1);
-        transports.setTcpPort(0);
-        transports.setTlsPort(tls ? -1 : 0);
-        if (core.setTransports(transports) != 0) throw new IllegalStateException();
-        if (tls) {
-            core.verifyServerCertificates(true);
-            core.verifyServerCn(true);
-            if (core.setMediaEncryption(MediaEncryption.SRTP) != 0) throw new IllegalStateException();
-            core.setMediaEncryptionMandatory(true);
-        }
-        if (outgoing != null) core.setRingback(null);
-        else {
-            core.getConfig().setBool("sound", "use_native_ringing", false);
-            core.setRing(null);
-            core.setRingDuringIncomingEarlyMedia(false);
-        }
-        core.setVideoCaptureEnabled(false);
-        core.setVideoDisplayEnabled(false);
-        core.addListener(new CoreListenerStub() {
-            @Override public void onAccountRegistrationStateChanged(Core c, Account account,
-                    RegistrationState state, String message) {
-                if (state == RegistrationState.Ok) SipIndicator.setRegistered(c, true);
-                else if (state == RegistrationState.Failed || state == RegistrationState.Cleared) {
-                    SipIndicator.setRegistered(c, false);
-                }
-                if (ending || completed) return;
-                if (state == RegistrationState.Progress) traceSip("SIP_REGISTER_PROGRESS");
-                if (state == RegistrationState.Ok) {
-                    traceSip("SIP_REGISTERED");
-                    if (outgoing == null) {
-                        if (!awaitingAnswer) status.setText(decline ? "Đang gửi từ chối…" : "Đã đăng ký. Đang nhận cuộc gọi…");
-                    } else if (!dialStarted) {
-                        dialStarted = true;
-                        Address destination = factory.createAddress("sip:" + outgoing + "@" + host + route);
-                        if (destination != null) traceSip("SIP_INVITE_REQUESTED");
-                        active = destination == null ? null : c.inviteAddress(destination);
-                        status.setText(active == null ? "Không gọi được máy lẻ." : "Đang gọi " + outgoing + "…");
-                    }
-                }
-                if (state == RegistrationState.Failed) {
-                    traceSip("SIP_REGISTER_FAILED");
-                    status.setText("Đăng ký SIP thất bại. Kiểm tra mạng và mật khẩu.");
-                }
-            }
-
-            @Override public void onCallStateChanged(Core c, Call call, Call.State state, String message) {
-                if (state == Call.State.IncomingReceived) {
-                    if (ending || completed) {
-                        call.decline(Reason.Declined);
-                        return;
-                    }
-                    CallParams remote = call.getRemoteParams();
-                    if (active != null || remote == null || wakeId == null || !wakeId.equals(remote.getCustomHeader("X-VoIP-Call"))) {
-                        call.decline(Reason.Declined);
-                        return;
-                    }
-                    Address address = call.getRemoteAddress();
-                    historyNumber = address == null ? "" : address.getUsername();
-                    active = call;
-                    traceSip("SIP_INVITE_RECEIVED");
-                    Address remoteAddress = call.getRemoteAddress();
-                    String caller = remoteAddress == null ? null : remoteAddress.getUsername();
-                    if (caller != null && caller.matches("[1-9][0-9]{2,5}")) {
-                        showPeer(caller);
-                    }
-                    if (decline) declineIncoming();
-                    else if (!awaitingAnswer) acceptIncoming(call);
-                } else if (call.equals(active) || (active == null && outgoing != null && dialStarted
-                        && state == Call.State.OutgoingInit)) {
-                    if (active == null) active = call;
-                    if (state == Call.State.OutgoingRinging && !ending) {
-                        status.setText("Đang đổ chuông…");
-                        traceSip("SIP_OUTGOING_RINGING");
-                        startRingback();
-                    } else if (state == Call.State.OutgoingEarlyMedia && !ending) {
-                        stopRingback();
-                        status.setText("Đang chờ nghe máy…");
-                    } else if (state == Call.State.Connected && !ending) {
-                        answered = true;
-                        traceSip("SIP_CONNECTED");
-                        stopRingback();
-                        status.setText("Đang thiết lập âm thanh…");
-                    } else if (state == Call.State.StreamsRunning && answered) {
-                        showConnected();
-                    } else if (state == Call.State.End || state == Call.State.Error
-                            || state == Call.State.Released) {
-                        onCallEnded(call.getReason());
-                    }
-                }
-            }
-        });
-        Address identity = factory.createAddress("sip:" + number + "@" + host);
-        Address server = factory.createAddress("sip:" + host + route);
-        if (identity == null || server == null) throw new IllegalStateException();
-        AccountParams params = core.createAccountParams();
-        params.setIdentityAddress(identity);
-        params.setServerAddress(server);
-        params.setExpires(60);
-        params.setRegisterEnabled(true);
-        core.addAuthInfo(factory.createAuthInfo(number, null, password, null, null, host));
-        Account account = core.createAccount(params);
-        if (core.addAccount(account) != 0) throw new IllegalStateException();
-        core.setDefaultAccount(account);
-        traceSip("SIP_CORE_START_REQUESTED");
-        if (core.start() != 0) throw new IllegalStateException();
-        traceSip("SIP_CORE_STARTED");
-    }
-
-    private void startRingback() {
-        if (ringback != null) return;
-        AudioAttributes attributes = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
-        ringback = MediaPlayer.create(this, R.raw.ringback, attributes, 0);
-        if (ringback != null) {
-            ringback.setLooping(true);
-            ringback.start();
-        }
-    }
-
-    private void stopRingback() {
-        if (ringback == null) return;
-        ringback.release();
-        ringback = null;
-    }
-
-    private void toggleSpeaker() {
-        if (active == null || core == null || ending) return;
-        AudioManager manager = getSystemService(AudioManager.class);
-        AudioDeviceInfo current = manager.getCommunicationDevice();
-        boolean speaker = current != null && current.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
-        if (speaker) {
-            AudioDeviceInfo target = previousOutput;
-            if (target == null) target = findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
-            if (target != null) routeSelected = manager.setCommunicationDevice(target) || routeSelected;
-        } else {
-            AudioDeviceInfo target = findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
-            if (target != null && manager.setCommunicationDevice(target)) {
-                previousOutput = current;
-                routeSelected = true;
-            }
-        }
-        handler.postDelayed(this::updateAudioControls, 200);
-    }
-
-    private AudioDeviceInfo findOutput(AudioManager manager, int type) {
-        for (AudioDeviceInfo device : manager.getAvailableCommunicationDevices()) {
-            if (device.getType() == type) return device;
-        }
-        return null;
-    }
-
-    private void clearAudioRoute() {
-        if (!routeSelected) return;
-        routeSelected = false;
-        getSystemService(AudioManager.class).clearCommunicationDevice();
-    }
-
-    private void updateAudioControls() {
-        if (core == null || active == null) return;
-        AudioManager manager = getSystemService(AudioManager.class);
-        AudioDeviceInfo current = manager.getCommunicationDevice();
-        boolean speaker = current != null && current.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
-        speakerButton.setText(speaker ? "Tắt loa ngoài" : "Bật loa ngoài");
-        speakerButton.setEnabled(speaker ? previousOutput != null
-                || findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) != null
-                : findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) != null);
-        micButton.setText(active.getMicrophoneMuted() ? "Mở mic" : "Tắt mic");
-    }
-
-    private void traceSip(String phase) {
-        Log.i("CallGiaDinh", phase + " call=" + (wakeId == null ? "-" : wakeId)
-                + " elapsedMs=" + (SystemClock.elapsedRealtime() - setupStarted));
-    }
-
-    private void sampleFirstRtp() {
-        if (!awaitingMedia || active == null || ending || completed
-                || SystemClock.elapsedRealtime() - connectedAt >= 5_000) return;
-        CallStats stats = active.getAudioStats();
-        if (stats != null && stats.getRtpPacketRecv() > 0) {
-            traceSip("SIP_RTP_FIRST_OBSERVED");
-            return;
-        }
-        handler.postDelayed(this::sampleFirstRtp, 100);
-    }
-
-    private void checkAudio() {
-        if (!awaitingMedia || active == null || ending || completed) return;
-        CallStats stats = active.getAudioStats();
-        if (stats != null && stats.getRtpPacketRecv() > 0) {
-            Log.i("CallGiaDinh", "SIP audio RTP sent=" + stats.getRtpPacketSent()
-                    + " received=" + stats.getRtpPacketRecv());
-            status.setText("Đang đàm thoại");
-            awaitingMedia = false;
-            return;
-        }
-        Log.w("CallGiaDinh", "SIP audio has no inbound RTP; sent="
-                + (stats == null ? 0 : stats.getRtpPacketSent()));
-        status.setText("Đã kết nối · Chưa nhận luồng âm thanh");
-        handler.postDelayed(this::checkAudio, 10_000);
-    }
-
-    private void endCall() {
-        if (ending) return;
-        if (completed || core == null) {
-            finish();
-            return;
-        }
-        ending = true;
-        endButton.setEnabled(false);
-        answerButton.setVisibility(View.GONE);
-        if (wakeId != null) CallAlerts.cancel(this, wakeId);
-        stopCallDisplay();
-        status.setText("Đang kết thúc…");
-        if (active != null) active.terminate();
-        handler.postDelayed(() -> {
-            stopCore();
-            finish();
-        }, 1_200);
-    }
-
-    private void onCallEnded(Reason reason) {
-        active = null;
-        completed = true;
-        awaitingAnswer = false;
-        answerButton.setVisibility(View.GONE);
-        if (wakeId != null) CallAlerts.cancel(this, wakeId);
-        boolean busy = connectedAt == 0 && outgoing != null && reason == Reason.Busy;
-        saveHistory(busy ? "Máy lẻ đang bận" : connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
-        stopCallDisplay();
-        status.setText(busy ? "Máy lẻ đang bận." : "Cuộc gọi đã kết thúc.");
-        if (ending) return;
-        endButton.setText("Đóng");
-        if (isInPictureInPictureMode()) handler.post(this::finish);
-        handler.postDelayed(() -> {
-            stopCore();
-            finish();
-        }, 1_200);
-    }
-
-    private void stopCallDisplay() {
-        boolean wasTalking = talking;
-        talking = false;
-        awaitingMedia = false;
-        stopRingback();
-        clearAudioRoute();
-        hideActiveCall();
-        timer.stop();
-        audioControls.setVisibility(View.GONE);
-        ((View) timer.getTag()).setVisibility(View.GONE);
-        if (wasTalking && supportsMinimize()) setPictureInPictureParams(pipParams(false));
-    }
-
-    private void stopCore() {
-        Core closing = core;
-        if (closing == null) return;
-        core = null;
-        Call call = active;
-        active = null;
-        if (call != null && !ending) call.terminate();
-        SipIndicator.setRegistered(closing, false);
-        closing.stopAsync();
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (closing.getGlobalState() != GlobalState.Off) closing.stop();
-        }, 4_000);
-    }
-
-    private void saveHistory(String outcome) {
-        if (historySaved || (outgoing == null && historyNumber == null)) return;
-        historySaved = true;
-        try (PhoneBook book = new PhoneBook(this)) {
-            long seconds = connectedAt == 0 ? 0 : (SystemClock.elapsedRealtime() - connectedAt) / 1000;
-            book.log(historyNumber, outgoing == null, callStarted, seconds, outcome);
-        }
-    }
-
-    private void hideActiveCall() {
-        if (!showingActiveCall) return;
-        showingActiveCall = false;
-        ActiveCallService.hide(this);
+        network.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        peer.setTextSize(inPip ? 18 : 30);
+        render();
     }
 
     @Override public void onDestroy() {
-        if (cancellations != null) cancellations.unregisterOnSharedPreferenceChangeListener(cancelListener);
-        stopRingback();
-        clearAudioRoute();
-        hideActiveCall();
-        if (isFinishing() && callStarted != 0) saveHistory(connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
-        handler.removeCallbacksAndMessages(null);
-        stopCore();
+        CallSession session = session();
+        // Người dùng đóng màn hình báo lỗi: dọn phiên không còn hoạt động.
+        if (isFinishing() && session != null && !session.live() && !session.ending && !session.completed) {
+            session.close();
+        }
+        if (service != null) {
+            service.detach(this);
+        }
+        if (bound) unbindService(connection);
+        bound = false;
         super.onDestroy();
     }
 }

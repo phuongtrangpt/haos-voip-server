@@ -1,64 +1,71 @@
 package vn.vietphuong.voip;
 
 import android.Manifest;
-import android.app.Activity;
-import android.app.AlertDialog;
-import android.provider.Settings;
-import android.app.NotificationManager;
 import android.content.ClipData;
-import android.content.Intent;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Typeface;
+import android.content.res.ColorStateList;
 import android.graphics.Insets;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.content.res.ColorStateList;
 import android.os.Build;
-import android.net.Uri;
-import android.widget.ImageView;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
-import android.widget.Button;
-import android.widget.FrameLayout;
-import android.widget.PopupMenu;
-import androidx.recyclerview.widget.GridLayoutManager;
-import androidx.recyclerview.widget.RecyclerView;
-import android.widget.Switch;
-import android.widget.Toast;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import java.util.List;
+import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.PopupMenu;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.materialswitch.MaterialSwitch;
+import com.google.android.material.navigation.NavigationBarView;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
 import com.google.firebase.messaging.FirebaseMessaging;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-public class MainActivity extends Activity {
+public class MainActivity extends AppCompatActivity {
     static final String PREFS = "voip";
     private static final String[] KEYS = {"host", "extension", "password", "project", "app_id", "api_key"};
     private static final String[] LABELS = {
         "IP LAN hoặc tên miền tổng đài", "Máy lẻ", "Mật khẩu SIP", "Firebase Project ID",
         "Firebase App ID", "Firebase API key"
     };
+    private static final String FAMILY = "Gia đình";
+    private static final String KEYPAD = "Bàn phím số";
+    private static final String HISTORY = "Lịch sử";
+    private static final String CHAT = "Chat";
+    private static final long STALE_LIMIT_MS = 60_000;
+
     private final EditText[] fields = new EditText[KEYS.length];
     private TextView status;
-    private Switch secureTransport;
+    private MaterialSwitch secureTransport;
     private TextView pushStatus;
     private final SharedPreferences.OnSharedPreferenceChangeListener pushListener =
             (preferences, key) -> { if ("push_time".equals(key)) refreshPushStatus(); };
 
-    private static final int BACKGROUND = 0xff101b2b;
-    private static final int KEY = 0xff20334a;
-    private static final int INK = 0xfff4f8fc;
-    private static final int MUTED = 0xffacc0d0;
-    private static final int GREEN = 0xff4be192;
-    private enum SettingsPage { NONE, ROOT, DIRECTORY, ACCOUNT }
+    private enum SettingsPage { NONE, ROOT, DIRECTORY, ACCOUNT, RELIABILITY }
     private SettingsPage settingsPage = SettingsPage.NONE;
     private static final int[] ACCOUNT_FIELD_IDS = {
             R.id.account_host, R.id.account_extension, R.id.account_password,
@@ -68,29 +75,59 @@ public class MainActivity extends Activity {
     private PhoneBook book;
     private LinearLayout shell;
     private FrameLayout contentArea;
-    private LinearLayout tabBar;
-    private final TextView[] tabs = new TextView[4];
-    private final String[] tabNames = {"Gia đình", "Danh bạ", "Lịch sử", "Chat"};
+    private BottomNavigationView navigation;
+    private boolean selectingTab;
+    private TextView chatBadge;
     private ChatPanel chat;
     private boolean started;
     private String currentTab = "";
+    private String dialed = "";
     private boolean syncingDirectory;
     private TextView directoryStatus;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService presenceExecutor = Executors.newSingleThreadExecutor();
+    private FamilyGridAdapter familyAdapter;
+    private DeviceSync.Presence presence;
+    private DeviceSync.Config presenceConfig;
+    private long presenceAt;
+    private boolean presenceStale;
+    private boolean presenceUnavailable;
+    private boolean presenceInFlight;
+    private final Runnable pollPresence = this::pollPresence;
+    private final Runnable badgeTick = new Runnable() {
+        @Override public void run() {
+            refreshBadge();
+            handler.postDelayed(this, 3_000);
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         book = new PhoneBook(this);
+        ChatReads.initialize(this);
         CallAlerts.createChannel(this);
         createShell();
+        dialed = state == null ? "" : state.getString("dialed", "");
         String page = state == null ? "" : state.getString("settings_page", "");
+        String tab = state == null ? "" : state.getString("tab", "");
         if (SettingsPage.DIRECTORY.name().equals(page)) showDirectorySettings();
         else if (SettingsPage.ACCOUNT.name().equals(page)) showAccountSettings();
-        else if (SettingsPage.ROOT.name().equals(page) || (state != null && state.getBoolean("settings"))) showSettings();
-        else if (state != null && "Chat".equals(state.getString("tab"))) showChat(state.getString("peer"));
-        else if (state != null && "Danh bạ".equals(state.getString("tab"))) showContacts();
-        else if (state != null && "Lịch sử".equals(state.getString("tab"))) showHistory();
+        else if (SettingsPage.RELIABILITY.name().equals(page)) showReliability();
+        else if (SettingsPage.ROOT.name().equals(page)) showSettings();
+        else if (CHAT.equals(tab)) showChat(state.getString("peer"));
+        else if (KEYPAD.equals(tab)) showKeypad();
+        else if (HISTORY.equals(tab)) showHistory();
         else showFamily();
         if (state == null) openLaunchIntent(getIntent());
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (CHAT.equals(currentTab) && chat != null && chat.backToThreads()) return;
+                if (settingsPage != SettingsPage.NONE && settingsPage != SettingsPage.ROOT) showSettings();
+                else if (settingsPage == SettingsPage.ROOT || !FAMILY.equals(currentTab)) showFamily();
+                else finish();
+            }
+        });
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO}, 1);
         } else {
@@ -101,22 +138,102 @@ public class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString("settings_page", settingsPage.name());
         state.putString("tab", currentTab);
+        state.putString("dialed", dialed);
         if (chat != null) state.putString("peer", chat.peer());
         super.onSaveInstanceState(state);
     }
 
-    @Override public void onBackPressed() {
-        if ("Chat".equals(currentTab) && chat != null && chat.backToThreads()) return;
-        if (settingsPage == SettingsPage.DIRECTORY || settingsPage == SettingsPage.ACCOUNT) showSettings();
-        else if (settingsPage == SettingsPage.ROOT || !"Gia đình".equals(currentTab)) showFamily();
-        else super.onBackPressed();
+    private void createShell() {
+        shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(color(R.color.app_background));
+        shell.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            view.setPadding(safe.left, safe.top, safe.right,
+                    Math.max(safe.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom));
+            return WindowInsets.CONSUMED;
+        });
+
+        LinearLayout top = row();
+        top.setPadding(dp(16), dp(4), dp(8), dp(4));
+        TextView title = label("Call Gia đình", 22, R.color.app_on_surface, true);
+        top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        FrameLayout chatArea = new FrameLayout(this);
+        chatArea.addView(iconButton(R.drawable.ic_chat, CHAT, () -> showChat(null)),
+                new FrameLayout.LayoutParams(dp(56), dp(56)));
+        chatBadge = label("", 11, R.color.on_call_red, true);
+        chatBadge.setGravity(Gravity.CENTER);
+        chatBadge.setMinWidth(dp(20));
+        chatBadge.setPadding(dp(4), 0, dp(4), 0);
+        chatBadge.setBackground(surface(R.color.call_red, 10));
+        chatBadge.setVisibility(View.GONE);
+        chatArea.addView(chatBadge, new FrameLayout.LayoutParams(-2, dp(20), Gravity.TOP | Gravity.END));
+        top.addView(chatArea);
+        top.addView(iconButton(R.drawable.ic_settings, "Cài đặt", this::showSettings),
+                new LinearLayout.LayoutParams(dp(56), dp(56)));
+        shell.addView(top, new LinearLayout.LayoutParams(-1, -2));
+
+        contentArea = new FrameLayout(this);
+        shell.addView(contentArea, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        navigation = new BottomNavigationView(this);
+        navigation.inflateMenu(R.menu.main_nav);
+        navigation.setLabelVisibilityMode(NavigationBarView.LABEL_VISIBILITY_LABELED);
+        navigation.setBackgroundColor(color(R.color.app_surface));
+        navigation.setItemIconSize(dp(30));
+        navigation.setItemTextAppearanceActive(com.google.android.material.R.style.TextAppearance_Material3_TitleSmall);
+        navigation.setItemTextAppearanceInactive(com.google.android.material.R.style.TextAppearance_Material3_TitleSmall);
+        navigation.setOnItemSelectedListener(item -> {
+            if (selectingTab) return true;
+            if (item.getItemId() == R.id.nav_keypad) showKeypad();
+            else if (item.getItemId() == R.id.nav_history) showHistory();
+            else showFamily();
+            return true;
+        });
+        shell.addView(navigation, new LinearLayout.LayoutParams(-1, -2));
+        setContentView(shell);
+        shell.requestApplyInsets();
+    }
+
+    private ImageButton iconButton(int icon, String description, Runnable action) {
+        ImageButton button = new ImageButton(this);
+        button.setImageResource(icon);
+        button.setImageTintList(ColorStateList.valueOf(color(R.color.app_on_surface)));
+        button.setContentDescription(description);
+        button.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(0x387d9aaa), null, null));
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
+    private void showContent(View content) {
+        if (chat != null) chat.setActive(started && CHAT.equals(currentTab));
+        if (settingsPage != SettingsPage.DIRECTORY) directoryStatus = null;
+        contentArea.removeAllViews();
+        if (content.getParent() != null) ((ViewGroup) content.getParent()).removeView(content);
+        contentArea.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        int tab = FAMILY.equals(currentTab) ? R.id.nav_family : KEYPAD.equals(currentTab) ? R.id.nav_keypad
+                : HISTORY.equals(currentTab) ? R.id.nav_history : 0;
+        // Trang Chat và Cài đặt không thuộc tab nào nên bỏ đánh dấu.
+        navigation.getMenu().setGroupCheckable(0, tab != 0, true);
+        if (tab != 0) {
+            selectingTab = true;
+            navigation.setSelectedItemId(tab);
+            selectingTab = false;
+        }
+        schedulePresence(0);
+        refreshBadge();
+    }
+
+    private void leaveForms(String tab) {
+        currentTab = tab;
+        settingsPage = SettingsPage.NONE;
+        status = null;
+        pushStatus = null;
     }
 
     private void showFamily() {
-        settingsPage = SettingsPage.NONE;
-        currentTab = "Gia đình";
-        status = null;
-        pushStatus = null;
+        leaveForms(FAMILY);
         View family = getLayoutInflater().inflate(R.layout.activity_family_grid, contentArea, false);
         sipStatus = family.findViewById(R.id.family_sip_status);
         refreshSipStatus();
@@ -125,16 +242,27 @@ public class MainActivity extends Activity {
         List<PhoneBook.Contact> contacts = book.contacts();
         int selected = preferences.getInt("family_grid_capacity", 0);
         int capacity = selected == 0 ? FamilyGridAdapter.autoCapacity(contacts.size()) : selected;
-        FamilyGridAdapter adapter = new FamilyGridAdapter(contacts, capacity, this::callNumber);
+        familyAdapter = new FamilyGridAdapter(contacts, capacity, this::callNumber);
+        applyPresence();
+        FamilyGridAdapter adapter = familyAdapter;
         RecyclerView cards = family.findViewById(R.id.family_cards);
         cards.setLayoutManager(new GridLayoutManager(this, adapter.columns()));
         cards.setAdapter(adapter);
         cards.setItemAnimator(null);
         cards.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                adapter.setViewport(bottom - top - cards.getPaddingTop() - cards.getPaddingBottom()));
+                view.post(() -> adapter.setViewport(
+                        view.getHeight() - view.getPaddingTop() - view.getPaddingBottom())));
+        family.findViewById(R.id.family_empty).setVisibility(contacts.isEmpty() ? View.VISIBLE : View.GONE);
 
-        View layoutButton = family.findViewById(R.id.family_layout_menu);
-        layoutButton.setOnClickListener(anchor -> {
+        MaterialButton warning = family.findViewById(R.id.family_warning);
+        if (!preferences.getString("host", "").isEmpty()
+                && (!Reliability.notificationsAllowed(this) || !Reliability.fullScreenAllowed(this))) {
+            warning.setText("Cần cấp quyền để nhận cuộc gọi. Chạm để mở.");
+            warning.setVisibility(View.VISIBLE);
+            warning.setOnClickListener(view -> showReliability());
+        }
+
+        family.findViewById(R.id.family_layout_menu).setOnClickListener(anchor -> {
             PopupMenu menu = new PopupMenu(this, anchor);
             int[] values = {0, 4, 6, 8, 12};
             String[] labels = {"Tự động", "4 ô · 2 × 2", "6 ô · 2 × 3", "8 ô · 2 × 4", "12 ô · 3 × 4"};
@@ -149,155 +277,231 @@ public class MainActivity extends Activity {
             });
             menu.show();
         });
-        family.findViewById(R.id.family_contacts).setOnClickListener(view -> showContacts());
-        family.findViewById(R.id.family_settings).setOnClickListener(view -> showSettings());
-        showContent(family, BACKGROUND);
+        showContent(family);
     }
 
     private void refreshSipStatus() {
-        if (sipStatus == null || !"Gia đình".equals(currentTab)) return;
+        if (sipStatus == null || !FAMILY.equals(currentTab)) return;
         boolean connected = SipIndicator.isRegistered();
         GradientDrawable dot = new GradientDrawable();
         dot.setShape(GradientDrawable.OVAL);
-        dot.setColor(connected ? 0xff61d9a2 : 0xffe98888);
-        dot.setBounds(0, 0, dp(8), dp(8));
+        dot.setColor(color(connected ? R.color.presence_online : R.color.presence_offline));
+        dot.setBounds(0, 0, dp(10), dp(10));
         sipStatus.setCompoundDrawablesRelative(dot, null, null, null);
         sipStatus.setText(connected ? "SIP đã đăng ký" : "SIP chờ cuộc gọi");
     }
 
-    private void createShell() {
-        shell = new LinearLayout(this);
-        shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setBackgroundColor(BACKGROUND);
-        shell.setOnApplyWindowInsetsListener((view, insets) -> {
-            Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            view.setPadding(safe.left, safe.top, safe.right,
-                    Math.max(safe.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom));
-            return insets;
-        });
-        contentArea = new FrameLayout(this);
-        shell.addView(contentArea, new LinearLayout.LayoutParams(-1, 0, 1));
-        tabBar = row();
-        tabBar.setBackgroundColor(0xff17263b);
-        tabBar.setPadding(dp(7), dp(6), dp(7), dp(6));
-        shell.addView(tabBar, new LinearLayout.LayoutParams(-1, dp(60)));
-        Runnable[] actions = {this::showFamily, this::showContacts, this::showHistory, () -> showChat(null)};
-        for (int i = 0; i < tabNames.length; i++) {
-            TextView button = action(tabNames[i], 13, INK, KEY, 16);
-            tabs[i] = button;
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
-            size.setMargins(dp(3), 0, dp(3), 0);
-            tabBar.addView(button, size);
-            Runnable callback = actions[i];
-            button.setOnClickListener(view -> callback.run());
-        }
-        setContentView(shell);
-        shell.requestApplyInsets();
+    private void schedulePresence(long delay) {
+        handler.removeCallbacks(pollPresence);
+        if (started && FAMILY.equals(currentTab)) handler.postDelayed(pollPresence, delay);
     }
 
-    private void showContent(View content, int color) {
-        if (chat != null) chat.setActive(started && "Chat".equals(currentTab));
-        if (settingsPage != SettingsPage.DIRECTORY) directoryStatus = null;
-        contentArea.removeAllViews();
-        if (content.getParent() != null) ((android.view.ViewGroup) content.getParent()).removeView(content);
-        contentArea.addView(content, new FrameLayout.LayoutParams(-1, -1));
-        for (int i = 0; i < tabs.length; i++) {
-            boolean active = tabNames[i].equals(currentTab)
-                    || (i == 1 && "Sửa liên hệ".equals(currentTab));
-            tabs[i].setSelected(active);
-            tabs[i].setTextColor(active ? 0xff84edd1 : INK);
-            tabs[i].setBackground(surface(active ? 0xff0c1424 : KEY, 16));
-            tabs[i].setTranslationY(active ? dp(2) : 0);
+    /** Chỉ hỏi presence khi màn hình Gia đình đang hiển thị, theo max_age_seconds của máy chủ. */
+    private void pollPresence() {
+        if (!started || !FAMILY.equals(currentTab) || presenceInFlight) return;
+        DeviceSync.Config config = DeviceSync.config(this);
+        if (config == null || !config.sameAs(presenceConfig)) {
+            presence = null;
+            presenceUnavailable = false;
+            presenceConfig = config;
+            applyPresence();
         }
-        int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
-        WindowInsetsController controller = shell.getWindowInsetsController();
-        if (controller != null) controller.setSystemBarsAppearance(color == BACKGROUND ? 0 : flags, flags);
+        if (config == null || presenceUnavailable) return;
+        presenceInFlight = true;
+        presenceExecutor.execute(() -> {
+            DeviceSync.Presence result = null;
+            boolean failed = false;
+            try {
+                result = DeviceSync.presence(config);
+            } catch (java.io.IOException error) {
+                failed = true;
+            }
+            DeviceSync.Presence answer = result;
+            boolean error = failed;
+            handler.post(() -> finishPresence(config, answer, error));
+        });
+    }
+
+    private void finishPresence(DeviceSync.Config config, DeviceSync.Presence answer, boolean failed) {
+        presenceInFlight = false;
+        if (isDestroyed() || !config.sameAs(presenceConfig)) {
+            schedulePresence(0);
+            return;
+        }
+        long next = 15_000;
+        if (failed) {
+            // Giữ đèn cũ ở dạng mờ một lúc, quá hạn thì ẩn chứ không đoán.
+            presenceStale = true;
+            if (System.currentTimeMillis() - presenceAt > STALE_LIMIT_MS) presence = null;
+        } else if (answer == null) {
+            // Máy chủ cũ trả 404: ẩn trạng thái, thử lại ở lần mở ứng dụng sau.
+            presence = null;
+            presenceUnavailable = true;
+        } else {
+            presence = answer;
+            presenceStale = answer.stale;
+            presenceAt = System.currentTimeMillis();
+            next = Math.max(5, Math.min(60, answer.maxAgeSeconds)) * 1000L;
+        }
+        applyPresence();
+        if (!presenceUnavailable) schedulePresence(next);
+    }
+
+    private void applyPresence() {
+        if (familyAdapter == null) return;
+        familyAdapter.setPresence(presence == null ? Collections.emptyMap() : presence.statuses, presenceStale);
+    }
+
+    private void refreshBadge() {
+        int unread = ChatReads.unread(this, book);
+        chatBadge.setText(unread > 99 ? "99+" : Integer.toString(unread));
+        chatBadge.setVisibility(unread > 0 ? View.VISIBLE : View.GONE);
     }
 
     private void showChat(String peer) {
-        currentTab = "Chat";
-        settingsPage = SettingsPage.NONE;
-        pushStatus = null;
-        status = null;
+        leaveForms(CHAT);
         if (chat == null) chat = new ChatPanel(this, book);
         if (peer != null) chat.openConversation(peer);
-        showContent(chat, BACKGROUND);
+        showContent(chat);
     }
 
-    private LinearLayout openList(String tab) {
-        settingsPage = SettingsPage.NONE;
-        status = null;
-        pushStatus = null;
-        currentTab = tab;
-        LinearLayout panel = screen(BACKGROUND);
-        panel.addView(label(tab, 28, INK, true), new LinearLayout.LayoutParams(-1, dp(62)));
-        return panel;
-    }
+    private void showKeypad() {
+        leaveForms(KEYPAD);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout pad = column();
+        pad.setPadding(dp(16), dp(4), dp(16), dp(12));
+        scroll.addView(pad, new ScrollView.LayoutParams(-1, -1));
 
-    private void showContacts() {
-        LinearLayout panel = openList("Danh bạ");
-        List<PhoneBook.Contact> contacts = book.contacts();
-        if (contacts.isEmpty()) panel.addView(label("Chưa có liên hệ", 16, MUTED, false));
-        for (PhoneBook.Contact contact : contacts) {
-            addPerson(panel, contact, contact.number, "Máy lẻ " + contact.number,
-                    () -> callNumber(contact.number));
+        TextView number = label("", 40, R.color.app_on_surface, true);
+        number.setGravity(Gravity.CENTER);
+        number.setContentDescription("Số đang bấm");
+        pad.addView(number, new LinearLayout.LayoutParams(-1, dp(64)));
+        TextView name = label("", 18, R.color.app_on_surface_variant, false);
+        name.setGravity(Gravity.CENTER);
+        pad.addView(name, new LinearLayout.LayoutParams(-1, dp(32)));
+
+        MaterialButton erase = keyButton("");
+        Runnable update = () -> {
+            number.setText(dialed);
+            PhoneBook.Contact contact = dialed.isEmpty() ? null : book.contact(dialed);
+            name.setText(contact == null ? "" : contact.name);
+            erase.setEnabled(!dialed.isEmpty());
+        };
+        String[][] keys = {{"1", "2", "3"}, {"4", "5", "6"}, {"7", "8", "9"}, {"", "0", "xóa"}};
+        for (String[] line : keys) {
+            LinearLayout row = row();
+            pad.addView(row, new LinearLayout.LayoutParams(-1, 0, 1));
+            for (String key : line) {
+                View view;
+                if (key.isEmpty()) {
+                    view = new View(this);
+                } else if ("xóa".equals(key)) {
+                    erase.setIconResource(R.drawable.ic_backspace);
+                    erase.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
+                    erase.setIconPadding(0);
+                    erase.setIconSize(dp(30));
+                    erase.setContentDescription("Xóa số");
+                    erase.setOnClickListener(button -> {
+                        if (!dialed.isEmpty()) dialed = dialed.substring(0, dialed.length() - 1);
+                        update.run();
+                    });
+                    erase.setOnLongClickListener(button -> {
+                        dialed = "";
+                        update.run();
+                        return true;
+                    });
+                    view = erase;
+                } else {
+                    MaterialButton digit = keyButton(key);
+                    digit.setOnClickListener(button -> {
+                        if (dialed.length() < 6) dialed += key;
+                        update.run();
+                    });
+                    view = digit;
+                }
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
+                size.setMargins(dp(5), dp(4), dp(5), dp(4));
+                row.addView(view, size);
+            }
+            row.setMinimumHeight(dp(68));
         }
+        MaterialButton call = keyButton("Gọi");
+        call.setTextSize(22);
+        call.setIconResource(R.drawable.ic_call);
+        call.setBackgroundTintList(ColorStateList.valueOf(color(R.color.call_green)));
+        call.setTextColor(color(R.color.on_call_green));
+        call.setIconTint(ColorStateList.valueOf(color(R.color.on_call_green)));
+        call.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
+        call.setOnClickListener(view -> {
+            if (dialed.matches("[1-9][0-9]{2,5}")) callNumber(dialed);
+            else Toast.makeText(this, "Nhập số máy lẻ từ 3 đến 6 chữ số.", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams callSize = new LinearLayout.LayoutParams(-1, dp(72));
+        callSize.topMargin = dp(8);
+        pad.addView(call, callSize);
+        update.run();
+        showContent(scroll);
+    }
+
+    private MaterialButton keyButton(String text) {
+        MaterialButton button = new MaterialButton(this, null,
+                com.google.android.material.R.attr.materialButtonStyle);
+        button.setText(text);
+        button.setTextSize(30);
+        button.setInsetTop(0);
+        button.setInsetBottom(0);
+        button.setCornerRadius(dp(24));
+        button.setBackgroundTintList(ColorStateList.valueOf(color(R.color.app_surface_variant)));
+        button.setTextColor(color(R.color.app_on_surface));
+        button.setIconTint(ColorStateList.valueOf(color(R.color.app_on_surface)));
+        return button;
     }
 
     private void showHistory() {
-        LinearLayout panel = openList("Lịch sử");
+        leaveForms(HISTORY);
+        LinearLayout panel = screen();
+        panel.addView(label(HISTORY, 26, R.color.app_on_surface, true));
         List<PhoneBook.CallEntry> calls = book.history();
-        if (calls.isEmpty()) panel.addView(label("Chưa có cuộc gọi", 16, MUTED, false));
-        for (PhoneBook.CallEntry entry : calls) {
-            PhoneBook.Contact contact = entry.number.isEmpty() ? null : book.contact(entry.number);
-            String stamp = android.text.format.DateFormat.format("dd/MM HH:mm", entry.time).toString();
-            String detail = (entry.incoming ? "Gọi đến" : "Gọi đi") + " · " + stamp + " · " + entry.status;
-            if (entry.seconds > 0) detail += " · " + entry.seconds + " giây";
-            addPerson(panel, contact, entry.number, detail,
-                    entry.number.isEmpty() ? null : () -> callNumber(entry.number));
-        }
+        if (calls.isEmpty()) panel.addView(label("Chưa có cuộc gọi", 18, R.color.app_on_surface_variant, false));
+        for (PhoneBook.CallEntry entry : calls) addCall(panel, entry);
     }
 
-    private void addPerson(LinearLayout panel, PhoneBook.Contact contact, String number,
-                           String detail, Runnable onClick) {
+    private void addCall(LinearLayout panel, PhoneBook.CallEntry entry) {
+        boolean missed = entry.incoming && entry.seconds == 0
+                && ("Không kết nối".equals(entry.status) || entry.status.startsWith("Gọi nhỡ"));
+        String kind = missed ? "Gọi nhỡ" : entry.incoming ? "Gọi đến" : "Gọi đi";
+        int tone = missed ? R.color.call_red : entry.incoming ? R.color.call_green : R.color.app_primary;
+        int icon = missed ? R.drawable.ic_call_missed
+                : entry.incoming ? R.drawable.ic_call_received : R.drawable.ic_call_made;
+        PhoneBook.Contact contact = entry.number.isEmpty() ? null : book.contact(entry.number);
+        String title = contact != null ? contact.name : entry.number.isEmpty() ? "Máy lẻ nội bộ" : entry.number;
+        String detail = android.text.format.DateFormat.format("dd/MM HH:mm", entry.time).toString();
+        // "Đã kết nối" và trạng thái nhỡ thông thường đã thể hiện qua loại cuộc gọi.
+        if (!"Đã kết nối".equals(entry.status) && !(missed && "Không kết nối".equals(entry.status))) {
+            detail += " · " + entry.status;
+        }
+        if (entry.seconds > 0) detail += " · " + entry.seconds + " giây";
+
         LinearLayout band = row();
-        band.setPadding(dp(10), dp(8), dp(10), dp(8));
-        band.setBackground(surface(KEY, 20));
-        LinearLayout.LayoutParams rowSize = new LinearLayout.LayoutParams(-1, -2);
-        rowSize.topMargin = dp(8);
-        panel.addView(band, rowSize);
-        ImageView image = new ImageView(this);
-        setAvatar(image, contact == null ? "" : contact.avatar);
-        band.addView(image, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        LinearLayout text = new LinearLayout(this);
-        text.setOrientation(LinearLayout.VERTICAL);
-        text.setPadding(dp(12), 0, 0, 0);
-        String title = contact != null ? contact.name : number.isEmpty() ? "Máy lẻ nội bộ" : number;
-        text.addView(label(title, 19, INK, true));
-        text.addView(label(detail, 13, MUTED, false));
+        band.setPadding(dp(14), dp(12), dp(14), dp(12));
+        band.setMinimumHeight(dp(76));
+        band.setBackground(surface(R.color.app_surface, 20));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(icon);
+        mark.setImageTintList(ColorStateList.valueOf(color(tone)));
+        band.addView(mark, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        LinearLayout text = column();
+        text.setPadding(dp(14), 0, 0, 0);
+        text.addView(label(title, 19, missed ? R.color.call_red : R.color.app_on_surface, true));
+        text.addView(label(kind, 15, tone, true));
+        text.addView(label(detail, 14, R.color.app_on_surface_variant, false));
         band.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
-        if (onClick != null) band.setOnClickListener(view -> onClick.run());
-    }
-
-    private void setAvatar(ImageView image, String uri) {
-        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        GradientDrawable shape = new GradientDrawable();
-        shape.setShape(GradientDrawable.OVAL);
-        shape.setColor(0xff4a637a);
-        image.setBackground(shape);
-        image.setClipToOutline(true);
-        image.setImageResource(android.R.drawable.ic_menu_myplaces);
-        if (uri.isEmpty()) return;
-        try {
-            android.graphics.ImageDecoder.Source source =
-                    android.graphics.ImageDecoder.createSource(getContentResolver(), Uri.parse(uri));
-            image.setImageBitmap(android.graphics.ImageDecoder.decodeBitmap(source, (decoder, info, src) -> {
-                int size = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
-                decoder.setTargetSampleSize(Math.max(1, size / 160));
-            }));
-        } catch (java.io.IOException | SecurityException | IllegalArgumentException ignored) {
-            // The picker provider may no longer grant access to a deleted photo.
-        }
+        band.setContentDescription(kind + ", " + title + ", " + detail);
+        if (!entry.number.isEmpty()) band.setOnClickListener(view -> callNumber(entry.number));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.topMargin = dp(10);
+        panel.addView(band, size);
     }
 
     private void callNumber(String number) {
@@ -313,101 +517,124 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         syncDirectory();
-        if ("Lịch sử".equals(currentTab)) showHistory();
-        else if (settingsPage == SettingsPage.NONE && "Gia đình".equals(currentTab)) showFamily();
+        if (settingsPage == SettingsPage.RELIABILITY) showReliability();
+        else if (HISTORY.equals(currentTab)) showHistory();
+        else if (settingsPage == SettingsPage.NONE && FAMILY.equals(currentTab)) showFamily();
     }
 
     @Override protected void onDestroy() {
         if (chat != null) chat.close();
+        handler.removeCallbacksAndMessages(null);
+        presenceExecutor.shutdown();
         book.close();
         super.onDestroy();
     }
 
-    private void showSettings() {
-        settingsPage = SettingsPage.ROOT;
+    private void openSettingsPage(SettingsPage page) {
+        settingsPage = page;
         currentTab = "";
-        LinearLayout panel = screen(BACKGROUND);
-        TextView back = action("‹  Gia đình", 16, INK, KEY, 20);
-        back.setOnClickListener(view -> showFamily());
-        panel.addView(back, new LinearLayout.LayoutParams(dp(126), dp(46)));
-        panel.addView(label("Cài đặt", 28, INK, true), new LinearLayout.LayoutParams(-1, dp(64)));
-        TextView account = action("Tài khoản", 17, INK, KEY, 20);
-        account.setOnClickListener(view -> showAccountSettings());
-        panel.addView(account, new LinearLayout.LayoutParams(-1, dp(56)));
-        if (Build.VERSION.SDK_INT >= 34) {
-            Button fullscreen = new Button(this);
-            fullscreen.setText("Cuộc gọi toàn màn hình");
-            fullscreen.setOnClickListener(view -> startActivity(new Intent(
-                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                    Uri.parse("package:" + getPackageName()))));
-            panel.addView(fullscreen);
-        }
-        Button directory = new Button(this);
-        directory.setText("Đồng bộ danh bạ");
-        directory.setOnClickListener(view -> showDirectorySettings());
-        panel.addView(directory);
-        TextView ringtones = action("Nhạc chuông và rung", 17, INK, KEY, 20);
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(56));
-        size.topMargin = dp(10);
-        panel.addView(ringtones, size);
-        ringtones.setOnClickListener(view -> {
+        status = null;
+        pushStatus = null;
+    }
+
+    private void showSettings() {
+        openSettingsPage(SettingsPage.ROOT);
+        LinearLayout panel = screen();
+        panel.addView(button("‹ Gia đình", false, this::showFamily), wrap());
+        panel.addView(label("Cài đặt", 26, R.color.app_on_surface, true));
+        panel.addView(button("Tài khoản", true, this::showAccountSettings), block());
+        panel.addView(button("Đồng bộ danh bạ", true, this::showDirectorySettings), block());
+        panel.addView(button("Nhận cuộc gọi ổn định", true, this::showReliability), block());
+        panel.addView(button("Nhạc chuông và rung", true, () -> {
             CallAlerts.createChannel(this);
             startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
                     .putExtra(Settings.EXTRA_CHANNEL_ID, CallAlerts.CHANNEL));
-        });
+        }), block());
+    }
+
+    private void showReliability() {
+        openSettingsPage(SettingsPage.RELIABILITY);
+        LinearLayout panel = screen();
+        panel.addView(button("‹ Cài đặt", false, this::showSettings), wrap());
+        panel.addView(label("Nhận cuộc gọi ổn định", 24, R.color.app_on_surface, true));
+        step(panel, "Thông báo: " + (Reliability.notificationsAllowed(this) ? "đã bật" : "ĐANG TẮT, sẽ không có chuông"),
+                "Mở cài đặt thông báo", () -> Reliability.openNotifications(this));
+        if (Build.VERSION.SDK_INT >= 34) {
+            step(panel, "Màn hình gọi toàn màn hình: "
+                            + (Reliability.fullScreenAllowed(this) ? "đã cho phép"
+                            : "CHƯA cho phép, khi khóa máy chỉ hiện thông báo"),
+                    "Cuộc gọi toàn màn hình", () -> Reliability.openFullScreen(this));
+        }
+        step(panel, "Pin: " + (Reliability.batteryUnrestricted(this) ? "không bị hạn chế"
+                        : "đang tối ưu pin, máy có thể ngắt ứng dụng khi ngủ. Chọn Call Gia đình và bỏ tối ưu."),
+                "Cài đặt tối ưu pin", () -> Reliability.openBattery(this));
+        if (Reliability.xiaomi()) {
+            step(panel, "Xiaomi: bật Tự khởi động cho Call Gia đình. Ứng dụng không đọc được trạng thái mục này.",
+                    "Mở Tự khởi động", () -> Reliability.openAutostart(this));
+            step(panel, "Xiaomi: trong Quyền khác, bật Hiển thị trên màn hình khóa và Mở cửa sổ khi chạy nền."
+                            + " Trong Tiết kiệm pin, chọn Không hạn chế.",
+                    "Mở quyền khác", () -> Reliability.openXiaomiPermissions(this));
+        }
+    }
+
+    private void step(LinearLayout panel, String text, String action, Runnable run) {
+        TextView note = label(text, 16, R.color.app_on_surface, false);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.topMargin = dp(18);
+        panel.addView(note, size);
+        panel.addView(button(action, true, run), block());
     }
 
     private void showDirectorySettings() {
-        settingsPage = SettingsPage.DIRECTORY;
-        currentTab = "";
+        openSettingsPage(SettingsPage.DIRECTORY);
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
-        LinearLayout form = screen(BACKGROUND);
-        Button back = new Button(this);
-        back.setText("‹ Cài đặt");
-        back.setOnClickListener(view -> showSettings());
-        form.addView(back);
-        form.addView(label("Đồng bộ danh bạ", 26, INK, true));
-        EditText address = directoryField(form, "Địa chỉ HTTPS danh bạ", InputType.TYPE_TEXT_VARIATION_URI);
+        LinearLayout form = screen();
+        form.addView(button("‹ Cài đặt", false, this::showSettings), wrap());
+        form.addView(label("Đồng bộ danh bạ", 26, R.color.app_on_surface, true));
+        EditText address = field(form, "Địa chỉ HTTPS danh bạ", InputType.TYPE_TEXT_VARIATION_URI);
         address.setId(R.id.directory_address);
         address.setText(preferences.getString(DirectorySync.URL_KEY, "https://danhba.vietphuong.io.vn"));
-        EditText code = directoryField(form, "Mã đồng bộ", InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText code = field(form, "Mã đồng bộ", InputType.TYPE_TEXT_VARIATION_PASSWORD);
         code.setId(R.id.directory_code);
         code.setText(preferences.getString(DirectorySync.TOKEN_KEY, ""));
-        Button save = new Button(this);
-        save.setText("Lưu và đồng bộ");
-        form.addView(save);
-        directoryStatus = label("", 15, MUTED, false);
-        form.addView(directoryStatus);
-        save.setOnClickListener(view -> {
+        TextView[] result = new TextView[1];
+        form.addView(button("Lưu và đồng bộ", true, () -> {
             String endpoint = address.getText().toString().trim();
             String token = code.getText().toString().trim();
             if (preferences.getString("extension", "").isEmpty()) {
-                directoryStatus.setText("Cài tài khoản máy lẻ trước khi đồng bộ.");
+                result[0].setText("Cài tài khoản máy lẻ trước khi đồng bộ.");
                 return;
             }
             if (!DirectorySync.validEndpoint(endpoint) || !token.matches("[A-Za-z0-9_-]{43}")) {
-                directoryStatus.setText("Nhập địa chỉ HTTPS và mã trong trang quản lý danh bạ.");
+                result[0].setText("Nhập địa chỉ HTTPS và mã trong trang quản lý danh bạ.");
                 return;
             }
             if (!endpoint.equals(preferences.getString(DirectorySync.URL_KEY, ""))
                     || !token.equals(preferences.getString(DirectorySync.TOKEN_KEY, ""))) {
-                book.replaceContacts(java.util.Collections.emptyList());
+                DeviceSync.Config old = DeviceSync.config(this);
+                book.replaceContacts(Collections.emptyList());
                 preferences.edit().putString(DirectorySync.URL_KEY, endpoint)
                         .putString(DirectorySync.TOKEN_KEY, token).remove(DirectorySync.TAG_KEY).apply();
+                DeviceSync.release(this, old);
             }
+            DeviceWorker.schedule(getApplicationContext());
             syncDirectory();
-        });
+        }), block());
+        directoryStatus = label("", 16, R.color.app_on_surface_variant, false);
+        result[0] = directoryStatus;
+        form.addView(directoryStatus);
     }
 
-    private EditText directoryField(LinearLayout form, String hint, int variation) {
+    private EditText field(LinearLayout form, String hint, int variation) {
         EditText field = new EditText(this);
         field.setSingleLine(true);
-        field.setTextColor(INK);
-        field.setHintTextColor(MUTED);
+        field.setMinHeight(dp(52));
+        field.setTextColor(color(R.color.app_on_surface));
+        field.setHintTextColor(color(R.color.app_on_surface_variant));
         field.setHint(hint);
         field.setInputType(InputType.TYPE_CLASS_TEXT | variation);
-        form.addView(field);
+        form.addView(field, block());
         return field;
     }
 
@@ -446,69 +673,81 @@ public class MainActivity extends Activity {
         }
 
         if (snapshot != null || denied) {
-            book.replaceContacts(denied ? java.util.Collections.emptyList() : snapshot.contacts);
+            book.replaceContacts(denied ? Collections.emptyList() : snapshot.contacts);
             preferences.edit().putString(DirectorySync.TAG_KEY, denied ? "" : snapshot.tag).apply();
-            if ("Gia đình".equals(currentTab)) showFamily();
-            else if ("Danh bạ".equals(currentTab)) showContacts();
+            if (FAMILY.equals(currentTab)) showFamily();
         }
         if (directoryStatus != null) directoryStatus.setText(success
                 ? "Đã đồng bộ danh bạ." : denied ? "Mã đồng bộ đã hết hiệu lực hoặc sai máy lẻ."
                 : "Chưa đồng bộ được. App vẫn dùng danh bạ đã lưu.");
+        if (success) registerDevice();
+    }
+
+    /** Đăng ký Push token với danh bạ và báo kết quả nếu đang ở trang đồng bộ. */
+    private void registerDevice() {
+        android.content.Context context = getApplicationContext();
+        DeviceSync.QUEUE.execute(() -> {
+            DeviceSync.Result result = DeviceSync.register(context, false);
+            if (result == DeviceSync.Result.RETRY) DeviceWorker.retryRegistration(context);
+            handler.post(() -> {
+                if (directoryStatus == null || FirebaseApp.getApps(this).isEmpty()) return;
+                directoryStatus.setText("Đã đồng bộ danh bạ.\n" + (result == DeviceSync.Result.OK
+                        ? "Máy đã đăng ký nhận cuộc gọi."
+                        : result == DeviceSync.Result.MISSING
+                        ? "Máy chủ danh bạ bản cũ: vào Tài khoản, sao chép mã thiết bị và dán vào push_token."
+                        : result == DeviceSync.Result.RETRY
+                        ? "Chưa đăng ký được nhận cuộc gọi, ứng dụng sẽ tự thử lại."
+                        : "Máy chủ từ chối đăng ký nhận cuộc gọi. Kiểm tra mã đồng bộ."));
+            });
+        });
     }
 
     private void showAccountSettings() {
-        settingsPage = SettingsPage.ACCOUNT;
-        currentTab = "";
+        openSettingsPage(SettingsPage.ACCOUNT);
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
-        LinearLayout form = screen(0xfff4f7fa);
-        TextView back = action("‹  Cài đặt", 16, BACKGROUND, 0xffdde8ef, 20);
-        back.setOnClickListener(view -> showSettings());
-        form.addView(back, new LinearLayout.LayoutParams(dp(126), dp(46)));
-        TextView heading = label("Tài khoản", 27, BACKGROUND, true);
-        LinearLayout.LayoutParams headingLayout = new LinearLayout.LayoutParams(-1, -2);
-        headingLayout.topMargin = dp(18);
-        headingLayout.bottomMargin = dp(12);
-        form.addView(heading, headingLayout);
+        LinearLayout form = screen();
+        form.addView(button("‹ Cài đặt", false, this::showSettings), wrap());
+        form.addView(label("Tài khoản", 26, R.color.app_on_surface, true));
         for (int i = 0; i < KEYS.length; i++) {
             EditText field = new EditText(this);
             field.setSingleLine(true);
+            field.setMinHeight(dp(52));
+            field.setTextColor(color(R.color.app_on_surface));
             field.setId(ACCOUNT_FIELD_IDS[i]);
             String fallback = i == 0 ? "sip.vietphuong.io.vn" : "";
             field.setText(preferences.getString(KEYS[i], fallback));
             if (i == 2) field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
             fields[i] = field;
-            TextView fieldLabel = label(LABELS[i], 14, 0xff374755, true);
+            TextView fieldLabel = label(LABELS[i], 15, R.color.app_on_surface_variant, true);
             fieldLabel.setLabelFor(field.getId());
             if (i < 3 || BuildConfig.FIREBASE_API_KEY.isEmpty()) {
                 form.addView(fieldLabel);
                 form.addView(field);
             }
         }
-        secureTransport = new Switch(this);
+        secureTransport = new MaterialSwitch(this);
         secureTransport.setId(R.id.account_secure_transport);
         secureTransport.setText("Kết nối Internet (TLS + SRTP)");
+        secureTransport.setTextSize(16);
+        secureTransport.setMinHeight(dp(52));
         secureTransport.setChecked(preferences.getBoolean("sip_tls", !preferences.contains("host")));
-        form.addView(secureTransport);
-        Button save = new Button(this);
-        save.setText("Lưu và sao chép mã thiết bị");
-        save.setOnClickListener(view -> save(preferences));
-        form.addView(save);
-        status = label("", 15, BACKGROUND, false);
+        form.addView(secureTransport, block());
+        form.addView(button("Lưu tài khoản", true, () -> save(preferences)), block());
+        form.addView(button("Sao chép mã thiết bị", false, this::copyDeviceToken), block());
+        status = label("", 16, R.color.app_on_surface, false);
         form.addView(status);
-        pushStatus = label("", 14, 0xff46576a, false);
+        pushStatus = label("", 14, R.color.app_on_surface_variant, false);
         form.addView(pushStatus);
         refreshPushStatus();
     }
 
-    private LinearLayout screen(int color) {
+    private LinearLayout screen() {
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(color);
         scroll.setFillViewport(true);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(22), dp(14), dp(22), dp(24));
+        LinearLayout content = column();
+        content.setPadding(dp(18), dp(8), dp(18), dp(24));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        showContent(scroll, color);
+        showContent(scroll);
         return content;
     }
 
@@ -518,28 +757,53 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    private TextView label(String text, int size, int color, boolean bold) {
+    private LinearLayout column() {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        return column;
+    }
+
+    private TextView label(String text, int size, int colorResource, boolean bold) {
         TextView label = new TextView(this);
         label.setText(text);
         label.setTextSize(size);
-        label.setTextColor(color);
+        label.setTextColor(color(colorResource));
         label.setGravity(Gravity.CENTER_VERTICAL);
         if (bold) label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         return label;
     }
 
-    private TextView action(String text, int size, int color, int background, int radius) {
-        TextView button = label(text, size, color, true);
-        button.setGravity(Gravity.CENTER);
-        button.setBackground(surface(background, radius));
+    private MaterialButton button(String text, boolean filled, Runnable action) {
+        MaterialButton button = new MaterialButton(this, null, filled
+                ? com.google.android.material.R.attr.materialButtonStyle
+                : com.google.android.material.R.attr.materialButtonOutlinedStyle);
+        button.setText(text);
+        button.setTextSize(17);
+        button.setMinHeight(dp(56));
+        button.setCornerRadius(dp(20));
+        button.setOnClickListener(view -> action.run());
         return button;
     }
 
-    private RippleDrawable surface(int color, int radius) {
+    private static LinearLayout.LayoutParams wrap() {
+        return new LinearLayout.LayoutParams(-2, -2);
+    }
+
+    private LinearLayout.LayoutParams block() {
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.topMargin = dp(8);
+        return size;
+    }
+
+    private RippleDrawable surface(int colorResource, int radius) {
         GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
+        shape.setColor(color(colorResource));
         shape.setCornerRadius(dp(radius));
         return new RippleDrawable(ColorStateList.valueOf(0x387d9aaa), shape, null);
+    }
+
+    private int color(int resource) {
+        return getColor(resource);
     }
 
     private int dp(int value) {
@@ -585,14 +849,19 @@ public class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         started = true;
+        presenceUnavailable = false;
         SipIndicator.observe(this::refreshSipStatus);
-        if (chat != null) chat.setActive("Chat".equals(currentTab));
+        if (chat != null) chat.setActive(CHAT.equals(currentTab));
         getSharedPreferences(PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(pushListener);
         refreshPushStatus();
+        schedulePresence(0);
+        handler.post(badgeTick);
     }
 
     @Override protected void onStop() {
         started = false;
+        handler.removeCallbacks(pollPresence);
+        handler.removeCallbacks(badgeTick);
         SipIndicator.observe(null);
         if (chat != null) chat.setActive(false);
         getSharedPreferences(PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(pushListener);
@@ -611,9 +880,8 @@ public class MainActivity extends Activity {
         if (tls) {
             return host.matches("(?i)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}");
         }
-        if (!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) return false;
-        for (String part : host.split("\\.")) if (Integer.parseInt(part) > 255) return false;
-        return true;
+        // Không mã hóa chỉ dùng với địa chỉ mạng nội bộ.
+        return NetworkStatus.privateAddress(host);
     }
 
     private void save(SharedPreferences preferences) {
@@ -641,15 +909,32 @@ public class MainActivity extends Activity {
             status.setText("Đã kết nối dự án Firebase khác. Xóa dữ liệu app trước khi đổi dự án.");
             return;
         }
+        DeviceSync.Config old = DeviceSync.config(this);
+        boolean changedExtension = !values[1].equals(preferences.getString("extension", ""));
         SharedPreferences.Editor editor = preferences.edit();
-        if (!values[1].equals(preferences.getString("extension", ""))) {
+        if (changedExtension) {
             editor.remove(DirectorySync.TOKEN_KEY).remove(DirectorySync.TAG_KEY);
-            book.replaceContacts(java.util.Collections.emptyList());
+            book.replaceContacts(Collections.emptyList());
         }
         for (int i = 0; i < KEYS.length; i++) editor.putString(KEYS[i], values[i]);
         editor.putBoolean("sip_tls", secureTransport.isChecked());
         editor.apply();
+        if (changedExtension) DeviceSync.release(this, old);
         if (FirebaseApp.getApps(this).isEmpty()) FirebaseApp.initializeApp(this, options);
+        if (DeviceSync.config(this) != null) {
+            DeviceSync.registerAsync(this);
+            status.setText("Đã lưu. Máy tự đăng ký nhận cuộc gọi qua danh bạ.");
+        } else {
+            status.setText("Đã lưu. Mở Đồng bộ danh bạ và nhập mã đồng bộ để nhận cuộc gọi.");
+        }
+    }
+
+    /** Chỉ cần cho máy chủ cũ chưa nhận đăng ký tự động. */
+    private void copyDeviceToken() {
+        if (FirebaseApp.getApps(this).isEmpty()) {
+            status.setText("Lưu tài khoản trước khi lấy mã thiết bị.");
+            return;
+        }
         status.setText("Đang lấy mã thiết bị…");
         TextView saveStatus = status;
         FirebaseMessaging.getInstance().getToken().addOnCompleteListener(this, task -> {
@@ -659,7 +944,7 @@ public class MainActivity extends Activity {
             }
             getSystemService(ClipboardManager.class).setPrimaryClip(
                     ClipData.newPlainText("VoIP FCM token", task.getResult()));
-            saveStatus.setText("Đã sao chép mã thiết bị. Dán vào push_device_token trên HAOS.");
+            saveStatus.setText("Đã sao chép mã thiết bị. Dán vào push_token của máy lẻ này trên HAOS.");
         });
     }
 }

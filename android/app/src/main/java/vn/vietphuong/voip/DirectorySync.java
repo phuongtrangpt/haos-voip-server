@@ -52,20 +52,27 @@ final class DirectorySync {
     static Snapshot load(Context context, String endpoint, String token, String extension, String tag) throws Exception {
         if (!validEndpoint(endpoint)) throw new IOException("Invalid directory origin");
         String base = endpoint.replaceFirst("/$", "");
-        HttpsURLConnection request = connect(base + "/v1/directory", token);
-        request.setRequestProperty("X-Family-Extension", extension);
+        HttpsURLConnection request = null;
         byte[] body;
         String nextTag;
         try {
-            if (!tag.isEmpty()) request.setRequestProperty("If-None-Match", tag);
-            int code = request.getResponseCode();
+            int code;
+            try {
+                request = directory(base, token, extension, tag);
+                code = request.getResponseCode();
+            } catch (IOException first) {
+                // Mạng yếu: thử lại một lần trước khi báo lỗi.
+                if (request != null) request.disconnect();
+                request = directory(base, token, extension, tag);
+                code = request.getResponseCode();
+            }
             if (code == HttpsURLConnection.HTTP_NOT_MODIFIED) return null;
             if (code == 401 || code == 403) throw new AccessDenied();
             if (code != HttpsURLConnection.HTTP_OK) throw new IOException("Directory HTTP " + code);
             nextTag = request.getHeaderField("ETag");
             body = read(request);
         } finally {
-            request.disconnect();
+            if (request != null) request.disconnect();
         }
 
         JSONObject directory = new JSONObject(new String(body, StandardCharsets.UTF_8));
@@ -75,6 +82,8 @@ final class DirectorySync {
         if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Cannot create avatar cache");
         List<PhoneBook.Contact> contacts = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+        Set<String> used = new HashSet<>();
+        boolean complete = true;
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.getJSONObject(i);
             String number = row.getString("number");
@@ -82,10 +91,38 @@ final class DirectorySync {
             String digest = row.getString("avatar");
             if (!number.matches("[1-9][0-9]{2,5}") || !seen.add(number)
                     || name.isEmpty() || name.length() > 100) throw new IOException("Invalid contact");
-            String avatar = digest.isEmpty() ? "" : avatar(folder, base, token, digest);
+            String avatar = "";
+            if (!digest.isEmpty()) {
+                used.add(digest + ".jpg");
+                try {
+                    avatar = avatar(folder, base, token, digest);
+                } catch (IOException error) {
+                    // Một ảnh tải lỗi không được chặn cả danh bạ; lần đồng bộ sau tải lại.
+                    complete = false;
+                }
+            }
             contacts.add(new PhoneBook.Contact(number, name, avatar));
         }
-        return new Snapshot(nextTag == null ? "" : nextTag, contacts);
+        if (complete) prune(folder, used);
+        // Còn thiếu ảnh thì không lưu ETag, nếu không máy chủ sẽ trả 304 và ảnh không bao giờ được tải lại.
+        return new Snapshot(!complete || nextTag == null ? "" : nextTag, contacts);
+    }
+
+    private static HttpsURLConnection directory(String base, String token, String extension, String tag)
+            throws IOException {
+        HttpsURLConnection request = connect(base + "/v1/directory", token);
+        request.setRequestProperty("X-Family-Extension", extension);
+        if (!tag.isEmpty()) request.setRequestProperty("If-None-Match", tag);
+        return request;
+    }
+
+    /** Xóa ảnh cũ không còn liên hệ nào dùng. */
+    private static void prune(File folder, Set<String> used) {
+        File[] files = folder.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (file.getName().endsWith(".jpg") && !used.contains(file.getName())) file.delete();
+        }
     }
 
     private static String avatar(File folder, String base, String token, String digest) throws Exception {
@@ -122,8 +159,8 @@ final class DirectorySync {
     private static HttpsURLConnection connect(String address, String token) throws IOException {
         HttpsURLConnection request = (HttpsURLConnection) new URL(address).openConnection();
         request.setInstanceFollowRedirects(false);
-        request.setConnectTimeout(5000);
-        request.setReadTimeout(5000);
+        request.setConnectTimeout(DeviceSync.CONNECT_TIMEOUT_MS);
+        request.setReadTimeout(DeviceSync.READ_TIMEOUT_MS);
         request.setRequestProperty("Authorization", "Bearer " + token);
         return request;
     }

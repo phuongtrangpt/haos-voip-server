@@ -54,6 +54,8 @@ SEGMENTS = [
      ("callee", "PUSH_RECEIVED"), ("callee", "NOTIFICATION_POSTED")),
     ("D2", "Máy nhận: nhận push → màn hình cuộc gọi hiện ra",
      ("callee", "PUSH_RECEIVED"), ("callee", "CALL_SCREEN_OPENED")),
+    ("E0", "Máy nhận: nhận push → đăng ký SIP xong (kết nối sẵn khi đổ chuông)",
+     ("callee", "PUSH_RECEIVED"), ("callee", "SIP_REGISTERED")),
     ("E1", "Máy nhận: mở màn hình → Core SIP khởi động xong",
      ("callee", "ONCREATE_ENTERED"), ("callee", "SIP_CORE_STARTED")),
     ("E2", "Máy nhận: Core khởi động → đăng ký SIP xong",
@@ -176,6 +178,9 @@ def analyze(server_path, caller_path=None, callee_path=None, year=None, utc_offs
         events = sorted(info["events"], key=lambda event: event.ts)
         route = first(events, "ROUTE_ENTERED")
         if route is None:
+            continue
+        # Cuộc gọi thẳng (máy không dùng Push) chỉ có ROUTE_ENTERED, không cần đo độ trễ đánh thức.
+        if not any(event.name in ("PUSH_RESULT", "REGISTRATION_SEEN") for event in events):
             continue
         notes, detail = [], ""
         push = first(events, "PUSH_RESULT")

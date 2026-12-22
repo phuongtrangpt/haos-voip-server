@@ -1,5 +1,5 @@
 name: Call Gia đình - Danh bạ
-version: "0.2.0"
+version: "0.3.0"
 slug: family_directory
 description: Quản lý và đồng bộ danh bạ Call Gia đình
 arch:
@@ -16,3 +16,9 @@ ports:
   8100/tcp: 8100
 ports_description:
   8100/tcp: API đồng bộ danh bạ Android
+options:
+  internal_secret: ""
+  voip_url: "http://172.30.32.1:8200"
+schema:
+  internal_secret: password?
+  voip_url: str?

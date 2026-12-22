@@ -51,7 +51,7 @@
 {% for contact in contacts %}
 {% set selected = memberships.get(contact.number, []) %}
 <details name="member">
-  <summary><strong>{{ contact.name }}</strong><span>{{ contact.number }} · {% for group in groups if group.id in selected %}{{ group.name }}{% if not loop.last %}, {% endif %}{% endfor %}</span></summary>
+  <summary><strong>{{ contact.name }}</strong><span>{{ contact.number }} · {% for group in groups if group.id in selected %}{{ group.name }}{% if not loop.last %}, {% endif %}{% endfor %} · {% if contact.push %}Đã đăng ký push{% else %}Chưa đăng ký push{% endif %}</span></summary>
   <div class="profile">
     {% if contact.digest %}<img src="avatar/{{ contact.digest }}" alt="Ảnh của {{ contact.name }}" loading="lazy">{% endif %}
     <form method="post" action="./" enctype="multipart/form-data">

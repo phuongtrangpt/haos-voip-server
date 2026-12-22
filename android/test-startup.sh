@@ -2,10 +2,11 @@
 set -euo pipefail
 package=vn.vietphuong.voip
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'adb shell cmd uimode night no >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 adb install -g android/app/build/outputs/apk/debug/app-debug.apk
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
+adb shell cmd uimode night no >/dev/null
 adb logcat -c
 
 snapshot() {
@@ -38,6 +39,19 @@ wait_node() {
     return 1
 }
 
+# Màn hình nhỏ có thể phải cuộn mới thấy phần tử.
+scroll_to_node() {
+    local width height
+    read -r width height <<< "$(adb shell wm size | tail -1 | grep -o '[0-9]*x[0-9]*' | tr 'x' ' ')"
+    for attempt in {1..6}; do
+        if snapshot && find_node "$1"; then return 0; fi
+        adb shell input swipe $((width/2)) $((height*6/10)) $((width/2)) $((height*3/10)) 300
+    done
+    echo "Missing UI element after scrolling: $1" >&2
+    adb logcat -d AndroidRuntime:E '*:S' >&2
+    return 1
+}
+
 assert_contact_card_shape() {
     wait_node "Gọi Máy bàn, máy lẻ 102" >/dev/null
     python3 - "$work/screen.xml" <<'PYTHON'
@@ -59,20 +73,32 @@ tap_node() {
     adb shell input tap "$x" "$y"
 }
 
+tap_scrolled_node() {
+    local point
+    point=$(scroll_to_node "$1")
+    read -r x y <<< "$point"
+    adb shell input tap "$x" "$y"
+}
+
 start_app() {
     adb shell am start -W -n "$package/.MainActivity" >/dev/null
 }
 
-echo "Verify the navigation position across tabs"
+echo "Verify the three tabs and the top bar"
 start_app
 wait_node "Call Gia đình" >/dev/null
+wait_node "Chưa có liên hệ" >/dev/null
+wait_node "Gia đình" >/dev/null
+wait_node "Bàn phím số" >/dev/null
 nav_before=$(wait_node "Lịch sử")
 tap_node "Chat"
 wait_node "Chưa có đoạn chat" >/dev/null
 test "$(wait_node "Lịch sử")" = "$nav_before"
-tap_node "Danh bạ"
-wait_node "Chưa có liên hệ" >/dev/null
+tap_node "Bàn phím số"
+wait_node "Xóa số" >/dev/null
 test "$(wait_node "Lịch sử")" = "$nav_before"
+tap_node "Lịch sử"
+wait_node "Chưa có cuộc gọi" >/dev/null
 tap_node "Gia đình"
 wait_node "Call Gia đình" >/dev/null
 
@@ -90,9 +116,9 @@ wait_node "https://danhba.vietphuong.io.vn.test" >/dev/null
 adb shell cmd uimode night no >/dev/null
 tap_node "‹ Cài đặt"
 tap_node "Tài khoản"
-wait_node "Lưu và sao chép mã thiết bị" >/dev/null
+scroll_to_node "Lưu tài khoản" >/dev/null
 adb shell cmd uimode night yes >/dev/null
-wait_node "Lưu và sao chép mã thiết bị" >/dev/null
+scroll_to_node "Lưu tài khoản" >/dev/null
 adb shell cmd uimode night no >/dev/null
 tap_node "Gia đình"
 
@@ -111,6 +137,10 @@ with closing(sqlite3.connect(sys.argv[1])) as db, db:
     db.execute("INSERT INTO contacts VALUES (?, ?, ?)", ("102", "Máy bàn", ""))
     db.execute("INSERT INTO messages (id, peer, incoming, time, body, status) VALUES (?, ?, ?, ?, ?, ?)",
                ("smoke-test", "102", 1, 1700000000000, "Chào cả nhà!", "sent"))
+    db.execute("INSERT INTO calls (number, incoming, time, seconds, status) VALUES (?, ?, ?, ?, ?)",
+               ("102", 1, 1700000000000, 0, "Không kết nối"))
+    db.execute("INSERT INTO calls (number, incoming, time, seconds, status) VALUES (?, ?, ?, ?, ?)",
+               ("102", 0, 1699999000000, 12, "Đã kết nối"))
 PY
 adb shell -T "run-as $package rm -f databases/phonebook.db-wal databases/phonebook.db-shm"
 adb shell -T "run-as $package sh -c 'cat > databases/phonebook.db'" < "$work/phonebook.db"
@@ -132,10 +162,29 @@ settings = ET.parse(sys.argv[1])
 assert settings.find("./int[@name='family_grid_capacity']").get("value") == "12"
 PYTHON
 adb shell input keyevent KEYCODE_BACK
+
+for night in no yes; do
+    echo "Verify family, keypad and history (night=$night)"
+    adb shell cmd uimode night "$night" >/dev/null
+    tap_node "Gia đình"
+    assert_contact_card_shape
+    tap_node "Bàn phím số"
+    wait_node "Xóa số" >/dev/null
+    for digit in 1 0 2; do tap_scrolled_node "$digit"; done
+    wait_node "Máy bàn" >/dev/null
+    # Xóa hết để vòng sau bắt đầu từ số trống.
+    for digit in 1 2 3; do tap_scrolled_node "Xóa số"; done
+    tap_node "Lịch sử"
+    wait_node "Gọi nhỡ" >/dev/null
+    wait_node "Gọi đi" >/dev/null
+done
+adb shell cmd uimode night no >/dev/null
+
+tap_node "Gia đình"
 tap_node "Chat"
 tap_node "Máy bàn · 102"
 wait_node "Chào cả nhà!" >/dev/null
 tap_node "Gia đình"
 tap_node "Chat"
 wait_node "Chào cả nhà!" >/dev/null
-echo "PASS: contact grid, saved layout, fixed tabs and persisted chat"
+echo "PASS: three tabs, contact grid, keypad, history, saved layout and persisted chat"

@@ -103,6 +103,11 @@ final class PhoneBook extends SQLiteOpenHelper {
                 + " ORDER BY time DESC, rowid DESC", null);
     }
 
+    Cursor incomingSince(long time) {
+        return getReadableDatabase().rawQuery("SELECT peer, time FROM messages WHERE incoming = 1 AND time > ?",
+                new String[]{Long.toString(time)});
+    }
+
     List<Contact> contacts() {
         List<Contact> contacts = new ArrayList<>();
         try (Cursor rows = getReadableDatabase().rawQuery(

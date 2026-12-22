@@ -4,24 +4,23 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="4dp"
-    app:cardCornerRadius="18dp"
-    app:cardElevation="0dp"
-    app:strokeWidth="0dp"
-    app:rippleColor="#50E8BDFF">
+    android:layout_margin="5dp"
+    app:cardBackgroundColor="@color/app_surface"
+    app:cardCornerRadius="20dp"
+    app:cardElevation="1dp"
+    app:strokeWidth="0dp">
 
-    <FrameLayout
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@drawable/family_card_clip"
-        android:clipToOutline="true">
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:padding="8dp">
 
-        <vn.vietphuong.voip.SquarePortrait
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_gravity="top"
-            android:background="@drawable/family_card_clip"
-            android:clipToOutline="true">
+            android:layout_height="0dp"
+            android:layout_weight="1">
 
             <TextView
                 android:id="@+id/family_initial"
@@ -29,8 +28,8 @@
                 android:layout_height="match_parent"
                 android:gravity="center"
                 android:importantForAccessibility="no"
-                android:textColor="#FFFFFF"
-                android:textSize="38sp"
+                android:textColor="@color/app_on_primary_container"
+                android:textSize="34sp"
                 android:textStyle="bold" />
 
             <com.google.android.material.imageview.ShapeableImageView
@@ -39,31 +38,47 @@
                 android:layout_height="match_parent"
                 android:importantForAccessibility="no"
                 android:scaleType="centerCrop" />
-        </vn.vietphuong.voip.SquarePortrait>
+        </FrameLayout>
 
         <TextView
             android:id="@+id/family_name"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="bottom"
-            android:background="@drawable/family_card_scrim"
             android:ellipsize="end"
             android:gravity="center"
+            android:importantForAccessibility="no"
             android:maxLines="1"
-            android:paddingStart="8dp"
-            android:paddingTop="11dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="8dp"
-            android:shadowColor="#F8CA69"
-            android:shadowRadius="3"
-            android:textColor="#FFF8E9"
-            android:textSize="16sp"
+            android:paddingTop="4dp"
+            android:textColor="@color/app_on_surface"
+            android:textSize="18sp"
             android:textStyle="bold" />
 
-        <vn.vietphuong.voip.FamilyCardGlow
-            android:id="@+id/family_glow"
+        <TextView
+            android:id="@+id/family_presence"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:drawablePadding="6dp"
+            android:gravity="center"
+            android:importantForAccessibility="no"
+            android:maxLines="2"
+            android:textColor="@color/app_on_surface_variant"
+            android:textSize="12sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/family_call"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:importantForAccessibility="no" />
-    </FrameLayout>
+            android:layout_height="52dp"
+            android:layout_marginTop="4dp"
+            android:importantForAccessibility="no"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="Gọi"
+            android:textColor="@color/on_call_green"
+            android:textSize="18sp"
+            app:backgroundTint="@color/call_green"
+            app:cornerRadius="16dp"
+            app:icon="@drawable/ic_call"
+            app:iconGravity="textStart"
+            app:iconTint="@color/on_call_green" />
+    </LinearLayout>
 </vn.vietphuong.voip.FamilyCard>

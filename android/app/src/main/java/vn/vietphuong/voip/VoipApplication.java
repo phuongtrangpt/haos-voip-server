@@ -1,11 +1,34 @@
 package vn.vietphuong.voip;
 
+import android.app.Activity;
 import android.app.Application;
 import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-public class VoipApplication extends Application {
+public class VoipApplication extends Application implements Application.ActivityLifecycleCallbacks {
+    private static final long HEARTBEAT_MS = 30_000;
+    private static volatile boolean foreground;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService heartbeats = Executors.newSingleThreadExecutor();
+    private int started;
+    private boolean serverMissing;
+    private final Runnable beat = new Runnable() {
+        @Override public void run() {
+            send(true);
+            handler.postDelayed(this, HEARTBEAT_MS);
+        }
+    };
+
+    static boolean isForeground() {
+        return foreground;
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         SharedPreferences preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
@@ -22,5 +45,50 @@ public class VoipApplication extends Application {
                 android.util.Log.w("VoipApplication", "Firebase startup failed: " + error.getClass().getSimpleName());
             }
         }
+        registerActivityLifecycleCallbacks(this);
+        // Lên lịch ngoài luồng chính để không làm chậm lúc Push đánh thức ứng dụng.
+        heartbeats.execute(() -> {
+            if (DeviceSync.config(this) != null) DeviceWorker.schedule(this);
+        });
+    }
+
+    private void send(boolean isForeground) {
+        if (serverMissing) return;
+        heartbeats.execute(() -> {
+            // Máy chủ cũ trả 404: ngừng gửi cho tới lần mở ứng dụng sau.
+            if (DeviceSync.heartbeat(this, isForeground) == DeviceSync.Result.MISSING) {
+                handler.post(() -> serverMissing = true);
+            }
+        });
+    }
+
+    @Override public void onActivityStarted(Activity activity) {
+        if (++started == 1 && !foreground) {
+            foreground = true;
+            serverMissing = false;
+            handler.post(beat);
+        }
+    }
+
+    @Override public void onActivityStopped(Activity activity) {
+        if (--started > 0 || activity.isChangingConfigurations()) return;
+        foreground = false;
+        handler.removeCallbacks(beat);
+        send(false);
+    }
+
+    @Override public void onActivityCreated(Activity activity, Bundle state) {
+    }
+
+    @Override public void onActivityResumed(Activity activity) {
+    }
+
+    @Override public void onActivityPaused(Activity activity) {
+    }
+
+    @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {
+    }
+
+    @Override public void onActivityDestroyed(Activity activity) {
     }
 }

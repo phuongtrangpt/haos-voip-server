@@ -9,4 +9,7 @@
     <item name="account_firebase_app" type="id" />
     <item name="account_firebase_key" type="id" />
     <item name="account_secure_transport" type="id" />
+    <item name="nav_family" type="id" />
+    <item name="nav_keypad" type="id" />
+    <item name="nav_history" type="id" />
 </resources>

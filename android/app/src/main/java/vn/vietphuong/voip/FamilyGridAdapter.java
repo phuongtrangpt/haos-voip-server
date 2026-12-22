@@ -3,7 +3,6 @@ package vn.vietphuong.voip;
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
-import android.view.ContextThemeWrapper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -13,17 +12,21 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.bumptech.glide.Glide;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.imageview.ShapeableImageView;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Card> {
-    private static final int[] BACKGROUNDS = {0xff31204e, 0xff272854, 0xff43204e, 0xff27203d};
-    private static final int[] PORTRAITS = {0xff7358b7, 0xff397961, 0xffa34c74, 0xff496ca3};
+    /** Đủ chỗ cho avatar, tên, trạng thái và nút gọi; lưới nhiều ô thì cuộn. */
+    private static final int MIN_ROW_DP = 196;
     private final List<PhoneBook.Contact> contacts;
     private final int columns;
     private final int rows;
     private final Consumer<String> call;
     private int viewport;
+    private Map<String, String> presence = Collections.emptyMap();
+    private boolean stale;
 
     FamilyGridAdapter(List<PhoneBook.Contact> contacts, int capacity, Consumer<String> call) {
         this.contacts = contacts;
@@ -48,60 +51,75 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
         notifyItemRangeChanged(0, getItemCount());
     }
 
+    /** Danh sách rỗng nghĩa là chưa biết trạng thái: không hiển thị đèn. */
+    void setPresence(Map<String, String> statuses, boolean isStale) {
+        if (presence.equals(statuses) && stale == isStale) return;
+        presence = statuses;
+        stale = isStale;
+        notifyItemRangeChanged(0, getItemCount(), "presence");
+    }
+
     @Override public int getItemCount() {
-        return Math.max(contacts.size(), rows * columns);
+        return contacts.size();
     }
 
     @NonNull @Override public Card onCreateViewHolder(@NonNull ViewGroup parent, int type) {
-        Context theme = new ContextThemeWrapper(parent.getContext(),
-                com.google.android.material.R.style.Theme_Material3_DayNight_NoActionBar);
-        View view = LayoutInflater.from(theme).inflate(R.layout.item_family_card, parent, false);
-        return new Card(view);
+        return new Card(LayoutInflater.from(parent.getContext()).inflate(R.layout.item_family_card, parent, false));
+    }
+
+    @Override public void onBindViewHolder(@NonNull Card item, int position, @NonNull List<Object> payloads) {
+        if (payloads.isEmpty()) onBindViewHolder(item, position);
+        else bindPresence(item, contacts.get(position));
     }
 
     @Override public void onBindViewHolder(@NonNull Card item, int position) {
         Context context = item.itemView.getContext();
-        int row = (position / columns) % rows;
         ViewGroup.MarginLayoutParams size = (ViewGroup.MarginLayoutParams) item.card.getLayoutParams();
-        int rowHeight = viewport == 0 ? dp(context, 110) : viewport / rows + (row < viewport % rows ? 1 : 0);
-        size.height = Math.max(1, rowHeight - size.topMargin - size.bottomMargin);
+        int row = (position / columns) % rows;
+        int rowHeight = viewport == 0 ? 0 : viewport / rows + (row < viewport % rows ? 1 : 0);
+        size.height = Math.max(dp(context, MIN_ROW_DP), rowHeight) - size.topMargin - size.bottomMargin;
         item.card.setLayoutParams(size);
-        item.name.setTextSize(columns == 3 ? 15 : 16);
-        Glide.with(item.photo).clear(item.photo);
-        item.photo.setImageDrawable(null);
-        if (position >= contacts.size()) {
-            item.card.setCardBackgroundColor(0xff1b2a40);
-            item.glow.setVisibility(View.GONE);
-            item.name.setVisibility(View.GONE);
-            item.initial.setBackground(null);
-            item.initial.setText("");
-            item.card.setContentDescription(null);
-            item.card.setOnClickListener(null);
-            item.card.setClickable(false);
-            item.card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            return;
-        }
 
         PhoneBook.Contact contact = contacts.get(position);
-        int palette = position % BACKGROUNDS.length;
-        item.card.setCardBackgroundColor(BACKGROUNDS[palette]);
-        item.initial.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[] {PORTRAITS[palette], BACKGROUNDS[palette]}));
-        item.card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        item.glow.setVisibility(View.VISIBLE);
-        item.name.setVisibility(View.VISIBLE);
-        item.name.setTextColor(0xfffff8e9);
+        item.name.setTextSize(columns == 3 ? 16 : 19);
         item.name.setText(contact.name);
         String name = contact.name.trim();
         item.initial.setText(name.isEmpty() ? "?" :
                 new String(Character.toChars(Character.toUpperCase(name.codePointAt(0)))));
+        GradientDrawable circle = new GradientDrawable();
+        circle.setCornerRadius(dp(context, 18));
+        circle.setColor(context.getColor(R.color.app_primary_container));
+        item.initial.setBackground(circle);
+        item.photo.setShapeAppearanceModel(item.photo.getShapeAppearanceModel().withCornerSize(dp(context, 18)));
+        Glide.with(item.photo).clear(item.photo);
+        item.photo.setImageDrawable(null);
+        item.photo.setVisibility(contact.avatar.isEmpty() ? View.INVISIBLE : View.VISIBLE);
         if (!contact.avatar.isEmpty()) {
-            Glide.with(item.photo).load(Uri.parse(contact.avatar)).centerCrop()
-                    .dontAnimate().into(item.photo);
+            Glide.with(item.photo).load(Uri.parse(contact.avatar)).centerCrop().dontAnimate().into(item.photo);
         }
-        item.card.setContentDescription("Gọi " + contact.name + ", máy lẻ " + contact.number);
         item.card.setOnClickListener(view -> call.accept(contact.number));
-        item.card.setClickable(true);
+        item.button.setOnClickListener(view -> call.accept(contact.number));
+        bindPresence(item, contact);
+    }
+
+    private void bindPresence(Card item, PhoneBook.Contact contact) {
+        Context context = item.itemView.getContext();
+        PresenceLight light = PresenceLight.of(presence.get(contact.number));
+        String description = "Gọi " + contact.name + ", máy lẻ " + contact.number;
+        if (light == null) {
+            item.presence.setVisibility(View.GONE);
+        } else {
+            item.presence.setVisibility(View.VISIBLE);
+            item.presence.setText(light.label);
+            GradientDrawable dot = new GradientDrawable();
+            dot.setShape(GradientDrawable.OVAL);
+            dot.setColor(context.getColor(light.color));
+            dot.setAlpha(stale ? 90 : 255);
+            dot.setBounds(0, 0, dp(context, 12), dp(context, 12));
+            item.presence.setCompoundDrawablesRelative(dot, null, null, null);
+            description += ", " + light.label + (stale ? " (có thể đã cũ)" : "");
+        }
+        item.card.setContentDescription(description);
     }
 
     @Override public void onViewRecycled(@NonNull Card item) {
@@ -115,18 +133,20 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
 
     static final class Card extends RecyclerView.ViewHolder {
         final MaterialCardView card;
-        final View glow;
         final ShapeableImageView photo;
         final TextView initial;
         final TextView name;
+        final TextView presence;
+        final View button;
 
         Card(View item) {
             super(item);
             card = (MaterialCardView) item;
-            glow = item.findViewById(R.id.family_glow);
             photo = item.findViewById(R.id.family_photo);
             initial = item.findViewById(R.id.family_initial);
             name = item.findViewById(R.id.family_name);
+            presence = item.findViewById(R.id.family_presence);
+            button = item.findViewById(R.id.family_call);
         }
     }
 }
