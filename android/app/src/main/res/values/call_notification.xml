@@ -1,0 +1,5 @@
+<resources>
+    <string name="legacy_call_decline">Từ chối</string>
+    <string name="legacy_call_answer">Nghe máy</string>
+    <string name="legacy_call_title">Cuộc gọi đến · %1$s</string>
+</resources>

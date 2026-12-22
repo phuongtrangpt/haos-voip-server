@@ -9,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.SystemClock;
@@ -50,6 +51,9 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
     private MaterialButton end;
     private String loadedAvatar = "";
     private boolean pipReady;
+    private View extras;
+    private MaterialButton route;
+    private android.app.AlertDialog dialog;
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -98,8 +102,14 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
 
     private void createCallScreen() {
         setContentView(R.layout.activity_call);
+        setVolumeControlStream(android.media.AudioManager.STREAM_VOICE_CALL);
         root = findViewById(R.id.call_root);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT < 30) {
+                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                return insets.consumeSystemWindowInsets();
+            }
             Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
             return WindowInsets.CONSUMED;
@@ -143,6 +153,12 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
             else if (session.awaitingAnswer) session.declineIncoming();
             else session.end();
         });
+        extras = findViewById(R.id.call_extras);
+        route = findViewById(R.id.call_route);
+        route.setOnClickListener(view -> {
+            if (session() != null) dialog = session().showAudioPicker(this);
+        });
+        findViewById(R.id.call_keypad).setOnClickListener(view -> showDtmf());
         root.requestApplyInsets();
     }
 
@@ -175,10 +191,12 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         pulse.setPulsing(!pip && !session.talking && session.live());
         audio.setVisibility(!pip && talking ? View.VISIBLE : View.GONE);
         minimize.setVisibility(!pip && talking ? View.VISIBLE : View.GONE);
+        extras.setVisibility(!pip && talking ? View.VISIBLE : View.GONE);
+        if (!talking) dismissDialog();
         if (talking) {
             toggle(mic, session.micMuted(), session.micMuted() ? "Mở mic" : "Tắt mic");
             toggle(speaker, session.speakerOn(), session.speakerOn() ? "Tắt loa" : "Loa ngoài");
-            speaker.setEnabled(session.speakerAvailable());
+            route.setContentDescription("Chọn nguồn âm thanh · " + session.audioRouteLabel());
             toggle(hold, session.held, session.held ? "Tiếp tục" : "Giữ máy");
         }
         answer.setVisibility(session.awaitingAnswer ? View.VISIBLE : View.GONE);
@@ -189,6 +207,34 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
             setPictureInPictureParams(pipParams(talking));
         }
         if (pip && session.completed) finish();
+    }
+
+    private void showDtmf() {
+        CallSession session = session();
+        if (session == null || !session.talking) return;
+        android.widget.GridLayout digits = new android.widget.GridLayout(this);
+        digits.setColumnCount(3);
+        for (char digit : "123456789*0#".toCharArray()) {
+            android.widget.Button button = new android.widget.Button(this);
+            button.setText(String.valueOf(digit));
+            button.setTextSize(24);
+            android.widget.GridLayout.LayoutParams size = new android.widget.GridLayout.LayoutParams(
+                    android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED),
+                    android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f));
+            size.width = 0;
+            size.height = Math.round(56 * getResources().getDisplayMetrics().density);
+            digits.addView(button, size);
+            button.setOnClickListener(view -> {
+                if (session() != null) session().sendDtmf(digit);
+            });
+        }
+        dialog = new android.app.AlertDialog.Builder(this).setTitle("Bàn phím DTMF").setView(digits)
+                .setNegativeButton("Đóng", null).show();
+    }
+
+    private void dismissDialog() {
+        if (dialog != null) dialog.dismiss();
+        dialog = null;
     }
 
     private void toggle(MaterialButton button, boolean on, String text) {
@@ -240,10 +286,10 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
     }
 
     private PictureInPictureParams pipParams(boolean autoEnter) {
-        return new PictureInPictureParams.Builder()
-                .setAspectRatio(new Rational(2, 1))
-                .setAutoEnterEnabled(autoEnter)
-                .build();
+        PictureInPictureParams.Builder params = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(2, 1));
+        if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(autoEnter);
+        return params.build();
     }
 
     private void minimizeCall() {
@@ -251,6 +297,16 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         if (session == null || !session.talking) return;
         if (!supportsMinimize() || (!isInPictureInPictureMode()
                 && !enterPictureInPictureMode(pipParams(true)))) moveTaskToBack(true);
+    }
+
+    /** Android 10/11 không tự vào PiP khi về màn hình chính. */
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        CallSession session = session();
+        if (Build.VERSION.SDK_INT < 31 && session != null && session.talking && supportsMinimize()
+                && !isInPictureInPictureMode()) {
+            enterPictureInPictureMode(pipParams(false));
+        }
     }
 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
@@ -264,6 +320,7 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
     }
 
     @Override public void onDestroy() {
+        dismissDialog();
         CallSession session = session();
         // Người dùng đóng màn hình báo lỗi: dọn phiên không còn hoạt động.
         if (isFinishing() && session != null && !session.live() && !session.ending && !session.completed) {

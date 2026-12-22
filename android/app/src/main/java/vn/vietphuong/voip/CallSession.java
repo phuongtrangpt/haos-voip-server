@@ -6,7 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
-import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.net.ConnectivityManager;
@@ -80,9 +80,11 @@ final class CallSession {
     private String historyNumber;
     private final long callStarted = System.currentTimeMillis();
     private final long setupStarted;
-    private AudioDeviceInfo previousOutput;
-    private boolean routeSelected;
+    private final CallAudioRoute audioRoute;
+    private SipRegistrationDiagnostics sipDiagnostics;
     private MediaPlayer ringback;
+    private AudioFocusRequest ringbackFocus;
+    private boolean earlyMedia;
     private boolean answered;
     private boolean awaitingMedia;
     private boolean tls;
@@ -125,6 +127,7 @@ final class CallSession {
     CallSession(Context context, Owner owner, Request request) {
         this.context = context;
         this.owner = owner;
+        audioRoute = new CallAudioRoute(context, owner::onSessionChanged);
         outgoing = request.outgoing;
         wakeId = request.wakeId;
         setupStarted = request.setupStarted;
@@ -286,8 +289,14 @@ final class CallSession {
         String password = preferences.getString("password", "");
         Factory factory = Factory.instance();
         trace("SIP_FACTORY_READY");
+        if (preferences.getBoolean(SipRegistrationDiagnostics.PREFERENCE, false)) {
+            sipDiagnostics = SipRegistrationDiagnostics.start(factory, wakeId == null ? "-" : wakeId);
+        }
         core = factory.createCore(null, null, context.getApplicationContext());
         if (core == null) throw new IllegalStateException();
+        boolean overrideDns = preferences.getBoolean(SipRegistrationDiagnostics.DNS_OVERRIDE_PREFERENCE, false);
+        if (overrideDns) core.setDnsServersApp(new String[]{"1.1.1.1"});
+        if (sipDiagnostics != null) sipDiagnostics.recordDnsPolicy(overrideDns);
         trace("SIP_CORE_CREATED");
         Transports transports = factory.createTransports();
         transports.setUdpPort(tls ? 0 : -1);
@@ -320,6 +329,7 @@ final class CallSession {
                 if (state == RegistrationState.Progress) trace("SIP_REGISTER_PROGRESS");
                 if (state == RegistrationState.Ok) {
                     trace("SIP_REGISTERED");
+                    finishSipDiagnostics("registered");
                     // Đăng ký lại giữa cuộc gọi (đổi mạng) không được đè trạng thái.
                     if (talking) return;
                     if (outgoing == null) {
@@ -334,6 +344,7 @@ final class CallSession {
                 }
                 if (state == RegistrationState.Failed) {
                     trace("SIP_REGISTER_FAILED");
+                    finishSipDiagnostics("registration_failed");
                     show("Đăng ký SIP thất bại. Kiểm tra mạng và mật khẩu.");
                 }
             }
@@ -386,11 +397,12 @@ final class CallSession {
     }
 
     private void onActiveCallState(Call call, Call.State state) {
-        if (state == Call.State.OutgoingRinging && !ending) {
+        if (state == Call.State.OutgoingRinging && !ending && !earlyMedia && !answered) {
             trace("SIP_OUTGOING_RINGING");
             startRingback();
             show("Đang đổ chuông…");
         } else if (state == Call.State.OutgoingEarlyMedia && !ending) {
+            earlyMedia = true;
             stopRingback();
             show("Đang chờ nghe máy…");
         } else if (state == Call.State.Connected && !ending) {
@@ -420,6 +432,7 @@ final class CallSession {
         talking = true;
         connectedAt = SystemClock.elapsedRealtime();
         awaitingMedia = true;
+        audioRoute.start(core, active);
         handler.post(this::sampleFirstRtp);
         handler.postDelayed(this::checkAudio, 5_000);
         mediaPackets = -1;
@@ -440,20 +453,38 @@ final class CallSession {
 
     private void startRingback() {
         if (ringback != null) return;
+        AudioManager audio = context.getSystemService(AudioManager.class);
         AudioAttributes attributes = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
+        AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attributes)
+                .setOnAudioFocusChangeListener(focus -> {
+                    if (ringback == null) return;
+                    if (focus == AudioManager.AUDIOFOCUS_GAIN) ringback.start();
+                    else if (focus == AudioManager.AUDIOFOCUS_LOSS) stopRingback();
+                    else ringback.pause();
+                }, handler).build();
+        if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return;
+        ringbackFocus = request;
         ringback = MediaPlayer.create(context, R.raw.ringback, attributes, 0);
-        if (ringback != null) {
-            ringback.setLooping(true);
-            ringback.start();
+        if (ringback == null) {
+            stopRingback();
+            return;
         }
+        ringback.setLooping(true);
+        ringback.start();
     }
 
     private void stopRingback() {
-        if (ringback == null) return;
-        ringback.release();
-        ringback = null;
+        if (ringback != null) {
+            ringback.release();
+            ringback = null;
+        }
+        if (ringbackFocus != null) {
+            context.getSystemService(AudioManager.class).abandonAudioFocusRequest(ringbackFocus);
+            ringbackFocus = null;
+        }
     }
 
     void toggleMic() {
@@ -475,46 +506,31 @@ final class CallSession {
     }
 
     boolean speakerOn() {
-        AudioDeviceInfo current = context.getSystemService(AudioManager.class).getCommunicationDevice();
-        return current != null && current.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
-    }
-
-    boolean speakerAvailable() {
-        AudioManager manager = context.getSystemService(AudioManager.class);
-        return speakerOn() ? previousOutput != null
-                || findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) != null
-                : findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) != null;
+        return audioRoute.speaker();
     }
 
     void toggleSpeaker() {
         if (active == null || core == null || ending) return;
-        AudioManager manager = context.getSystemService(AudioManager.class);
-        AudioDeviceInfo current = manager.getCommunicationDevice();
-        if (speakerOn()) {
-            AudioDeviceInfo target = previousOutput;
-            if (target == null) target = findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
-            if (target != null) routeSelected = manager.setCommunicationDevice(target) || routeSelected;
-        } else {
-            AudioDeviceInfo target = findOutput(manager, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
-            if (target != null && manager.setCommunicationDevice(target)) {
-                previousOutput = current;
-                routeSelected = true;
-            }
-        }
+        audioRoute.toggleSpeaker();
         handler.postDelayed(owner::onSessionChanged, 200);
     }
 
-    private static AudioDeviceInfo findOutput(AudioManager manager, int type) {
-        for (AudioDeviceInfo device : manager.getAvailableCommunicationDevices()) {
-            if (device.getType() == type) return device;
-        }
-        return null;
+    String audioRouteLabel() {
+        return audioRoute.currentLabel();
     }
 
-    private void clearAudioRoute() {
-        if (!routeSelected) return;
-        routeSelected = false;
-        context.getSystemService(AudioManager.class).clearCommunicationDevice();
+    android.app.AlertDialog showAudioPicker(android.app.Activity activity) {
+        return active == null || ending ? null : audioRoute.showPicker(activity);
+    }
+
+    void sendDtmf(char digit) {
+        if (talking && !ending && active != null) active.sendDtmf(digit);
+    }
+
+    private void finishSipDiagnostics(String reason) {
+        if (sipDiagnostics == null) return;
+        sipDiagnostics.finish(reason);
+        sipDiagnostics = null;
     }
 
     private void trace(String phase) {
@@ -676,10 +692,11 @@ final class CallSession {
         held = false;
         awaitingMedia = false;
         stopRingback();
-        clearAudioRoute();
+        audioRoute.close();
     }
 
     private void stopCore() {
+        finishSipDiagnostics("core_stopped");
         unwatchNetwork();
         Core closing = core;
         if (closing == null) return;
@@ -716,7 +733,7 @@ final class CallSession {
         closed = true;
         if (cancellations != null) cancellations.unregisterOnSharedPreferenceChangeListener(cancelListener);
         stopRingback();
-        clearAudioRoute();
+        audioRoute.close();
         saveHistory(connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
         handler.removeCallbacksAndMessages(null);
         stopCore();

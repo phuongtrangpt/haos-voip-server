@@ -13,21 +13,39 @@ permissions:
   contents: read
 jobs:
   apk:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 30, 35]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      # versionCode tăng dần theo mỗi lần chạy để tính năng cập nhật OTA nhận ra bản mới.
+      VOIP_VERSION_OFFSET: 1000
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - name: Set versionCode
+        run: echo "VOIP_VERSION_CODE=$((VOIP_VERSION_OFFSET + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - run: gradle -p android :app:assembleDebug --stacktrace
+      - run: gradle -p android :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --stacktrace
+        env:
+          VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
+      - name: Build the previous APK for upgrade testing
+        if: matrix.api == 35
+        run: |
+          git fetch --no-tags --depth=1 origin 53f6b838802fcbbb272a103847d3fdf9910cf477
+          git worktree add --detach "$RUNNER_TEMP/voip-alpha34" FETCH_HEAD
+          gradle -p "$RUNNER_TEMP/voip-alpha34/android" :app:assembleDebug --stacktrace
+          cp "$RUNNER_TEMP/voip-alpha34/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/voip-previous.apk"
         env:
           VOIP_FIREBASE_API_KEY: ${{ secrets.VOIP_FIREBASE_API_KEY }}
       - name: Verify embedded Firebase configuration
@@ -60,23 +78,66 @@ jobs:
           VOIP_ANDROID_SIGNING_JSON: ${{ secrets.VOIP_ANDROID_SIGNING_JSON }}
         run: |
           if [[ -z "$VOIP_ANDROID_SIGNING_JSON" ]]; then
-            echo "::warning::Android signing secret is missing. This run produces a debug APK only."
-            exit 0
+            echo "::error::Android signing secret is missing."
+            exit 1
           fi
           apk=android/app/build/outputs/apk/debug/app-debug.apk
           bash android/sign-apk.sh "$apk" "$apk"
+          if [[ -f "$RUNNER_TEMP/voip-previous.apk" ]]; then
+            bash android/sign-apk.sh "$RUNNER_TEMP/voip-previous.apk" "$RUNNER_TEMP/voip-previous.apk"
+          fi
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: Allow runner access to KVM
         run: sudo chmod a+rw /dev/kvm
-      - name: Verify APK launches on Android 15
+      - name: Verify installation and settings on Android
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: ${{ matrix.api }}
           arch: x86_64
           disable-animations: true
-          script: bash android/test-startup.sh
+          script: bash android/test-startup.sh "${{ matrix.api == 35 && format('{0}/voip-previous.apk', runner.temp) || '' }}"
+      - name: Prepare the release APK
+        if: matrix.api == 35 && steps.signing.outputs.signed == 'true'
+        run: |
+          test "${{ steps.firebase.outputs.suffix }}" = "-firebase"
+          name=$(sed -n "s/^ *versionName '\([^']*\)'.*/\1/p" android/app/build.gradle)
+          test -n "$name"
+          mkdir release
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release/Call-Gia-Dinh-${name}-${VOIP_VERSION_CODE}.apk"
       - uses: actions/upload-artifact@v4
+        if: matrix.api == 35 && steps.signing.outputs.signed == 'true'
         with:
-          name: Call-Gia-Dinh-${{ steps.signing.outputs.signed == 'true' && 'signed' || 'debug' }}${{ steps.firebase.outputs.suffix }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: Call-Gia-Dinh-signed-firebase
+          path: release/*.apk
           if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: android-release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Call-Gia-Dinh-signed-firebase
+          path: release
+      - name: Publish the tested signed APK as the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=$(ls release/*.apk)
+          base=$(basename "$apk" .apk)
+          code=${base##*-}
+          name=${base#Call-Gia-Dinh-}
+          name=${name%-*}
+          tag="v$name"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            tag="v$name-build.$code"
+          fi
+          gh release create "$tag" "$apk" --target "$GITHUB_SHA" --latest \
+            --title "Call Gia đình Android $name ($code)" \
+            --notes "Bản dựng $code từ nhánh main. Cài đè được lên bản trước; xem CHANGELOG.md."

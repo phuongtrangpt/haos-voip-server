@@ -1,12 +1,12 @@
 # Call Gia đình (Android) — cài đặt trên nhiều máy
 
-Bản `0.2.0` (versionCode 28). Yêu cầu Android 12 trở lên và Google Play services. Trong nhà dùng Wi-Fi LAN hoặc VPN; bên ngoài dùng SIP TLS + SRTP. Push cần Internet.
+Bản `0.2.0`. Yêu cầu Android 10 trở lên và Google Play services. Trong nhà dùng Wi-Fi LAN hoặc VPN; bên ngoài dùng SIP TLS + SRTP. Push cần Internet.
 
 Nên cập nhật theo thứ tự: **danh bạ → tổng đài → ứng dụng**. Ứng dụng vẫn gọi được với máy chủ cũ, nhưng không có đèn trạng thái và phải dán mã thiết bị thủ công.
 
 ## Cài mới
 
-1. Cài APK, cấp quyền thông báo và micro.
+1. Cài APK, rồi mở **Cài đặt → Quyền ứng dụng** và bấm **Thiết lập tất cả quyền cần thiết**.
 2. **Cài đặt → Tài khoản:** nhập địa chỉ tổng đài, số máy lẻ, mật khẩu SIP rồi bấm **Lưu tài khoản**. Bản APK không nhúng khóa Firebase thì nhập thêm Project ID, App ID, API key.
 3. **Cài đặt → Đồng bộ danh bạ:** nhập địa chỉ HTTPS và mã đồng bộ của máy lẻ rồi bấm **Lưu và đồng bộ**. Ứng dụng tự đăng ký Push token; không cần dán mã vào Home Assistant.
 4. **Cài đặt → Nhận cuộc gọi ổn định:** làm theo các mục còn thiếu (toàn màn hình trên Android 14+, pin, và trên Xiaomi là Tự khởi động, Hiển thị trên màn hình khóa).
@@ -19,7 +19,13 @@ Nên cập nhật theo thứ tự: **danh bạ → tổng đài → ứng dụng
 
 - Ba tab dưới: **Gia đình** (chạm thẻ để gọi), **Bàn phím số**, **Lịch sử**. **Chat** và **Cài đặt** nằm trên thanh trên cùng.
 - Đèn trạng thái: đỏ *Đang bận*, xanh lá *Đang hoạt động*, xanh dương *Sẵn sàng nhận cuộc gọi*, xám *Không khả dụng*. Đèn mờ là dữ liệu có thể đã cũ; không có đèn là máy chủ chưa cung cấp.
-- Trong cuộc gọi: Tắt mic, Loa ngoài, Giữ máy, Thu nhỏ, Kết thúc. Cuộc gọi chạy trong dịch vụ nền nên vẫn tiếp tục khi màn hình bị đóng.
+- Trong cuộc gọi: Tắt mic, Loa ngoài, Giữ máy, chọn nguồn âm thanh (loa thoại, tai nghe, Bluetooth), Bàn phím DTMF, Thu nhỏ, Kết thúc. Cuộc gọi chạy trong dịch vụ nền nên vẫn tiếp tục khi màn hình bị đóng.
+
+## Cập nhật trong ứng dụng
+
+Ứng dụng tự kiểm tra GitHub Releases khi mở (tối đa 6 giờ một lần, không hỏi khi đang gọi). Cũng có thể bấm **Cài đặt → Kiểm tra cập nhật**. Lần đầu Android yêu cầu bật *Cho phép từ nguồn này*. Ứng dụng chỉ mở trình cài đặt khi tệp đúng dung lượng, mã kiểm tra, tên gói và chữ ký.
+
+Cài đè giữ nguyên tài khoản, mã đồng bộ, danh bạ, tin nhắn và lịch sử.
 
 ## Mạng yếu và chất lượng thoại
 
@@ -38,9 +44,16 @@ Phần Android dùng SDK Linphone theo GPL-3.0-only. Mã Add-on dùng GPL-2.0-on
 Các bản phân phối dùng cùng khóa ký. Trong GitHub Actions, đặt secret
 `VOIP_ANDROID_SIGNING_JSON` với nội dung tệp cấp cho quản trị viên. Secret này gồm
 keystore PKCS12 dạng Base64 và mật khẩu. Giữ bản sao riêng để khôi phục khóa ký.
-Quy trình trên nhánh `main` kiểm tra chứng chỉ và tạo artifact `Call-Gia-Dinh-signed-firebase`
+Quy trình trên nhánh `main` kiểm tra chứng chỉ, tạo artifact `Call-Gia-Dinh-signed-firebase` và đăng GitHub Release
 khi hai cấu hình ký và Firebase đã có. Artifact có chữ `debug` dành cho kiểm thử.
 
-Khi chuyển từ APK debug có chữ ký khác sang bản ký cố định với cùng package,
-Android yêu cầu gỡ và cài lại một lần. Nếu cùng khóa ký, các phiên bản sau có thể
-cài đè bằng trình cài đặt Android hoặc `adb install -r`.
+Cài đè cần cùng package `vn.vietphuong.voip`, cùng khóa ký và bản mới có
+`versionCode` cao hơn. Trình cài đặt Android hoặc `adb install -r` giữ dữ liệu ứng
+dụng, gồm máy lẻ và mật khẩu SIP, cấu hình Firebase, mã đồng bộ danh bạ, danh bạ,
+tin nhắn và lịch sử cuộc gọi. Android quản lý nhạc chuông, rung và quyền đã cấp
+theo ứng dụng. Các tùy chọn này được giữ khi cài đè với cùng kênh thông báo và quyền
+hiện có. Google vẫn có thể đổi mã FCM theo vòng đời riêng của thiết bị.
+
+CI cài bản mới đè lên alpha.34 và kiểm tra cấu hình, quyền micro và thông báo,
+kênh cuộc gọi đến và lịch sử tin nhắn. Các bản ký phát hành kiểm tra với cùng
+chứng chỉ trước khi xuất APK.

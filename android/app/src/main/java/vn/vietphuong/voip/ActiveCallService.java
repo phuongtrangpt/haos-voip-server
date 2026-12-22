@@ -33,6 +33,7 @@ public final class ActiveCallService extends Service implements CallSession.Owne
     }
 
     private final Local binder = new Local();
+    private static ActiveCallService running;
     private CallSession session;
     private Screen screen;
     private boolean foreground;
@@ -54,6 +55,16 @@ public final class ActiveCallService extends Service implements CallSession.Owne
         } catch (IllegalStateException | SecurityException error) {
             Log.w("CallGiaDinh", "Không pre-warm được cuộc gọi: " + error.getClass().getSimpleName());
         }
+    }
+
+    /** Đang có cuộc gọi đổ chuông hoặc đàm thoại: không chen hộp thoại cập nhật. */
+    static boolean busy() {
+        return running != null && running.session != null && running.session.live();
+    }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        running = this;
     }
 
     CallSession session() {
@@ -170,7 +181,8 @@ public final class ActiveCallService extends Service implements CallSession.Owne
         try {
             try {
                 startForeground(NOTIFICATION_ID, notification,
-                        microphone ? type | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : type);
+                        microphone && android.os.Build.VERSION.SDK_INT >= 30
+                                ? type | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : type);
             } catch (SecurityException error) {
                 // Một số máy hạn chế dịch vụ micro khi đang khóa màn hình.
                 startForeground(NOTIFICATION_ID, notification, type);
@@ -242,6 +254,7 @@ public final class ActiveCallService extends Service implements CallSession.Owne
     }
 
     @Override public void onDestroy() {
+        running = null;
         if (session != null) session.release();
         session = null;
         removeNotification();

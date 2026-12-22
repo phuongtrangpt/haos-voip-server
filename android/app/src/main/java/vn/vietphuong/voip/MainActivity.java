@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Insets;
@@ -73,6 +74,7 @@ public class MainActivity extends AppCompatActivity {
     };
     private TextView sipStatus;
     private PhoneBook book;
+    private AppUpdater updater;
     private LinearLayout shell;
     private FrameLayout contentArea;
     private BottomNavigationView navigation;
@@ -105,6 +107,7 @@ public class MainActivity extends AppCompatActivity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         book = new PhoneBook(this);
+        updater = new AppUpdater(this);
         ChatReads.initialize(this);
         CallAlerts.createChannel(this);
         createShell();
@@ -128,11 +131,6 @@ public class MainActivity extends AppCompatActivity {
                 else finish();
             }
         });
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO}, 1);
-        } else {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
-        }
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -148,6 +146,11 @@ public class MainActivity extends AppCompatActivity {
         shell.setOrientation(LinearLayout.VERTICAL);
         shell.setBackgroundColor(color(R.color.app_background));
         shell.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT < 30) {
+                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                return insets.consumeSystemWindowInsets();
+            }
             Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             view.setPadding(safe.left, safe.top, safe.right,
                     Math.max(safe.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom));
@@ -509,6 +512,9 @@ public class MainActivity extends AppCompatActivity {
         if (preferences.getString("host", "").isEmpty()) {
             showAccountSettings();
             status.setText("Lưu cấu hình máy lẻ trước khi gọi.");
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "Cấp quyền microphone trước khi gọi.", Toast.LENGTH_SHORT).show();
+            startActivity(new Intent(this, PermissionsActivity.class));
         } else if (number.matches("[1-9][0-9]{2,5}")) {
             startActivity(new Intent(this, AnswerActivity.class).putExtra("outgoing", number));
         }
@@ -516,13 +522,17 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        // Không chen hộp thoại cập nhật vào lúc mở từ thông báo cuộc gọi.
+        if (!"incoming_call".equals(getIntent().getStringExtra("event"))) updater.resume();
         syncDirectory();
         if (settingsPage == SettingsPage.RELIABILITY) showReliability();
+        else if (settingsPage == SettingsPage.ROOT) showSettings();
         else if (HISTORY.equals(currentTab)) showHistory();
         else if (settingsPage == SettingsPage.NONE && FAMILY.equals(currentTab)) showFamily();
     }
 
     @Override protected void onDestroy() {
+        updater.close();
         if (chat != null) chat.close();
         handler.removeCallbacksAndMessages(null);
         presenceExecutor.shutdown();
@@ -544,6 +554,12 @@ public class MainActivity extends AppCompatActivity {
         panel.addView(label("Cài đặt", 26, R.color.app_on_surface, true));
         panel.addView(button("Tài khoản", true, this::showAccountSettings), block());
         panel.addView(button("Đồng bộ danh bạ", true, this::showDirectorySettings), block());
+        panel.addView(button("Quyền ứng dụng", true,
+                () -> startActivity(new Intent(this, PermissionsActivity.class))), block());
+        if (!PermissionsActivity.incomingEnabled(this)) {
+            panel.addView(label("Kiểm tra quyền để nhận cuộc gọi khi chạy nền hoặc khóa màn hình.",
+                    14, R.color.app_on_surface_variant, false), block());
+        }
         panel.addView(button("Nhận cuộc gọi ổn định", true, this::showReliability), block());
         panel.addView(button("Nhạc chuông và rung", true, () -> {
             CallAlerts.createChannel(this);
@@ -551,6 +567,27 @@ public class MainActivity extends AppCompatActivity {
                     .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())
                     .putExtra(Settings.EXTRA_CHANNEL_ID, CallAlerts.CHANNEL));
         }), block());
+        addUpdateSettings(panel);
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        panel.addView(toggle(preferences, "Chẩn đoán đăng ký SIP", SipRegistrationDiagnostics.PREFERENCE), block());
+        panel.addView(toggle(preferences, "Thử DNS SIP 1.1.1.1",
+                SipRegistrationDiagnostics.DNS_OVERRIDE_PREFERENCE), block());
+    }
+
+    private MaterialSwitch toggle(SharedPreferences preferences, String text, String key) {
+        MaterialSwitch toggle = new MaterialSwitch(this);
+        toggle.setText(text);
+        toggle.setTextSize(16);
+        toggle.setMinHeight(dp(52));
+        toggle.setChecked(preferences.getBoolean(key, false));
+        toggle.setOnCheckedChangeListener((view, enabled) -> preferences.edit().putBoolean(key, enabled).apply());
+        return toggle;
+    }
+
+    private void addUpdateSettings(LinearLayout panel) {
+        panel.addView(button("Kiểm tra cập nhật", true, () -> updater.check(true)), block());
+        panel.addView(label("Phiên bản " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")",
+                14, R.color.app_on_surface_variant, false), block());
     }
 
     private void showReliability() {

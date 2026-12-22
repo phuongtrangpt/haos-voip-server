@@ -3,7 +3,10 @@ set -euo pipefail
 package=vn.vietphuong.voip
 work=$(mktemp -d)
 trap 'adb shell cmd uimode night no >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
-adb install -g android/app/build/outputs/apk/debug/app-debug.apk
+candidate=android/app/build/outputs/apk/debug/app-debug.apk
+# Tùy chọn: APK bản trước (alpha.34) để kiểm thử cài đè giữ dữ liệu.
+previous=${1:-}
+adb install -g "$candidate"
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell cmd uimode night no >/dev/null
@@ -80,11 +83,44 @@ tap_scrolled_node() {
     adb shell input tap "$x" "$y"
 }
 
+seed_database() {
+    adb shell am force-stop "$package"
+    rm -f "$work/phonebook.db" "$work/phonebook.db-wal"
+adb exec-out run-as "$package" cat databases/phonebook.db > "$work/phonebook.db"
+if adb shell -T "run-as $package test -s databases/phonebook.db-wal"; then
+    adb exec-out run-as "$package" cat databases/phonebook.db-wal > "$work/phonebook.db-wal"
+fi
+python3 - "$work/phonebook.db" <<'PY'
+from contextlib import closing
+import sqlite3
+import sys
+
+with closing(sqlite3.connect(sys.argv[1])) as db, db:
+    db.execute("INSERT INTO contacts VALUES (?, ?, ?)", ("102", "Máy bàn", ""))
+    db.execute("INSERT INTO messages (id, peer, incoming, time, body, status) VALUES (?, ?, ?, ?, ?, ?)",
+               ("smoke-test", "102", 1, 1700000000000, "Chào cả nhà!", "sent"))
+    db.execute("INSERT INTO calls (number, incoming, time, seconds, status) VALUES (?, ?, ?, ?, ?)",
+               ("102", 1, 1700000000000, 0, "Không kết nối"))
+    db.execute("INSERT INTO calls (number, incoming, time, seconds, status) VALUES (?, ?, ?, ?, ?)",
+               ("102", 0, 1699999000000, 12, "Đã kết nối"))
+PY
+adb shell -T "run-as $package rm -f databases/phonebook.db-wal databases/phonebook.db-shm"
+adb shell -T "run-as $package sh -c 'cat > databases/phonebook.db'" < "$work/phonebook.db"
+}
+
+# Hộp thoại cập nhật tự động (gọi GitHub thật) không được chen vào kiểm thử giao diện.
+disable_auto_update() {
+    adb shell "run-as $package mkdir -p shared_prefs"
+    printf '%s\n' '<?xml version="1.0" encoding="utf-8"?><map><boolean name="auto_check" value="false" /></map>' \
+        | adb shell -T "run-as $package sh -c 'cat > shared_prefs/update.xml'"
+}
+
 start_app() {
     adb shell am start -W -n "$package/.MainActivity" >/dev/null
 }
 
 echo "Verify the three tabs and the top bar"
+disable_auto_update
 start_app
 wait_node "Call Gia đình" >/dev/null
 wait_node "Chưa có liên hệ" >/dev/null
@@ -123,27 +159,7 @@ adb shell cmd uimode night no >/dev/null
 tap_node "Gia đình"
 
 # Seed the database created by the app, then restart to verify persisted conversations.
-adb shell am force-stop "$package"
-adb exec-out run-as "$package" cat databases/phonebook.db > "$work/phonebook.db"
-if adb shell -T "run-as $package test -s databases/phonebook.db-wal"; then
-    adb exec-out run-as "$package" cat databases/phonebook.db-wal > "$work/phonebook.db-wal"
-fi
-python3 - "$work/phonebook.db" <<'PY'
-from contextlib import closing
-import sqlite3
-import sys
-
-with closing(sqlite3.connect(sys.argv[1])) as db, db:
-    db.execute("INSERT INTO contacts VALUES (?, ?, ?)", ("102", "Máy bàn", ""))
-    db.execute("INSERT INTO messages (id, peer, incoming, time, body, status) VALUES (?, ?, ?, ?, ?, ?)",
-               ("smoke-test", "102", 1, 1700000000000, "Chào cả nhà!", "sent"))
-    db.execute("INSERT INTO calls (number, incoming, time, seconds, status) VALUES (?, ?, ?, ?, ?)",
-               ("102", 1, 1700000000000, 0, "Không kết nối"))
-    db.execute("INSERT INTO calls (number, incoming, time, seconds, status) VALUES (?, ?, ?, ?, ?)",
-               ("102", 0, 1699999000000, 12, "Đã kết nối"))
-PY
-adb shell -T "run-as $package rm -f databases/phonebook.db-wal databases/phonebook.db-shm"
-adb shell -T "run-as $package sh -c 'cat > databases/phonebook.db'" < "$work/phonebook.db"
+seed_database
 start_app
 assert_contact_card_shape
 tap_node "Chọn bố cục lưới"
@@ -187,4 +203,41 @@ wait_node "Chào cả nhà!" >/dev/null
 tap_node "Gia đình"
 tap_node "Chat"
 wait_node "Chào cả nhà!" >/dev/null
-echo "PASS: three tabs, contact grid, keypad, history, saved layout and persisted chat"
+
+echo "Verify update button and permission center"
+tap_node "Cài đặt"
+scroll_to_node "Kiểm tra cập nhật" >/dev/null
+tap_node "Gia đình"
+tap_node "Cài đặt"
+tap_scrolled_node "Quyền ứng dụng"
+wait_node "Thiết lập tất cả quyền cần thiết" >/dev/null
+scroll_to_node "Microphone. Đã cấp" >/dev/null
+if (( $(adb shell getprop ro.build.version.sdk | tr -d '\r') >= 31 )); then
+    adb shell pm revoke "$package" android.permission.BLUETOOTH_CONNECT
+    adb shell am force-stop "$package"
+    start_app
+    tap_node "Cài đặt"
+    tap_scrolled_node "Quyền ứng dụng"
+    scroll_to_node "Bluetooth / Thiết bị lân cận. Chưa cấp hoặc bị giới hạn · Thiết lập" >/dev/null
+fi
+
+if [[ -n "$previous" ]]; then
+    echo "Verify upgrade from alpha.34 keeps data"
+    adb uninstall "$package" >/dev/null
+    adb install -g "$previous"
+    disable_auto_update
+    start_app
+    # Chờ bản cũ tạo xong cơ sở dữ liệu.
+    wait_node "Call Gia đình" >/dev/null
+    seed_database
+    bash android/test-upgrade.sh "$candidate"
+    start_app
+    assert_contact_card_shape
+    tap_node "Lịch sử"
+    wait_node "Gọi nhỡ" >/dev/null
+    wait_node "Gọi đi" >/dev/null
+    tap_node "Chat"
+    tap_node "Máy bàn · 102"
+    wait_node "Chào cả nhà!" >/dev/null
+fi
+echo "PASS: three tabs, contact grid, keypad, history, saved layout, persisted chat and permissions"

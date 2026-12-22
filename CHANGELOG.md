@@ -17,6 +17,13 @@ Phiên bản: VoIP Server 0.2.0, Danh bạ 0.3.0, Android 0.2.0 (28). Cập nh�
 - Cuộc gọi chạy trong foreground service, thêm Giữ máy và chỉ báo mạng.
 - Web quản trị tổng đài qua Ingress: máy lẻ, trạng thái, lịch sử cuộc gọi.
 
+**Cập nhật trong ứng dụng và hợp nhất bản alpha**
+
+- Ứng dụng tự kiểm tra bản mới trên GitHub Releases và cài đè (Cài đặt → Kiểm tra cập nhật). CI tự phát hành APK đã ký khi đẩy lên `main`.
+- Gộp toàn bộ alpha.29–34: Android 10/11, định tuyến loa và Bluetooth, nút cuộc gọi đến kiểu cũ, màn hình quyền, DNS SIP 1.1.1.1 thử nghiệm.
+- Khi tắt TLS, ứng dụng chỉ chấp nhận máy chủ có IP nội bộ. Muốn dùng địa chỉ công cộng phải bật TLS.
+- Giữ máy không còn làm bên kia mất gói RTP (tổng đài gửi gói giữ nhịp 2 giây).
+
 **Tối ưu cho mạng yếu**
 
 - Codec ưu tiên Opus (FEC, DTX, 24 kbps), dự phòng G.722, PCMA, PCMU; tổng đài chuyển mã được cho máy không có Opus.

@@ -155,6 +155,43 @@
                 app:iconSize="28dp" />
         </LinearLayout>
 
+        <LinearLayout
+            android:id="@+id/call_extras"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingTop="8dp"
+            android:visibility="gone">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/call_route"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:minHeight="56dp"
+                android:text="Âm thanh"
+                android:textSize="14sp"
+                app:cornerRadius="20dp"
+                app:icon="@drawable/ic_call_route" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/call_keypad"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:minHeight="56dp"
+                android:text="Bàn phím"
+                android:textSize="14sp"
+                app:cornerRadius="20dp"
+                app:icon="@drawable/ic_call_keypad" />
+        </LinearLayout>
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/call_minimize"
             style="@style/Widget.Material3.Button.TextButton"
