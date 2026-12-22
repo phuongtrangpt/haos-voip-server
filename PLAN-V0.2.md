@@ -316,9 +316,10 @@ Hợp đồng âm thanh: thứ tự `opus`, `g722`, `alaw`, `ulaw`; Opus `useinb
 
 | Việc | Trạng thái |
 |---|---|
-| Codec, fmtp Opus, jitter buffer, luồng push (CA) | Xong, unittest và `test-container.sh` qua trên Docker. Chưa build aarch64, chưa thử HAOS |
+| Codec, fmtp Opus, jitter buffer, luồng push (CA) | Xong, CI xanh trên amd64 và arm64. Chưa thử HAOS |
 | Ảnh 160x160 có cache, presence gọn (DS) | Xong, `test_server.py` 14/14 |
-| Opus, khử vọng, kết nối sẵn, chuyển mạng (AC) | Xong, `assembleDebug` và `lintDebug` qua. Chưa chạy `test-startup.sh`, chưa thử điện thoại thật |
+| Opus, khử vọng, kết nối sẵn, chuyển mạng (AC) | Xong, CI xanh trên Android 10/11/15, cài đè trên máy thật. Chưa thử cuộc gọi thật |
+| Gộp alpha.29–34, cập nhật OTA, phát hành tự động | Xong. Bản 0.2.0 (1165). Đã thử phát hiện bản mới, chưa thử tải và cài qua OTA |
 
 Giới hạn: ICE chưa bật (`ice_support=no`); tổng đài không tự hạ bitrate Opus khi chuyển thẳng; jitter buffer phía tổng đài không áp dụng cho chân Opus.
 
