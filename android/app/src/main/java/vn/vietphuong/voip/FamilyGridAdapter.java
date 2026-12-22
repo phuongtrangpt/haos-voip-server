@@ -18,20 +18,15 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Card> {
-    /** Đủ chỗ cho avatar, tên, trạng thái và nút gọi; lưới nhiều ô thì cuộn. */
-    private static final int MIN_ROW_DP = 196;
     private final List<PhoneBook.Contact> contacts;
     private final int columns;
-    private final int rows;
     private final Consumer<String> call;
-    private int viewport;
     private Map<String, String> presence = Collections.emptyMap();
     private boolean stale;
 
     FamilyGridAdapter(List<PhoneBook.Contact> contacts, int capacity, Consumer<String> call) {
         this.contacts = contacts;
         columns = capacity == 12 ? 3 : 2;
-        rows = capacity / columns;
         this.call = call;
     }
 
@@ -43,12 +38,6 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
 
     int columns() {
         return columns;
-    }
-
-    void setViewport(int height) {
-        if (height <= 0 || height == viewport) return;
-        viewport = height;
-        notifyItemRangeChanged(0, getItemCount());
     }
 
     /** Danh sách rỗng nghĩa là chưa biết trạng thái: không hiển thị đèn. */
@@ -74,12 +63,6 @@ final class FamilyGridAdapter extends RecyclerView.Adapter<FamilyGridAdapter.Car
 
     @Override public void onBindViewHolder(@NonNull Card item, int position) {
         Context context = item.itemView.getContext();
-        ViewGroup.MarginLayoutParams size = (ViewGroup.MarginLayoutParams) item.card.getLayoutParams();
-        int row = (position / columns) % rows;
-        int rowHeight = viewport == 0 ? 0 : viewport / rows + (row < viewport % rows ? 1 : 0);
-        size.height = Math.max(dp(context, MIN_ROW_DP), rowHeight) - size.topMargin - size.bottomMargin;
-        item.card.setLayoutParams(size);
-
         PhoneBook.Contact contact = contacts.get(position);
         item.name.setTextSize(columns == 3 ? 16 : 19);
         item.name.setText(contact.name);

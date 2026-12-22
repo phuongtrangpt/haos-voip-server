@@ -252,9 +252,6 @@ public class MainActivity extends AppCompatActivity {
         cards.setLayoutManager(new GridLayoutManager(this, adapter.columns()));
         cards.setAdapter(adapter);
         cards.setItemAnimator(null);
-        cards.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                view.post(() -> adapter.setViewport(
-                        view.getHeight() - view.getPaddingTop() - view.getPaddingBottom())));
         family.findViewById(R.id.family_empty).setVisibility(contacts.isEmpty() ? View.VISIBLE : View.GONE);
 
         MaterialButton warning = family.findViewById(R.id.family_warning);
