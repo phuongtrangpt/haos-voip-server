@@ -1,5 +1,10 @@
 # Lịch sử thay đổi
 
+## VoIP Server 0.2.1 và bản Android tiếp theo
+
+- Ứng dụng: khi cuộc gọi đi hết thời gian chờ, báo rõ hỏng ở DNS, cổng 5061, chứng chỉ TLS hay khác lớp mạng.
+- Tổng đài: ghi chế độ mạng, cổng cần chuyển tiếp và cảnh báo IP riêng/CGNAT vào log khi khởi động.
+
 ## 0.2.0 (chưa phát hành)
 
 Phiên bản: VoIP Server 0.2.0, Danh bạ 0.3.0, Android 0.2.0 (28). Cập nhật theo thứ tự **danh bạ → tổng đài → ứng dụng**.

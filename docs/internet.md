@@ -15,3 +15,13 @@ Cập nhật Add-on lên 0.1.0-alpha.7 và các máy dùng app VoIP Server lên 
 6. Để quay về cấu hình cũ, tắt hai rule NAT của VoIP, để trống `internet_host`, khởi động lại Add-on, rồi tắt chế độ Internet và nhập lại IP LAN của Pi trong app.
 
 Bản thử yêu cầu cấu hình DNS, chứng chỉ và NAT trên hệ thống thật. Kiểm tra quyền của thư mục khóa và hạn chế truy cập giao diện quản trị HAOS. Nếu kiểm thử thất bại, giữ VPN làm đường gọi từ xa trong khi xem log SIP và trạng thái Push.
+
+## Mạng có hai lớp router (modem nhà mạng, phía sau là router riêng)
+
+Nếu máy HAOS nằm sau router riêng (ví dụ RB3011) và router này lại nằm sau modem nhà mạng:
+
+- Ở chế độ mạng nội bộ (`internet_host` để trống), điện thoại bắt Wi-Fi của modem **không** tới được tổng đài vì khác lớp mạng. Điện thoại bắt Wi-Fi phía sau router riêng thì gọi được.
+- Tổng đài chỉ chạy một chế độ tại một thời điểm, nên ứng dụng không tự chuyển giữa nội bộ và Internet. Muốn dùng ở mọi mạng thì bật chế độ Internet (TLS + SRTP) cho tất cả máy.
+- Chuyển tiếp **TCP 5061** và **UDP 10000–10100** trên **cả hai** thiết bị: modem → router riêng, router riêng → HAOS. Không mở cổng 5060.
+- Nếu địa chỉ WAN trên trang quản trị modem khác địa chỉ công cộng của bạn (thường thuộc dải `100.64.0.0/10` hoặc dải riêng) thì nhà mạng đang dùng CGNAT: chuyển tiếp cổng không có tác dụng. Yêu cầu nhà mạng cấp IP công cộng, hoặc dùng VPN.
+- Máy bắt Wi-Fi của modem hoặc router phía trong mà gọi bằng tên miền cần modem hỗ trợ NAT hairpin. Modem không hỗ trợ thì bắt Wi-Fi phía sau router riêng và thêm bản ghi DNS tĩnh trên router đó trỏ tên miền về IP LAN của HAOS.

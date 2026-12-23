@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 from urllib.request import Request, urlopen
@@ -354,6 +355,43 @@ def complete_options(options):
     return options
 
 
+CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def network_summary(options, resolve=socket.getaddrinfo):
+    """Các dòng mô tả nơi tổng đài đang nghe, để đọc log biết điện thoại ngoài mạng có gọi được không.
+
+    Không chứa mật khẩu, mã bí mật hay token. Lỗi phân giải DNS chỉ thành cảnh báo, không chặn tổng đài.
+    """
+    address = options["lan_ip"]
+    public_host = (options.get("internet_host") or "").lower()
+    if not public_host:
+        return [
+            f"Chế độ mạng nội bộ: SIP UDP {address}:5060, chỉ nhận từ {options['lan_subnet']}. "
+            "Điện thoại ở mạng khác (4G/5G, Wi-Fi của router phía trước) sẽ không gọi được."
+        ]
+    lines = [
+        f"Chế độ Internet: SIP TLS {address}:5061, bắt buộc SRTP.",
+        "Trên MỌI router giữa Internet và máy này cần chuyển tiếp TCP 5061 và UDP 10000–10100. Không mở cổng 5060.",
+    ]
+    try:
+        infos = resolve(public_host, 5061, socket.AF_INET, socket.SOCK_STREAM)
+        targets = sorted({info[4][0] for info in infos})
+    except (OSError, UnicodeError, ValueError, IndexError):
+        targets = []
+    if not targets:
+        lines.append("Cảnh báo: không phân giải được internet_host.")
+        return lines
+    for target in targets:
+        ip = ipaddress.IPv4Address(target)
+        if ip.is_private or ip in CGNAT_NETWORK:
+            lines.append(
+                f"Cảnh báo: {public_host} trỏ tới {target}, là IP riêng hoặc CGNAT "
+                "nên không truy cập được từ Internet. Kiểm tra lại bản ghi DNS và IP công cộng."
+            )
+    return lines
+
+
 def main():
     os.umask(0o077)
     try:
@@ -371,6 +409,8 @@ def main():
     confdir = CONFDIR
     confdir.mkdir(mode=0o700, exist_ok=True)
     write_configuration(complete_options(options), configuration, confdir)
+    for line in network_summary(options):
+        print(line, file=sys.stderr)
     (confdir / "asterisk.conf").write_text(f"""[directories]
 astetcdir => {confdir}
 astmoddir => /usr/lib/asterisk/modules

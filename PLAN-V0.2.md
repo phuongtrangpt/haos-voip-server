@@ -329,3 +329,10 @@ Giới hạn: ICE chưa bật (`ice_support=no`); tổng đài không tự hạ 
 - **Đạt:** cả 3 máy (101, 102, 103) đều hiện đèn xanh và gọi 2 chiều thành công khi kết nối qua cục phát Wi-Fi phụ nằm sau modem.
 - **Chưa đạt:** khi bắt Wi-Fi 6 trực tiếp từ modem FPT (dù đã tắt SIP ALG), hoặc dùng 4G/5G và bật chế độ TLS trên cả 2 máy thì vẫn chưa gọi được (báo hết thời gian chờ, tổng đài không có log).
 - **Cần làm:** giảm độ trễ 1–2 giây sau khi bấm bắt máy trên 4G/Wi-Fi.
+
+## 10. Xử lý lỗi kiểm thử 23/12
+
+- Tổng đài chỉ chạy một chế độ mạng tại một thời điểm, nên app không tự chuyển LAN ↔ Internet được.
+- Lỗi 4G/5G và Wi-Fi modem: nghi do mạng hai lớp router hoặc CGNAT (**chưa kiểm chứng**). Cách kiểm tra: `docs/internet.md`.
+- Đã thêm: app chẩn đoán khi hết thời gian chờ; tổng đài 0.2.1 ghi chế độ mạng khi khởi động.
+- Độ trễ sau khi bấm Nghe: chưa đổi, cần đo trên hai thiết bị.

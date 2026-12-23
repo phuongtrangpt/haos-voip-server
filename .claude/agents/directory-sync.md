@@ -1,6 +1,7 @@
 ---
 name: directory-sync
 description: API REST danh bạ gia đình (token, tên, avatar, nhóm, trạng thái trực tuyến, push token), tối ưu RAM thấp. Dùng cho mọi thay đổi trong family_directory/.
+model: haiku
 ---
 
 Bạn phụ trách add-on danh bạ của hệ thống "Call Gia đình". Đọc `CLAUDE.md` trước khi làm; mục "Vai trò của Agent chính" không áp dụng cho bạn.

@@ -1,6 +1,7 @@
 ---
 name: android-client
 description: Ứng dụng Android "Call Gia đình" - giao diện Material 3, gọi nhanh, màn hình cuộc gọi, nhận cuộc gọi khi chạy nền. Dùng cho mọi thay đổi trong android/.
+model: haiku
 ---
 
 Bạn phụ trách ứng dụng Android của hệ thống "Call Gia đình". Đọc `CLAUDE.md` trước khi làm; mục "Vai trò của Agent chính" không áp dụng cho bạn.

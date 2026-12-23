@@ -221,7 +221,13 @@ final class CallSession {
                 } else if (!completed && active == null) {
                     stopCore();
                     showClose = true;
-                    show("Hết thời gian chờ. Kiểm tra mạng và gọi lại.");
+                    show("Đang kiểm tra nguyên nhân…");
+                    String host = preferences.getString("host", "");
+                    ConnectionCheck.run(context, tls, host, result -> {
+                        if (closed) return;
+                        Log.i("CallGiaDinh", "CONN_CHECK result=" + result.name());
+                        show(result.message);
+                    });
                 }
             }, outgoing == null ? remaining + 5_000 : 15_000);
         } catch (IllegalStateException error) {

@@ -152,6 +152,53 @@ class ConfigurationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             voip.render(self.options)
 
+    def fake_resolver(self, address):
+        """Thay DNS thật: trả về địa chỉ cố định, hoặc ném lỗi nếu address là None."""
+        def resolve(host, port, family, socktype):
+            if address is None:
+                raise OSError("không phân giải được (giả lập)")
+            return [(2, 1, 6, "", (address, port))]
+        return resolve
+
+    def test_lan_summary_names_listen_address_and_limits(self):
+        lines = voip.network_summary(self.options, resolve=self.fake_resolver(None))
+        self.assertEqual(lines, [
+            "Chế độ mạng nội bộ: SIP UDP 192.168.88.10:5060, chỉ nhận từ 192.168.88.0/24. "
+            "Điện thoại ở mạng khác (4G/5G, Wi-Fi của router phía trước) sẽ không gọi được.",
+        ])
+
+    def test_internet_summary_lists_ports_and_router_forwarding(self):
+        self.options["internet_host"] = "Sip.Example.Net"
+        lines = voip.network_summary(self.options, resolve=self.fake_resolver("8.8.4.4"))
+        self.assertEqual(lines[0], "Chế độ Internet: SIP TLS 192.168.88.10:5061, bắt buộc SRTP.")
+        self.assertIn("TCP 5061 và UDP 10000–10100", lines[1])
+        self.assertIn("Không mở cổng 5060", lines[1])
+        self.assertEqual(len(lines), 2)   # IP công cộng: không có cảnh báo
+
+    def test_internet_summary_warns_on_private_or_cgnat_address(self):
+        self.options["internet_host"] = "sip.example.net"
+        for address in ("192.168.1.20", "100.64.5.9", "10.1.2.3"):
+            with self.subTest(address=address):
+                lines = voip.network_summary(self.options, resolve=self.fake_resolver(address))
+                warnings = [line for line in lines if line.startswith("Cảnh báo")]
+                self.assertEqual(len(warnings), 1)
+                self.assertIn(address, warnings[0])
+                self.assertIn("không truy cập được từ Internet", warnings[0])
+
+    def test_internet_summary_survives_dns_failure(self):
+        self.options["internet_host"] = "sip.example.net"
+        lines = voip.network_summary(self.options, resolve=self.fake_resolver(None))
+        self.assertEqual(lines[-1], "Cảnh báo: không phân giải được internet_host.")
+        self.assertEqual(len(lines), 3)
+
+    def test_summary_never_leaks_secrets(self):
+        self.options["internet_host"] = "sip.example.net"
+        self.options["internal_secret"] = "test_internal_secret_0123456789abcdef"
+        self.options["extensions"][0]["push_token"] = "test_token_101_abcdEF012345"
+        text = "\n".join(voip.network_summary(self.options, resolve=self.fake_resolver("8.8.4.4")))
+        for secret in ("test_only_password_101", "test_internal_secret", "test_token_101"):
+            self.assertNotIn(secret, text)
+
     def test_rejects_non_lan_or_mismatched_server(self):
         for subnet in ("0.0.0.0/0", "192.168.1.0/24", "192.168.88.8/31"):
             with self.subTest(subnet=subnet), self.assertRaises(ValueError):

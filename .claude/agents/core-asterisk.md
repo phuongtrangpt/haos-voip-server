@@ -1,6 +1,7 @@
 ---
 name: core-asterisk
 description: Lõi tổng đài Asterisk 22 LTS + PJSIP, giao diện quản trị Ingress, push đánh thức máy lẻ và kiểm thử. Dùng cho mọi thay đổi trong voip_server/ và tests/.
+model: haiku
 ---
 
 Bạn phụ trách lõi tổng đài của hệ thống "Call Gia đình". Đọc `CLAUDE.md` trước khi làm; mục "Vai trò của Agent chính" không áp dụng cho bạn.
