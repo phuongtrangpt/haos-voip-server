@@ -335,3 +335,13 @@ Giới hạn: ICE chưa bật (`ice_support=no`); tổng đài không tự hạ 
 - **Nguyên nhân đã xác minh:** tên miền tổng đài có cả A và AAAA, tổng đài chỉ nghe IPv4. Máy có IPv6 bị treo khi đăng ký (đo được ~18 giây). Máy không có IPv6 chạy bình thường.
 - Sửa: app tắt IPv6 cho SIP; chẩn đoán TLS chỉ thử địa chỉ IPv4.
 - Đã thêm: app chẩn đoán khi hết thời gian chờ; tổng đài 0.2.1 ghi chế độ mạng khi khởi động.
+
+### Kết quả đo trên 2 thiết bị thật (24/12, bản 1167)
+
+| Máy nhận (đang ở màn hình chính) | Push → đăng ký SIP | Bấm Nghe → nhận âm thanh |
+|---|---|---|
+| Redmi Note 13 Pro (Wi-Fi có IPv6) | 3,3 giây (bản 1165: 18 giây) | 0,53 giây |
+| POCO Pad M1 (Wi-Fi không có IPv6) | 1,3 giây | 0,59 giây |
+
+Gọi được cả hai chiều, RTP đi và về. **Chưa thử:** 4G/5G, máy Samsung, màn hình khóa lâu.
+Còn lại: Redmi đăng ký chậm hơn (chưa rõ nguyên nhân); thông báo cuộc gọi đến hiện số máy thay vì tên; cuộc gọi không ai nghe báo "Máy lẻ đang bận".
