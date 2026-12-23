@@ -323,3 +323,9 @@ Hợp đồng âm thanh: thứ tự `opus`, `g722`, `alaw`, `ulaw`; Opus `useinb
 
 Giới hạn: ICE chưa bật (`ice_support=no`); tổng đài không tự hạ bitrate Opus khi chuyển thẳng; jitter buffer phía tổng đài không áp dụng cho chân Opus.
 
+
+## Ghi chú kiểm thử thực tế 23/12
+
+- **Đạt:** cả 3 máy (101, 102, 103) đều hiện đèn xanh và gọi 2 chiều thành công khi kết nối qua cục phát Wi-Fi phụ nằm sau modem.
+- **Chưa đạt:** khi bắt Wi-Fi 6 trực tiếp từ modem FPT (dù đã tắt SIP ALG), hoặc dùng 4G/5G và bật chế độ TLS trên cả 2 máy thì vẫn chưa gọi được (báo hết thời gian chờ, tổng đài không có log).
+- **Cần làm:** giảm độ trễ 1–2 giây sau khi bấm bắt máy trên 4G/Wi-Fi.
