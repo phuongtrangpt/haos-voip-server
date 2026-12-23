@@ -385,6 +385,8 @@ final class ChatPanel extends LinearLayout {
             Account account = candidate.createAccount(params);
             if (candidate.addAccount(account) != 0) throw new IllegalStateException();
             candidate.setDefaultAccount(account);
+            // Tổng đài chỉ nghe IPv4: tắt IPv6 để không thử địa chỉ AAAA trước.
+            candidate.setIpv6Enabled(false);
             if (candidate.start() != 0) throw new IllegalStateException();
             core = candidate;
             connectedHost = host;

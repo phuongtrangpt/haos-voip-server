@@ -74,12 +74,19 @@ final class ConnectionCheck {
 
     /** Chế độ TLS: DNS -> cổng 5061 -> bắt tay TLS có kiểm tra tên máy chủ. */
     static Result checkTls(String host) {
-        InetAddress address;
+        // Tổng đài chỉ nghe IPv4: bỏ qua bản ghi AAAA, chỉ chọn địa chỉ IPv4 đầu tiên.
+        InetAddress address = null;
         try {
-            address = InetAddress.getByName(host);
+            for (InetAddress candidate : InetAddress.getAllByName(host)) {
+                if (candidate instanceof Inet4Address) {
+                    address = candidate;
+                    break;
+                }
+            }
         } catch (UnknownHostException | SecurityException error) {
             return Result.DNS;
         }
+        if (address == null) return Result.DNS;
         Socket socket = new Socket();
         try {
             socket.connect(new InetSocketAddress(address, TLS_PORT), STEP_TIMEOUT_MS);

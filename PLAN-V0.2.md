@@ -332,7 +332,6 @@ Giới hạn: ICE chưa bật (`ice_support=no`); tổng đài không tự hạ 
 
 ## 10. Xử lý lỗi kiểm thử 23/12
 
-- Tổng đài chỉ chạy một chế độ mạng tại một thời điểm, nên app không tự chuyển LAN ↔ Internet được.
-- Lỗi 4G/5G và Wi-Fi modem: nghi do mạng hai lớp router hoặc CGNAT (**chưa kiểm chứng**). Cách kiểm tra: `docs/internet.md`.
+- **Nguyên nhân đã xác minh:** tên miền tổng đài có cả A và AAAA, tổng đài chỉ nghe IPv4. Máy có IPv6 bị treo khi đăng ký (đo được ~18 giây). Máy không có IPv6 chạy bình thường.
+- Sửa: app tắt IPv6 cho SIP; chẩn đoán TLS chỉ thử địa chỉ IPv4.
 - Đã thêm: app chẩn đoán khi hết thời gian chờ; tổng đài 0.2.1 ghi chế độ mạng khi khởi động.
-- Độ trễ sau khi bấm Nghe: chưa đổi, cần đo trên hai thiết bị.

@@ -397,6 +397,8 @@ final class CallSession {
         Account account = core.createAccount(params);
         if (core.addAccount(account) != 0) throw new IllegalStateException();
         core.setDefaultAccount(account);
+        // Tổng đài chỉ nghe IPv4: tắt IPv6 để không thử địa chỉ AAAA trước (gây treo REGISTER).
+        core.setIpv6Enabled(false);
         trace("SIP_CORE_START_REQUESTED");
         if (core.start() != 0) throw new IllegalStateException();
         trace("SIP_CORE_STARTED");

@@ -25,3 +25,7 @@ Nếu máy HAOS nằm sau router riêng (ví dụ RB3011) và router này lại 
 - Chuyển tiếp **TCP 5061** và **UDP 10000–10100** trên **cả hai** thiết bị: modem → router riêng, router riêng → HAOS. Không mở cổng 5060.
 - Nếu địa chỉ WAN trên trang quản trị modem khác địa chỉ công cộng của bạn (thường thuộc dải `100.64.0.0/10` hoặc dải riêng) thì nhà mạng đang dùng CGNAT: chuyển tiếp cổng không có tác dụng. Yêu cầu nhà mạng cấp IP công cộng, hoặc dùng VPN.
 - Máy bắt Wi-Fi của modem hoặc router phía trong mà gọi bằng tên miền cần modem hỗ trợ NAT hairpin. Modem không hỗ trợ thì bắt Wi-Fi phía sau router riêng và thêm bản ghi DNS tĩnh trên router đó trỏ tên miền về IP LAN của HAOS.
+
+## Tên miền có bản ghi IPv6 (AAAA)
+
+Tổng đài chỉ nghe IPv4. Một số dịch vụ DDNS (ví dụ `*.sn.mynetname.net` của MikroTik) trả cả bản ghi AAAA. Điện thoại có IPv6 (4G/5G, nhiều Wi-Fi nhà mạng) sẽ thử IPv6 trước, nên đăng ký SIP chậm hàng chục giây hoặc báo hết thời gian chờ, và tổng đài không có log. Ứng dụng từ bản sau 1166 chỉ dùng IPv4. Với phần mềm SIP khác, dùng tên miền chỉ có bản ghi A.

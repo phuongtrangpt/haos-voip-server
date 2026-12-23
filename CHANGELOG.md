@@ -2,6 +2,7 @@
 
 ## VoIP Server 0.2.1 và bản Android tiếp theo
 
+- Ứng dụng: chỉ dùng IPv4 cho SIP, sửa lỗi hết thời gian chờ hoặc kết nối chậm trên mạng có IPv6.
 - Ứng dụng: khi cuộc gọi đi hết thời gian chờ, báo rõ hỏng ở DNS, cổng 5061, chứng chỉ TLS hay khác lớp mạng.
 - Tổng đài: ghi chế độ mạng, cổng cần chuyển tiếp và cảnh báo IP riêng/CGNAT vào log khi khởi động.
 
