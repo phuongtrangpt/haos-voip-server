@@ -257,9 +257,13 @@ def direct_route(extension):
 
     Bỏ qua AGI để không thêm độ trễ; vẫn giữ đường, trạng thái bận và CDR.
     """
+    # Hết giờ không ai nghe: DIALSTATUS=NOANSWER trả 480 (Hangup(19)) thay vì 603 mặc định.
     return f"""exten => {extension},1,Gosub(voip-claim,s,1({extension},0))
  same => n,Dial(PJSIP/{extension},60,U(voip-answered^{extension}^${{VOIP_CALLER}}))
+ same => n,Log(NOTICE,VoIP Dial {extension}: DIALSTATUS=${{DIALSTATUS}})
+ same => n,GotoIf($["${{DIALSTATUS}}" = "NOANSWER"]?noanswer)
  same => n,Hangup()
+ same => n(noanswer),Hangup(19)
 """
 
 
@@ -291,10 +295,14 @@ def push_route(extension):
  same => n,GotoIf($[${{VOIP_RING_LEFT}} <= 0]?expired)
  same => n,Log(NOTICE,VoIP Timing {extension}: DIAL_START call=${{VOIP_CALL}} ring_left=${{VOIP_RING_LEFT}})
  same => n,Dial(PJSIP/{extension},${{VOIP_RING_LEFT}},b(voip-push-header^s^1(${{VOIP_CALL}}))U(voip-answered^{extension}^${{VOIP_CALLER}}))
+ same => n,Log(NOTICE,VoIP Dial {extension}: DIALSTATUS=${{DIALSTATUS}} call=${{VOIP_CALL}})
+ same => n,GotoIf($["${{DIALSTATUS}}" = "NOANSWER"]?expired)
  same => n,Hangup()
  same => n(expired),Hangup(19)
  same => n(direct),Set(VOIP_PUSH_TARGET=0)
  same => n,Dial(PJSIP/{extension},60,U(voip-answered^{extension}^${{VOIP_CALLER}}))
+ same => n,Log(NOTICE,VoIP Dial {extension}: DIALSTATUS=${{DIALSTATUS}})
+ same => n,GotoIf($["${{DIALSTATUS}}" = "NOANSWER"]?expired)
  same => n,Hangup()
 """
 

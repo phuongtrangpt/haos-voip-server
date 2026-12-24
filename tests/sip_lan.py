@@ -4,11 +4,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import secrets
 import socket
 import struct
 import sys
+import threading
 import time
 
 import hassio_check
@@ -37,13 +39,14 @@ def send(sock, peer, first, headers, body=""):
     sock.sendto("\r\n".join(lines).encode(), peer)
 
 
-def receive(sock, predicate):
+def receive(phone, predicate):
+    """Lấy gói SIP từ hộp thư của máy giả; OPTIONS đã do luồng nền của máy trả lời."""
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
-        data, peer = sock.recvfrom(65535)
-        if data.startswith(b"OPTIONS "):
-            hassio_check.reply_options(sock, peer, data)
-            continue
+        try:
+            data, peer = phone.inbox.get(timeout=max(deadline - time.monotonic(), 0.01))
+        except queue.Empty:
+            break
         head, _, body = data.decode().partition("\r\n\r\n")
         first, *lines = head.split("\r\n")
         headers = {}
@@ -86,11 +89,32 @@ class Phone:
     def __init__(self, number):
         self.number = number
         self.signaling = udp_socket()
-        hassio_check.PHONE_SOCKETS.append(self.signaling)
+        self.inbox = queue.Queue()
         self.media = None
         self.contact = f"sip:{number}@{CLIENT_IP}:{self.signaling.getsockname()[1]}"
         self.identity = f"<sip:{number}@{SERVER_IP}>;tag={token()}"
         self.password = f"test_only_password_{number}"
+        # Luồng nền: điện thoại thật luôn trả lời OPTIONS. Nếu luồng chính ngủ hoặc đang
+        # truyền RTP quá 3 giây, tổng đài đánh dấu contact Unavail và chỉ qualify lại sau
+        # 60 giây (qualify_frequency), vượt quá thời gian chờ của kiểm thử.
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self):
+        """Trả lời OPTIONS ngay; các gói SIP khác đưa vào hộp thư cho receive()."""
+        while True:
+            try:
+                data, peer = self.signaling.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                return  # socket đã đóng
+            if data.startswith(b"OPTIONS "):
+                try:
+                    hassio_check.reply_options(self.signaling, peer, data)
+                except OSError:
+                    return
+            else:
+                self.inbox.put((data, peer))
 
     def request(self, method, uri, target, call_id, cseq, extra=(), body="", branch=None):
         port = self.signaling.getsockname()[1]
@@ -105,7 +129,7 @@ class Phone:
         return branch
 
     def response(self, call_id, cseq):
-        return receive(self.signaling, lambda first, h: (
+        return receive(self, lambda first, h: (
             first.startswith("SIP/2.0 ")
             and int(first.split()[1]) >= 200
             and header(h, "call-id") == call_id
@@ -299,8 +323,6 @@ def assert_hold(holder, held, held_peer, held_codec, held_pt, target, call_id, c
                 types[packet[1] & 0x7f] = types.get(packet[1] & 0x7f, 0) + 1
         except BlockingIOError:
             pass
-        if seq % 25 == 0:
-            hassio_check.answer_qualify()
     arrivals.append(time.monotonic())
     gap = max(later - earlier for earlier, later in zip(arrivals, arrivals[1:]))
     print(f"  giữ máy {label} {HOLD_SECONDS:.0f}s: máy bị giữ nhận {len(arrivals) - 2} gói "
@@ -331,7 +353,7 @@ def codec_call(caller, callee, caller_codecs, callee_codecs, hold=False):
                   caller.number, caller.password)
     branch = caller.request("INVITE", uri, target, call_id, 2, [*extra, auth], offer_body)
 
-    _, incoming, offer, peer = receive(callee.signaling, lambda first, _: first.startswith("INVITE "))
+    _, incoming, offer, peer = receive(callee, lambda first, _: first.startswith("INVITE "))
     offered, offered_pt = parse_codecs(offer)
     # Tổng đài phải luôn đề nghị được codec máy nhận hiểu, và Opus kèm đủ tham số.
     assert set(offered) >= set(CODECS), f"{label}: tổng đài chỉ đề nghị {offered}"
@@ -358,7 +380,7 @@ def codec_call(caller, callee, caller_codecs, callee_codecs, hold=False):
         assert_opus_fmtp(answer, answered_pt["opus"])
     contact = re.search(r"<([^>]+)>", header(headers, "contact"))[1]
     caller.request("ACK", contact, header(headers, "to"), call_id, 2)
-    receive(callee.signaling, lambda first, _: first.startswith("ACK "))
+    receive(callee, lambda first, _: first.startswith("ACK "))
 
     caller_codec, callee_codec = answered[0], accepted[0]
     assert_transmit(caller, callee, media_peer(answer), caller_codec, answered_pt[caller_codec],
@@ -376,7 +398,7 @@ def codec_call(caller, callee, caller_codecs, callee_codecs, hold=False):
     caller.request("BYE", contact, header(headers, "to"), call_id, 7)
     status, _, _, _ = caller.response(call_id, "7 BYE")
     assert status.startswith("SIP/2.0 200"), status
-    _, bye, _, endpoint = receive(callee.signaling, lambda first, _: first.startswith("BYE "))
+    _, bye, _, endpoint = receive(callee, lambda first, _: first.startswith("BYE "))
     reply = [f"Via: {value}" for value in bye["via"]]
     reply += [f"{title}: {header(bye, name)}" for name, title in
               (("from", "From"), ("to", "To"), ("call-id", "Call-ID"), ("cseq", "CSeq"))]
@@ -443,7 +465,7 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
     branch = caller.request("INVITE", uri, target, call_id, 2, [*extra, auth], caller.sdp())
 
     if push_file is not None:
-        receive(caller.signaling, lambda first, h: first.startswith("SIP/2.0 180")
+        receive(caller, lambda first, h: first.startswith("SIP/2.0 180")
                 and header(h, "call-id") == call_id)
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and (not push_file.exists() or push_file.read_text() == previous_wake):
@@ -466,7 +488,7 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
             return
         callee.register()
 
-    _, incoming, offer, peer = receive(callee.signaling, lambda first, _: first.startswith("INVITE "))
+    _, incoming, offer, peer = receive(callee, lambda first, _: first.startswith("INVITE "))
     if push_file is not None:
         assert re.fullmatch(r"[a-f0-9]{32}", expected_wake_id)
         assert header(incoming, "x-voip-call") == expected_wake_id
@@ -484,14 +506,14 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
         status, headers, _, _ = caller.response(call_id, "2 INVITE")
         assert 400 <= int(status.split()[1]) < 700, status
         caller.request("ACK", uri, header(headers, "to"), call_id, 2, branch=branch)
-        receive(callee.signaling, lambda first, _: first.startswith("ACK "))
+        receive(callee, lambda first, _: first.startswith("ACK "))
         return
     send(callee.signaling, peer, "SIP/2.0 200 OK", answer_headers, callee.sdp())
     status, headers, answer, _ = caller.response(call_id, "2 INVITE")
     assert status.startswith("SIP/2.0 200"), status
     contact = re.search(r"<([^>]+)>", header(headers, "contact"))[1]
     caller.request("ACK", contact, header(headers, "to"), call_id, 2)
-    receive(callee.signaling, lambda first, _: first.startswith("ACK "))
+    receive(callee, lambda first, _: first.startswith("ACK "))
     if push_file is not None:
         assert_busy(callee, push_file.with_name("missed"))
     hassio_check.wait_states(**{f"n{caller.number}": "inuse", f"n{callee.number}": "inuse"})
@@ -501,7 +523,7 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
     caller.request("BYE", contact, header(headers, "to"), call_id, 3)
     status, _, _, _ = caller.response(call_id, "3 BYE")
     assert status.startswith("SIP/2.0 200"), status
-    _, bye, _, endpoint = receive(callee.signaling, lambda first, _: first.startswith("BYE "))
+    _, bye, _, endpoint = receive(callee, lambda first, _: first.startswith("BYE "))
     headers = [f"Via: {value}" for value in bye["via"]]
     names = {"from": "From", "to": "To", "call-id": "Call-ID", "cseq": "CSeq"}
     headers.extend(f"{title}: {header(bye, name)}" for name, title in names.items())

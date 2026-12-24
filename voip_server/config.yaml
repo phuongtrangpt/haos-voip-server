@@ -1,5 +1,5 @@
 name: VoIP Server
-version: "0.2.1"
+version: "0.2.2"
 slug: voip_server
 description: Tổng đài Asterisk cho cuộc gọi nội bộ
 arch:

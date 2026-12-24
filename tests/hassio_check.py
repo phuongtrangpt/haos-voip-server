@@ -29,30 +29,8 @@ def fetch(url, data=None, headers=None):
         return error.code, error.read().decode()
 
 
-PHONE_SOCKETS = []
-
-
-def answer_qualify():
-    """Máy giả phải trả lời OPTIONS như điện thoại thật, nếu không contact thành Unavail."""
-    for sock in PHONE_SOCKETS:
-        if sock.fileno() < 0:
-            continue
-        previous = sock.gettimeout()
-        sock.settimeout(0)
-        try:
-            while True:
-                data, peer = sock.recvfrom(65535, socket.MSG_PEEK)
-                if not data.startswith(b"OPTIONS "):
-                    break
-                sock.recvfrom(65535)
-                reply_options(sock, peer, data)
-        except BlockingIOError:
-            pass
-        finally:
-            sock.settimeout(previous)
-
-
 def reply_options(sock, peer, data):
+    """Trả lời OPTIONS (qualify) của tổng đài như điện thoại thật; luồng nền của máy giả gọi hàm này."""
     lines = data.decode().split("\r\n")
     kept = [line for line in lines
             if line.partition(":")[0].lower() in ("via", "from", "to", "call-id", "cseq")]
@@ -60,7 +38,6 @@ def reply_options(sock, peer, data):
 
 
 def states():
-    answer_qualify()
     if not LINKED:
         status, page = fetch(f"{WEB}/")
         assert status == 200, status
