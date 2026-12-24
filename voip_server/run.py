@@ -93,9 +93,9 @@ rtp_symmetric=yes
 force_rport=yes
 rewrite_contact=yes
 rtp_keepalive=2
-# Máy rớt mạng không gửi BYE: không có RTP quá 60 giây thì tổng đài cúp cuộc gọi và nhả khóa
-# voip-line (ứng dụng tự thoát sau 45 giây nortp). Giữ máy (sendonly/inactive) được 600 giây.
-# Video một chiều vẫn có thoại hai chiều nên không bị coi là mất RTP.
+; Máy rớt mạng không gửi BYE: không có RTP quá 60 giây thì tổng đài cúp cuộc gọi và nhả khóa
+; voip-line (ứng dụng tự thoát sau 45 giây nortp). Giữ máy (sendonly/inactive) được 600 giây.
+; Video một chiều vẫn có thoại hai chiều nên không bị coi là mất RTP.
 rtp_timeout=60
 rtp_timeout_hold=600
 {endpoint_options}
@@ -280,10 +280,11 @@ def direct_route(extension):
 
 
 def push_route(extension):
+    # Không báo chuông sớm ở đây: máy gọi chỉ nhận 100 Trying cho tới khi máy nhận trả 180 qua Dial.
+    # Nếu máy nhận không bao giờ đăng ký, máy gọi không nghe chuông giả và kết thúc bằng Hangup(19).
     return f"""exten => {extension},1,Set(VOIP_CALL=${{MD5(${{UNIQUEID}}-${{RAND(100000,999999)}})}})
  same => n,Gosub(voip-claim,s,1({extension},1,${{VOIP_CALL}}))
  same => n,Log(NOTICE,VoIP Timing {extension}: ROUTE_ENTERED call=${{VOIP_CALL}})
- same => n,Ringing()
  same => n,Set(VOIP_DEADLINE=$[${{EPOCH}} + 60])
  same => n,Set(VOIP_BASE=${{SHA1(contact:${{PJSIP_DIAL_CONTACTS({extension})}})}})
  same => n,Set(VOIP_PUSH_SENT=0)

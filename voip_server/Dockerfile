@@ -28,11 +28,41 @@ RUN set -eu; \
             $(test "$module" = codec_opus_open_source && echo -lopus); \
     done
 
+# Dựng lại res_rtp_asterisk.so với bản vá NAT STUN (patches/res_rtp_stun_nat.patch).
+# Bản gốc chỉ học địa chỉ trả lại từ STUN khi địa chỉ đích còn trống, nên máy nhận sau NAT
+# quảng bá IP riêng sẽ không nhận được hình. Mã nguồn 22.9.0 được ghim SHA-256; bản vá phải
+# khớp hoàn toàn (fuzz 0) và phiên bản gói phải là đúng 22.9.0, nếu không thì build lỗi.
+FROM ${BUILD_FROM} AS rtp
+RUN apk add --no-cache asterisk~22.9.0 asterisk-dev~22.9.0 pjproject-dev openssl-dev gcc musl-dev patch binutils
+WORKDIR /src
+COPY patches/res_rtp_stun_nat.patch /src/
+RUN set -eu; \
+    apk list -I asterisk asterisk-dev | grep -Eq '^asterisk-22\.9\.0-r[0-9]+ ' \
+        && apk list -I asterisk-dev | grep -Eq '^asterisk-dev-22\.9\.0-r[0-9]+ ' \
+        || { echo "Gói asterisk/asterisk-dev không phải 22.9.0: $(apk list -I asterisk asterisk-dev)" >&2; exit 1; }; \
+    ast=https://raw.githubusercontent.com/asterisk/asterisk/22.9.0; \
+    wget -q "$ast/res/res_rtp_asterisk.c"; \
+    printf '%s  %s\n' c6326f68f80d3f66f22635ceb85da4b6ba4f13f41f4eff4647b541e7f3b7b461 res_rtp_asterisk.c | sha256sum -c -; \
+    patch -p1 --forward --fuzz=0 res_rtp_asterisk.c < res_rtp_stun_nat.patch; \
+    if gcc -dM -E -x c /dev/null | grep -q '#define __BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__'; then \
+        endian='-DPJ_IS_LITTLE_ENDIAN=1 -DPJ_IS_BIG_ENDIAN=0'; else endian='-DPJ_IS_LITTLE_ENDIAN=0 -DPJ_IS_BIG_ENDIAN=1'; fi; \
+    gcc -shared -fPIC -O2 -pthread $endian -DAST_MODULE="\"res_rtp_asterisk\"" \
+        -DAST_MODULE_SELF_SYM="__internal_res_rtp_asterisk_self" \
+        -o res_rtp_asterisk.so res_rtp_asterisk.c -lpjnath -lpjlib-util -lpj -lssl -lcrypto -l:libstdc++.so.6 -lm; \
+    nm -D --undefined-only /usr/lib/asterisk/modules/res_rtp_asterisk.so | awk '{print $2}' | sort -u > pkg.syms; \
+    nm -D --undefined-only res_rtp_asterisk.so | awk '{print $2}' | sort -u > new.syms; \
+    if comm -13 pkg.syms new.syms | grep -q .; then echo "Mô-đun mới có ký hiệu không có trong gói:" >&2; comm -13 pkg.syms new.syms >&2; exit 1; fi; \
+    readelf -d /usr/lib/asterisk/modules/res_rtp_asterisk.so | grep NEEDED | sort > pkg.needed; \
+    readelf -d res_rtp_asterisk.so | grep NEEDED | sort > new.needed; \
+    diff pkg.needed new.needed
+
 FROM ${BUILD_FROM}
 ENV TZ=Asia/Ho_Chi_Minh
 RUN apk add --no-cache asterisk asterisk-srtp asterisk-opus python3 py3-google-auth py3-requests tzdata \
     && ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime
 COPY --from=opus /src/res_format_attr_opus.so /src/codec_opus_open_source.so /usr/lib/asterisk/modules/
+COPY --from=rtp /src/res_rtp_asterisk.so /usr/lib/asterisk/modules/res_rtp_asterisk.so
+RUN grep -q 'RTP NAT STUN' /usr/lib/asterisk/modules/res_rtp_asterisk.so
 RUN test -f /usr/lib/asterisk/modules/chan_pjsip.so \
     && test -f /usr/lib/asterisk/modules/res_pjsip_registrar.so \
     && test -f /usr/lib/asterisk/modules/res_srtp.so \

@@ -17,7 +17,9 @@ API = f"http://{GATEWAY}:8200/internal/v1"
 # Không liên thông thì API 8200 tắt: đọc trạng thái trên web quản trị (chỉ phân biệt bận/rảnh).
 LINKED = os.environ.get("VOIP_TEST_LINK", "1") != "0"
 WEB_STATES = {"Đang bận": (None, "busy"), "Đã đăng ký": (True, "idle"),
-              "Chưa đăng ký": (False, "unavailable")}
+              "Chưa đăng ký": (False, "unavailable"),
+              # Trang quản trị chưa có dòng cho máy này (ảnh chụp tạm thời): chờ, đừng báo lỗi KeyError.
+              "Không rõ": (None, "unknown")}
 
 
 def fetch(url, data=None, headers=None):
@@ -37,6 +39,10 @@ def reply_options(sock, peer, data):
     sock.sendto("\r\n".join(["SIP/2.0 200 OK", *kept, "Content-Length: 0", "", ""]).encode(), peer)
 
 
+class TransientStateError(Exception):
+    """API trạng thái trả 503 (lệnh CLI tới tổng đài chậm): chỉ lỗi này mới được thử lại."""
+
+
 def states():
     if not LINKED:
         status, page = fetch(f"{WEB}/")
@@ -44,6 +50,8 @@ def states():
         return {number: WEB_STATES[label] for number, label in re.findall(
             r'<tr><td><b>([0-9]+)</b></td><td><span class="dot[^"]*"></span>([^<]+)</td>', page)}
     status, body = fetch(f"{API}/registrations", headers={"Authorization": f"Bearer {SECRET}"})
+    if status == 503:
+        raise TransientStateError(body)
     assert status == 200, status
     value = json.loads(body)
     assert value["version"] == 1 and value["generated_at"] > 0
@@ -58,8 +66,14 @@ def wait_states(**expected):
                     for name, state in expected.items()}
     deadline = time.monotonic() + 8
     while True:
-        current = states()
-        actual = {name: current[name[1:]][1] for name in expected}
+        try:
+            current = states()
+        except TransientStateError:
+            # 503 tạm thời: thử lại trong hạn 8 giây; hết hạn thì vẫn báo lỗi, không che.
+            assert time.monotonic() < deadline, "API trạng thái vẫn 503 sau 8 giây"
+            time.sleep(0.1)
+            continue
+        actual = {name: current.get(name[1:], (None, "unknown"))[1] for name in expected}
         if actual == expected:
             return current
         assert time.monotonic() < deadline, (expected, actual)
@@ -114,5 +128,7 @@ def check_history():
     assert ("102", "101", "Đã nghe") in rows, rows
     assert ("103", "102", "Máy bận") in rows, rows
     assert all(re.fullmatch(r"10[123]", dst) for _, dst, _ in rows), rows
-    assert len(rows) == 5, rows   # hủy, máy bận, hai cuộc đã nghe, một cuộc bị từ chối
+    # Hủy, máy bận, hai cuộc đã nghe, một cuộc bị từ chối, và cuộc gọi máy nhận không đăng ký (480).
+    assert sum(1 for row in rows if row == ("101", "102", "Chưa kết nối")) == 2, rows
+    assert len(rows) == 6, rows
     assert re.search(r"<tr><td>20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9:]{8}</td>", page), "Thiếu thời gian"

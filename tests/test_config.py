@@ -105,6 +105,41 @@ class ConfigurationTest(unittest.TestCase):
             self.assertIn(f"VoIP Timing 102: {marker} call=${{VOIP_CALL}}", dialplan)
         self.assertIn("dateformat=%Y-%m-%d %H:%M:%S.%3q %z", configs["logger.conf"])
 
+    def test_routes_never_ring_caller_before_callee_answers_dial(self):
+        # Máy gọi không được nghe chuông giả: chỉ 100 Trying cho tới khi máy nhận trả 180 qua Dial.
+        self.options["extensions"][1]["push_token"] = "test_token_102_abcdEF012345"
+        dialplan = voip.render(self.options)["extensions.conf"]
+        self.assertNotIn("Ringing()", dialplan)
+        push = voip.push_route("102")
+        self.assertNotIn("Ringing", push)
+        self.assertNotIn("Ringing", voip.direct_route("102"))
+        # Vẫn có Dial thật (nơi 180 của máy nhận được chuyển tiếp) và Hangup(19) khi không đánh thức được.
+        self.assertIn("Dial(PJSIP/102,${VOIP_RING_LEFT}", push)
+        self.assertIn("same => n(wait),Set(VOIP_TRIES=0)", push)
+        self.assertIn("same => n,Hangup(19)", push)
+
+    def test_no_generated_config_line_starts_with_hash(self):
+        # Asterisk coi "#" đầu dòng là chỉ thị (#include...): chú thích phải dùng ";" hoặc nằm ngoài chuỗi.
+        self.options["extensions"][1]["push_token"] = "test_token_102_abcdEF012345"
+        for name, content in voip.render(self.options).items():
+            for number, line in enumerate(content.splitlines(), 1):
+                self.assertFalse(line.lstrip().startswith("#"), f"{name}:{number}: {line}")
+        for name, content in voip.render(self.options).items():
+            self.assertNotIn("\n#", "\n" + content, name)
+
+    def test_nat_stun_module_is_pinned_patched_and_version_guarded(self):
+        # Bản vá NAT STUN: mã nguồn 22.9.0 ghim SHA-256, bản vá fuzz 0, gói phải đúng 22.9.0, chép vào image cuối.
+        dockerfile = (ROOT / "voip_server/Dockerfile").read_text(encoding="utf-8")
+        patch = (ROOT / "voip_server/patches/res_rtp_stun_nat.patch").read_text(encoding="utf-8")
+        self.assertIn("FROM ${BUILD_FROM} AS rtp", dockerfile)
+        self.assertIn("c6326f68f80d3f66f22635ceb85da4b6ba4f13f41f4eff4647b541e7f3b7b461", dockerfile)
+        self.assertIn("patch -p1 --forward --fuzz=0 res_rtp_asterisk.c", dockerfile)
+        self.assertIn("asterisk~22.9.0", dockerfile)
+        self.assertIn("COPY --from=rtp /src/res_rtp_asterisk.so /usr/lib/asterisk/modules/res_rtp_asterisk.so", dockerfile)
+        self.assertIn("RTP NAT STUN", patch)
+        self.assertIn("stun_may_learn_remote", patch)
+        self.assertIn("+#ifdef HAVE_PJPROJECT", patch)
+
     def test_codec_order_prefers_opus_with_fallbacks(self):
         self.assertIn("disallow=all\nallow=opus,g722,alaw,ulaw,vp8,h264\n", voip.render(self.options)["pjsip.conf"])
 

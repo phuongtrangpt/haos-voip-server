@@ -33,6 +33,13 @@ nhập vào được, không hiển thị lại.
 và đồng bộ danh bạ (đặt `internal_secret` giống nhau ở hai add-on), hoặc chép mã sang
 `extensions[].push_token` của máy lẻ tương ứng. Cập nhật theo thứ tự: danh bạ, tổng đài, ứng dụng.
 
+## Video qua NAT (bản vá RTP)
+
+- Bản Asterisk 22.9.0 gốc chỉ học địa chỉ gửi RTP từ STUN khi địa chỉ đích còn trống. Điện thoại sau NAT thường quảng bá IP riêng trong SDP video (không tới được từ tổng đài), nên hình từ tổng đài bị gửi vào hư không dù điện thoại đã gửi STUN.
+- Add-on dựng lại `res_rtp_asterisk.so` với bản vá `patches/res_rtp_stun_nat.patch` trong giai đoạn `rtp` của Dockerfile. Mã nguồn 22.9.0 được ghim SHA-256; bản vá phải khớp hoàn toàn và gói phải đúng 22.9.0, nếu không thì build lỗi.
+- Bản vá chỉ cho STUN đổi địa chỉ khi: NAT bật, không dùng ICE, và luồng không nhận RTP hợp lệ trong 2 giây gần nhất. Trạng thái strict RTP và SRTP không thay đổi.
+- Hạn chế đã biết: ở chân chỉ nhận (recvonly), tổng đài không có RTP từ máy đó để "giữ" luồng, nên một STUN giả có thể đổi nơi gửi. Với chế độ Internet, nội dung vẫn được SRTP mã hóa nhưng luồng có thể bị chuyển hướng.
+
 ## Codec và mạng yếu
 
 - Thứ tự ưu tiên: Opus, G.722, PCMA, PCMU. Máy không có Opus vẫn gọi được với máy có Opus, tổng đài tự chuyển mã.

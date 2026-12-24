@@ -1,0 +1,73 @@
+--- a/res_rtp_asterisk.c
++++ b/res_rtp_asterisk.c
+@@ -407,6 +407,7 @@
+ 	unsigned short seedrxseqno;     /*!< What sequence number did they start with?*/
+ 	unsigned int rxcount;           /*!< How many packets have we received? */
+ 	unsigned int rxoctetcount;      /*!< How many octets have we received? should be rxcount *160*/
++	struct timeval last_valid_rx;   /*!< Thời điểm nhận RTP hợp lệ gần nhất (bản vá NAT STUN) */
+ 	unsigned int txcount;           /*!< How many packets have we sent? */
+ 	unsigned int txoctetcount;      /*!< How many octets have we sent? (txcount*160)*/
+ 	unsigned int cycles;            /*!< Shifted count of sequence number cycles */
+@@ -7915,6 +7916,7 @@
+ 	}
+ 
+ 	rtp->rxcount++;
++	rtp->last_valid_rx = ast_tvnow();
+ 	rtp->rxoctetcount += (res - hdrlen);
+ 	if (rtp->rxcount == 1) {
+ 		rtp->seedrxseqno = seqno;
+@@ -8242,6 +8244,34 @@
+ #endif
+ 
+ /*! \pre instance is locked */
++/*!
++ * \brief Quyết định STUN có được đổi địa chỉ gửi RTP hay không.
++ *
++ * Bản gốc chỉ học địa chỉ từ STUN khi địa chỉ đích còn trống, nên máy nhận sau NAT quảng bá IP
++ * riêng (không tới được) sẽ không bao giờ nhận hình. Bản vá chỉ cho phép khi: NAT bật, không có
++ * ICE, và luồng không nhận RTP hợp lệ trong 2 giây gần nhất (để STUN giả không cướp luồng đang chạy).
++ * Không đụng tới máy trạng thái strict RTP và không dựa vào cờ FLAG_NAT_ACTIVE (re-INVITE đặt lại địa chỉ).
++ */
++static int stun_may_learn_remote(struct ast_rtp_instance *instance, struct ast_rtp *rtp,
++	const struct ast_sockaddr *remote)
++{
++	if (ast_sockaddr_isnull(remote)) {
++		return 1;
++	}
++	if (!ast_rtp_instance_get_prop(instance, AST_RTP_PROPERTY_NAT)) {
++		return 0;
++	}
++#ifdef HAVE_PJPROJECT
++	if (rtp->ice) {
++		return 0;
++	}
++#endif
++	if (!ast_tvzero(rtp->last_valid_rx) && ast_tvdiff_ms(ast_tvnow(), rtp->last_valid_rx) < 2000) {
++		return 0;
++	}
++	return 1;
++}
++
+ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtcp)
+ {
+ 	struct ast_rtp *rtp = ast_rtp_instance_get_data(instance);
+@@ -8326,9 +8356,18 @@
+ 			return &ast_null_frame;
+ 		}
+ 		if ((ast_stun_handle_packet(rtp->s, &addr_tmp, read_area, res, NULL, NULL) == AST_STUN_ACCEPT) &&
+-		    ast_sockaddr_isnull(&remote_address)) {
++		    stun_may_learn_remote(instance, rtp, &remote_address)) {
+ 			ast_sockaddr_from_sin(&addr, &addr_tmp);
++			if (!ast_sockaddr_cmp(&remote_address, &addr)) {
++				return &ast_null_frame;
++			}
++			ast_debug_stun(1, "(%p) RTP NAT STUN: learned return address %s\n",
++				instance, ast_sockaddr_stringify(&addr));
+ 			ast_rtp_instance_set_remote_address(instance, &addr);
++			if (rtp->rtcp && rtp->rtcp->type == AST_RTP_INSTANCE_RTCP_STANDARD) {
++				ast_sockaddr_copy(&rtp->rtcp->them, &addr);
++				ast_sockaddr_set_port(&rtp->rtcp->them, ast_sockaddr_port(&addr) + 1);
++			}
+ 		}
+ 		return &ast_null_frame;
+ 	}

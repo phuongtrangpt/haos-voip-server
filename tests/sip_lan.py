@@ -1,6 +1,7 @@
 """Exercise two simulated LAN handsets against the real Asterisk process."""
 
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -458,7 +459,7 @@ def assert_busy(callee, receipt):
     print("PASS: ongoing call receives no interruption, third caller gets SIP 486 and missed-call event")
 
 
-def call(caller, callee, push_file=None, decline=False, cancel_before_answer=False):
+def call(caller, callee, push_file=None, decline=False, cancel_before_answer=False, never_register=False):
     previous_wake = push_file.read_text() if push_file is not None and push_file.exists() else None
     for phone in (caller, callee):
         if phone.media is not None:
@@ -477,8 +478,10 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
     branch = caller.request("INVITE", uri, target, call_id, 2, [*extra, auth], caller.sdp())
 
     if push_file is not None:
-        receive(caller, lambda first, h: first.startswith("SIP/2.0 180")
-                and header(h, "call-id") == call_id)
+        # Trong lúc chờ đánh thức máy gọi chỉ được nhận 100 Trying, không được nghe chuông giả.
+        trying = wait_for(caller, lambda first, h: first.startswith("SIP/2.0 100")
+                          and header(h, "call-id") == call_id, timeout=8)
+        assert trying is not None, "thiếu 100 Trying ngay sau INVITE"
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline and (not push_file.exists() or push_file.read_text() == previous_wake):
             time.sleep(0.05)
@@ -486,14 +489,31 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
         assert push_file.with_name("wake-token").read_text() == TOKENS[callee.number]
         # Đang chờ đánh thức: cả hai máy phải bận (ringing) dù máy nhận chưa đăng ký mới.
         hassio_check.wait_states(n101="ringing", n102="ringing")
+        # Máy nhận chưa đăng ký: tuyệt đối không có 180 trong khoảng này.
+        early = wait_for(caller, lambda first, h: first.startswith("SIP/2.0 180")
+                         and header(h, "call-id") == call_id, timeout=1.5)
+        assert early is None, "có 180 trước khi máy nhận đăng ký (chuông giả)"
+        if never_register:
+            await_timeout_without_ringback(caller, call_id, uri, branch)
+            # Tệp cancel còn nội dung của lần gọi trước: chờ đến khi đúng mã của cuộc gọi này.
+            cancelled = push_file.with_name("cancel")
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and (not cancelled.exists()
+                                                   or cancelled.read_text().strip() != expected_wake_id):
+                time.sleep(0.05)
+            assert cancelled.read_text().strip() == expected_wake_id
+            hassio_check.wait_states(n101="idle", n102="unavailable")
+            return
         if cancel_before_answer:
             caller.request("CANCEL", uri, target, call_id, 2, branch=branch)
             status, headers, _, _ = caller.response(call_id, "2 INVITE")
             assert status.startswith("SIP/2.0 487"), status
             caller.request("ACK", uri, header(headers, "to"), call_id, 2, branch=branch)
+            # Tệp cancel còn nội dung của lần gọi trước: chờ đến khi đúng mã của cuộc gọi này.
             cancelled = push_file.with_name("cancel")
             deadline = time.monotonic() + 8
-            while not cancelled.exists() and time.monotonic() < deadline:
+            while time.monotonic() < deadline and (not cancelled.exists()
+                                                   or cancelled.read_text().strip() != expected_wake_id):
                 time.sleep(0.05)
             assert cancelled.read_text().strip() == expected_wake_id
             hassio_check.wait_states(n101="idle", n102="unavailable")
@@ -510,6 +530,11 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
         f"Call-ID: {header(incoming, 'call-id')}", f"CSeq: {header(incoming, 'cseq')}",
         f"Contact: <{callee.contact}>", *extra,
     ]
+    if push_file is not None:
+        # Chỉ sau khi máy nhận đã đăng ký và nhận INVITE thì mới có 180 (chuyển tiếp qua Dial).
+        send(callee.signaling, peer, "SIP/2.0 180 Ringing", answer_headers[:-1])
+        receive(caller, lambda first, h: first.startswith("SIP/2.0 180")
+                and header(h, "call-id") == call_id)
     if push_file is None:
         # Đang đổ chuông: cả hai máy bận cho đến khi nghe máy hoặc kết thúc.
         hassio_check.wait_states(**{f"n{caller.number}": "ringing", f"n{callee.number}": "ringing"})
@@ -547,6 +572,23 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
         while time.monotonic() < deadline and cancelled.read_text().strip() != expected_wake_id:
             time.sleep(0.05)
         assert cancelled.read_text().strip() == expected_wake_id
+
+
+def await_timeout_without_ringback(caller, call_id, uri, branch):
+    """Máy nhận không bao giờ đăng ký: máy gọi không được có 180; hết giờ thì nhận 480 (Hangup(19))."""
+    deadline = time.monotonic() + 75
+    while True:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, "không có kết quả cuối sau 75 giây"
+        got = wait_for(caller, lambda first, h: header(h, "call-id") == call_id
+                       and first.startswith("SIP/2.0 ") and int(first.split()[1]) >= 180, timeout=remaining)
+        assert got is not None, "không có kết quả cuối sau 75 giây"
+        first, headers, _, _ = got
+        assert not first.startswith("SIP/2.0 180"), "có 180 khi máy nhận chưa đăng ký"
+        if int(first.split()[1]) >= 200:
+            break
+    assert first.startswith("SIP/2.0 480"), first
+    caller.request("ACK", uri, header(headers, "to"), call_id, 2, branch=branch)
 
 
 # Video (v0.2.3): cuộc gọi luôn bắt đầu bằng thoại; nâng/hạ video bằng re-INVITE trong cùng hội thoại.
@@ -734,7 +776,16 @@ def dialog_reinvite(call, side, offer_sdp, reply):
         to = call.a_from
     cseq = invite_in_dialog(sender, uri, frm, to, call.call_id, call.cseq[side] + 1, offer_sdp)
     call.cseq[side] = cseq
-    _, incoming, seen, peer = receive(receiver, lambda first, _: first.startswith("INVITE "))
+    try:
+        _, incoming, seen, peer = receive(receiver, lambda first, _: first.startswith("INVITE "))
+    except AssertionError:
+        # Chẩn đoán: tổng đài không chuyển re-INVITE; in mọi gói đang chờ ở hai phía.
+        for phone, name in ((sender, "bên khởi tạo"), (receiver, "bên nhận")):
+            pending = []
+            while not phone.inbox.empty():
+                pending.append(phone.inbox.get()[0].decode(errors="replace").split("\r\n")[0])
+            print(f"  [chẩn đoán re-INVITE {side}] {name} còn: {pending}", flush=True)
+        raise
     answer_headers = [f"Via: {value}" for value in incoming["via"]]
     answer_headers += [
         f"From: {header(incoming, 'from')}", f"To: {header(incoming, 'to')}",
@@ -930,6 +981,253 @@ def message_outside_dialog(caller, callee):
     print("PASS: tin ngoài hội thoại bị từ chối 415, không tới máy nhận", flush=True)
 
 
+# Kịch bản codec video (v0.2.3): máy mới chỉ đề nghị/trả lời H.264 với PT động như Linphone.
+H264_FMTP = "packetization-mode=1;profile-level-id=42801F"
+
+
+def video_codecs_detail(sdp):
+    """[(tên, PT, fmtp)] của mục m=video theo thứ tự đề nghị; [] nếu không có mục video."""
+    match = re.search(r"m=video \d+ RTP/AVP ([\d ]+)", sdp)
+    if not match:
+        return []
+    names = {int(pt): name for pt, name in re.findall(r"a=rtpmap:(\d+) ([A-Za-z0-9-]+)/", sdp)}
+    fmtps = {int(pt): value for pt, value in re.findall(r"a=fmtp:(\d+) ([^\r\n]*)", sdp)}
+    return [(names[int(pt)], int(pt), fmtps.get(int(pt))) for pt in match[1].split() if int(pt) in names]
+
+
+def video_codecs(sdp):
+    return [name for name, _, _ in video_codecs_detail(sdp)]
+
+
+# RFC 3264: số phiên tăng mỗi lần SDP đổi; re-INVITE giữ nguyên số sẽ bị tổng đài coi là không đổi.
+SDP_VERSION = itertools.count(100)
+
+
+def codec_video_sdp(phone, video_port, direction, codecs):
+    """SDP PCMA + một mục video với đúng các codec đã cho: [(PT, tên/clock, fmtp hoặc None)]."""
+    audio = phone.media.getsockname()[1]
+    pts = " ".join(str(pt) for pt, _, _ in codecs) or "96"
+    lines = [
+        "v=0", f"o=- 4 {next(SDP_VERSION)} IN IP4 {CLIENT_IP}", "s=H264 test", f"c=IN IP4 {CLIENT_IP}", "t=0 0",
+        f"m=audio {audio} RTP/AVP 8", "a=rtpmap:8 PCMA/8000", "a=ptime:20", "a=sendrecv",
+        f"m=video {video_port} RTP/AVP {pts}",
+    ]
+    for pt, rtpmap, fmtp in codecs:
+        lines.append(f"a=rtpmap:{pt} {rtpmap}")
+        if fmtp:
+            lines.append(f"a=fmtp:{pt} {fmtp}")
+    lines.append(f"a={direction}")
+    return "\r\n".join([*lines, ""])
+
+
+def h264_answer(phone, direction):
+    """Máy mới: chỉ trả lời H.264 (giữ PT và fmtp bên đề nghị); không có H.264 thì từ chối luồng video."""
+    def build(offer):
+        picked = [entry for entry in video_codecs_detail(offer) if entry[0] == "H264"][:1]
+        if not picked:
+            return codec_video_sdp(phone, 0, direction, [(96, "VP8/90000", None)])
+        _, pt, fmtp = picked[0]
+        port = phone.video.getsockname()[1]
+        return codec_video_sdp(phone, port, direction, [(pt, "H264/90000", fmtp)])
+    return build
+
+
+def describe(label, sdp):
+    details = [f"{name} PT{pt}" + (f" ({fmtp})" if fmtp else "") for name, pt, fmtp in video_codecs_detail(sdp)]
+    return f"{label}: {', '.join(details) or 'không có video'}"
+
+
+def verify_h264(caller, callee):
+    """Máy đề nghị CHỈ H.264 (PT động 101), sendonly rồi sendrecv. Bắt buộc: gói H.264 tới đầu kia."""
+    for initiator in ("A", "B"):
+        sender, receiver = (caller, callee) if initiator == "A" else (callee, caller)
+        call = establish(caller, callee)
+        for direction, reply_direction in (("sendonly", "recvonly"), ("sendrecv", "sendrecv")):
+            offer = codec_video_sdp(sender, sender.video.getsockname()[1], direction,
+                                    [(101, "H264/90000", H264_FMTP)])
+            receiver_reply = h264_answer(receiver, reply_direction)
+            seen, answer = dialog_reinvite(call, initiator, offer, receiver_reply)
+            sdp_a, sdp_b = (answer, seen) if initiator == "A" else (seen, answer)
+            print(f"  [H264 khởi tạo {initiator}, {direction}] {describe('chân nhận thấy (tổng đài gửi)', seen)}; "
+                  f"{describe('chân khởi tạo nhận (tổng đài trả)', answer)}", flush=True)
+            assert video_codecs(seen)[:1] == ["H264"], f"chân nhận không thấy H.264: {seen}"
+            assert video_codecs(answer)[:1] == ["H264"], f"chân khởi tạo không nhận H.264: {answer}"
+            directions = [(sender, receiver, sdp_a if initiator == "A" else sdp_b,
+                           sdp_b if initiator == "A" else sdp_a, 1, "khởi tạo->nhận")]
+            if direction == "sendrecv":
+                directions.append((receiver, sender, sdp_b if initiator == "A" else sdp_a,
+                                   sdp_a if initiator == "A" else sdp_b, 2, "nhận->khởi tạo"))
+            for src, dst, sdp_src, sdp_dst, index, name in directions:
+                sending, expecting = video_peer(sdp_src), video_peer(sdp_dst)
+                assert sending is not None and expecting is not None, f"{name} thiếu luồng H.264"
+                good = measure_video(src, dst, sending[0], sending[1], expecting[1], index)
+                print(f"    RTP H.264 {name}: {good}/40 gói tới nơi (PT gửi {sending[1]}, PT nhận {expecting[1]})",
+                      flush=True)
+                assert good >= MIN_VIDEO_PACKETS, f"{name}: H.264 chỉ {good}/40 gói"
+        end_call(call)
+    print("PASS: máy đề nghị chỉ H.264 PT động, sendonly rồi sendrecv, gói H.264 tới cả hai chiều", flush=True)
+
+
+def legacy_offer_probe(caller, callee):
+    """Chỉ đo, không assert: máy cũ đề nghị VP8+H.264 hoặc H.264+VP8, máy mới chỉ trả lời H.264."""
+    orders = {
+        "VP8 trước": [(96, "VP8/90000", None), (97, "H264/90000", H264_FMTP)],
+        "H264 trước": [(97, "H264/90000", H264_FMTP), (96, "VP8/90000", None)],
+    }
+    for label, codecs in orders.items():
+        for initiator in ("A", "B"):
+            sender, receiver = (caller, callee) if initiator == "A" else (callee, caller)
+            call = establish(caller, callee)
+            offer = codec_video_sdp(sender, sender.video.getsockname()[1], "sendrecv", codecs)
+            seen, answer = dialog_reinvite(call, initiator, offer, h264_answer(receiver, "sendrecv"))
+            sdp_a, sdp_b = (answer, seen) if initiator == "A" else (seen, answer)
+            print(f"  [đo: đề nghị {label}, khởi tạo {initiator}] {describe('chân nhận thấy', seen)}; "
+                  f"{describe('chân khởi tạo nhận', answer)}", flush=True)
+            # Codec được thương lượng với máy khởi tạo (chân trả lời đầu tiên); mọi chân dùng PT của codec đó.
+            negotiated = video_codecs(answer)[:1]
+            print(f"    codec thương lượng: {negotiated}", flush=True)
+            results = []
+            for src, dst, sdp_src, sdp_dst, name in (
+                (sender, receiver, sdp_b if initiator == "B" else sdp_a, sdp_a if initiator == "B" else sdp_b, "khởi tạo->nhận"),
+                (receiver, sender, sdp_a if initiator == "B" else sdp_b, sdp_b if initiator == "B" else sdp_a, "nhận->khởi tạo"),
+            ):
+                if not negotiated or video_pt(sdp_src, negotiated[0]) is None or video_pt(sdp_dst, negotiated[0]) is None:
+                    results.append(f"{name} không có luồng {negotiated}")
+                    continue
+                address = video_peer(sdp_src)[0] if video_peer(sdp_src) else None
+                sending_port = (video_peer(sdp_src) or (None, None))[0]
+                if sending_port is None or video_peer(sdp_dst) is None:
+                    results.append(f"{name} không có luồng video")
+                    continue
+                send_pt = video_pt(sdp_src, negotiated[0])
+                recv_pt = video_pt(sdp_dst, negotiated[0])
+                good = measure_video(src, dst, sending_port, send_pt, recv_pt, 1)
+                results.append(f"{name} {good}/40 gói (PT gửi {send_pt}, PT nhận {recv_pt})")
+            print(f"    RTP: {'; '.join(results)}", flush=True)
+            end_call(call)
+
+
+# NAT (v0.2.4): máy nhận sau NAT ghi IP riêng không tới được trong SDP video, chỉ gửi STUN
+# Binding Request từ cổng video thật (như Linphone). Tổng đài phải học địa chỉ thật từ STUN.
+UNREACHABLE_IP = "192.0.2.99"  # TEST-NET-1: không có máy nào ở đó, mô phỏng IP riêng không tới được
+
+
+def stun_request():
+    """Binding Request STUN không thuộc tính, đúng dạng Linphone gửi."""
+    return struct.pack("!HHI", 0x0001, 0, 0x2112A442) + os.urandom(12)
+
+
+def media_address_sdp(phone, video_port, direction, codecs, address):
+    """Như codec_video_sdp nhưng c= riêng cho mục video (IP quảng bá trong SDP)."""
+    lines = codec_video_sdp(phone, video_port, direction, codecs).split("\r\n")
+    index = next(i for i, line in enumerate(lines) if line.startswith("m=video"))
+    lines.insert(index + 1, f"c=IN IP4 {address}")
+    return "\r\n".join(lines)
+
+
+def stun_keepalives(sock, target, stop):
+    """Gửi STUN mỗi 500 ms từ socket video tới cổng video của tổng đài đến khi stop được đặt."""
+    while not stop.is_set():
+        sock.sendto(stun_request(), target)
+        stop.wait(0.5)
+
+
+def run_with_stun(sock, target, action):
+    stop = threading.Event()
+    worker = threading.Thread(target=stun_keepalives, args=(sock, target, stop), daemon=True)
+    worker.start()
+    try:
+        time.sleep(0.6)
+        return action()
+    finally:
+        stop.set()
+        worker.join()
+
+
+def rtp_keepalives(sock, target, pt, stop):
+    """Gửi RTP video giả đều đặn từ socket của máy nhận: luồng của nó được coi là đang hoạt động."""
+    seq = 0
+    while not stop.is_set():
+        seq += 1
+        sock.sendto(struct.pack("!BBHII", 0x80, pt, seq, seq * 3000, 0x200) + b"\x40" * VIDEO_FRAME, target)
+        stop.wait(0.02)
+
+
+def verify_nat_stun(caller, callee):
+    """Kiểm thử NAT: B (máy nhận sau NAT) quảng bá IP không tới được; tổng đài phải học địa chỉ thật từ STUN.
+
+    Hướng luồng đổi bằng re-INVITE do B khởi tạo (cùng kiểu với verify_h264, đã chạy ổn định).
+    """
+    call = establish(caller, callee)
+    # B mời lại: video recvonly, IP quảng bá không tới được. A trả lời sendrecv.
+    offer = media_address_sdp(callee, callee.video.getsockname()[1], "recvonly", [(96, "VP8/90000", None)],
+                              UNREACHABLE_IP)
+    seen, answer = dialog_reinvite(call, "B", offer, lambda o: codec_video_sdp(
+        caller, caller.video.getsockname()[1], "sendrecv", [(video_pt(o, "VP8"), "VP8/90000", None)]))
+    to_a = video_peer(seen)[0]      # cổng tổng đài dành cho A
+    to_b = video_peer(answer)[0]    # cổng tổng đài dành cho B (STUN của B phải gửi tới đây)
+    pt_a, pt_b = video_pt(seen, "VP8"), video_pt(answer, "VP8")
+    print(f"  [NAT] B quảng bá {UNREACHABLE_IP}; cổng tổng đài cho B {to_b}; STUN của B từ {callee.video.getsockname()}",
+          flush=True)
+
+    # 1. Chỉ có STUN từ cổng thật: A phải tới được B.
+    good = run_with_stun(callee.video, to_b, lambda: measure_video(caller, callee, to_a, pt_a, pt_b, 1))
+    print(f"    A->B khi B chỉ gửi STUN: {good}/40 gói tới nơi", flush=True)
+    assert good >= MIN_VIDEO_PACKETS, f"NAT: chỉ {good}/40 gói tới B (địa chỉ quảng bá không tới được)"
+
+    # 2. B bật camera (sendrecv, địa chỉ thật): B gửi được, A nhận được; rồi B tắt (recvonly, quảng bá lại
+    #    IP không tới được, re-INVITE đặt lại địa chỉ): A phải khôi phục đường tới B nhờ STUN.
+    send_on = codec_video_sdp(callee, callee.video.getsockname()[1], "sendrecv", [(pt_b, "VP8/90000", None)])
+    seen, answer = dialog_reinvite(call, "B", send_on, lambda o: codec_video_sdp(
+        caller, caller.video.getsockname()[1], "sendrecv", [(pt_a, "VP8/90000", None)]))
+    to_b = video_peer(answer)[0]
+    good = measure_video(callee, caller, to_b, pt_b, pt_a, 2)
+    print(f"    B->A khi B bật camera: {good}/40 gói", flush=True)
+    assert good >= MIN_VIDEO_PACKETS, f"NAT: B bật camera nhưng chỉ {good}/40 gói tới A"
+    off = media_address_sdp(callee, callee.video.getsockname()[1], "recvonly", [(pt_b, "VP8/90000", None)],
+                            UNREACHABLE_IP)
+    dialog_reinvite(call, "B", off, lambda o: codec_video_sdp(
+        caller, caller.video.getsockname()[1], "sendrecv", [(pt_a, "VP8/90000", None)]))
+    good = run_with_stun(callee.video, to_b, lambda: measure_video(caller, callee, to_a, pt_a, pt_b, 1))
+    print(f"    A->B sau khi B tắt camera (re-INVITE đặt lại địa chỉ): {good}/40 gói", flush=True)
+    assert good >= MIN_VIDEO_PACKETS, f"NAT: sau khi tắt camera chỉ {good}/40 gói tới B"
+
+    # 3. Đang có RTP từ B thì STUN giả từ cổng khác không được đổi hướng luồng.
+    dialog_reinvite(call, "B", send_on, lambda o: codec_video_sdp(
+        caller, caller.video.getsockname()[1], "sendrecv", [(pt_a, "VP8/90000", None)]))
+    decoy = udp_socket()
+    decoy.settimeout(0.2)
+    decoy_rtp = []
+    stop_listen, stop_b = threading.Event(), threading.Event()
+
+    def decoy_listen():
+        while not stop_listen.is_set():
+            try:
+                packet = decoy.recvfrom(2048)[0]
+            except (socket.timeout, OSError):
+                continue
+            if packet[0] & 0xC0 == 0x80:
+                decoy_rtp.append(packet)
+
+    listener = threading.Thread(target=decoy_listen, daemon=True)
+    listener.start()
+    b_rtp = threading.Thread(target=rtp_keepalives, args=(callee.video, to_b, pt_b, stop_b), daemon=True)
+    b_rtp.start()
+    try:
+        good = run_with_stun(decoy, to_b, lambda: measure_video(caller, callee, to_a, pt_a, pt_b, 1))
+    finally:
+        stop_b.set()
+        b_rtp.join()
+        stop_listen.set()
+        listener.join()
+    print(f"    khi B đang gửi RTP, STUN giả từ cổng khác: B nhận {good}/40; cổng giả nhận {len(decoy_rtp)} gói RTP",
+          flush=True)
+    assert good >= MIN_VIDEO_PACKETS, f"STUN giả đã cướp luồng: B chỉ nhận {good}/40 gói"
+    assert not decoy_rtp, "cổng STUN giả nhận được RTP"
+    end_call(call)
+    print("PASS: NAT: học địa chỉ từ STUN, khôi phục sau re-INVITE, STUN giả không cướp luồng đang chạy", flush=True)
+
+
 def verify_message(caller, callee):
     """Tin trong hội thoại sau khi đã nâng video; bên nhận từ chối 415 thì cuộc gọi vẫn sống."""
     call = establish(caller, callee)
@@ -991,6 +1289,8 @@ def main():
     push_file = os.environ.get("VOIP_TEST_PUSH_FILE")
     if push_file:
         verify_chat(caller, callee, Path(push_file).with_name("chat"))
+        call(caller, callee, Path(push_file), never_register=True)
+        print("PASS: máy nhận không đăng ký thì máy gọi không có 180, hết 60 giây nhận 480 và hủy Push")
         call(caller, callee, Path(push_file), cancel_before_answer=True)
         print("PASS: bỏ cuộc gọi khi chưa nghe gửi hủy Push đúng mã")
         call(caller, callee, Path(push_file))
@@ -1008,6 +1308,9 @@ def main():
         verify_codecs(caller, callee)
         verify_video(caller, callee)
         verify_message(caller, callee)
+        verify_h264(caller, callee)
+        verify_nat_stun(caller, callee)
+        legacy_offer_probe(caller, callee)
     hassio_check.wait_states(n101="idle", n102="idle")
     call(callee, caller, decline=True)
     print("PASS: SIP 603 kết thúc cuộc gọi phía máy gọi")
