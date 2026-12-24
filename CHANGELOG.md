@@ -7,6 +7,9 @@ Cập nhật theo thứ tự **tổng đài → ứng dụng**.
 - Gọi video: đang đàm thoại bấm **Bật camera** để gửi hình, có nút đổi camera trước/sau. Cuộc gọi luôn bắt đầu bằng thoại; camera chỉ mở khi chính người dùng bấm. Chưa thử trên điện thoại thật.
 - Máy kia dùng bản ứng dụng cũ thì cuộc gọi vẫn là thoại bình thường, nhưng ứng dụng không biết chắc bên kia có xem được hình hay không.
 - Ứng dụng (sau bản 1170): sửa lỗi máy chỉ xem hình lại hiện "Tắt camera" và không tắt được; camera chỉ bật khi chính người dùng bấm, kể cả khi đổi mạng.
+- Ứng dụng (sau bản 1171): khi đang xem hình, các nút thu gọn thành một hàng ở đáy và tự ẩn sau vài giây; chạm màn hình để hiện lại.
+- Ứng dụng (sau bản 1171): chất lượng hình tự điều chỉnh. Hai máy cùng dùng Wi-Fi tốt thì gửi 720p; máy nhận tự báo mức phù hợp với mạng của nó để máy gửi giảm hoặc tăng. Mạng di động hoặc mạng tính phí giới hạn 480p, khoảng 400 kbps mỗi chiều. Cả hai máy cần bản mới; với bản cũ hình giữ ở 480p.
+- Ứng dụng (sau bản 1171): ưu tiên H.264, VP8 dự phòng.
 - Tổng đài: cho phép video VP8 và H.264, chỉ chuyển tiếp chứ không chuyển mã.
 - Tổng đài: tự kết thúc cuộc gọi khi một máy mất kết nối quá 60 giây (giữ máy: 10 phút). Trước đây cuộc gọi treo có thể khiến máy lẻ bị báo bận sai trong nhiều phút.
 - Tổng đài: ghi vào log máy nào đang giữ đường dây mỗi khi báo bận.

@@ -875,6 +875,77 @@ def end_call(call):
     hassio_check.wait_states(n101="idle", n102="idle")
 
 
+# Tin nhắn trong hội thoại (v0.2.3): kênh hợp đồng cho cấu hình video, không đi qua chat ngoài hội thoại.
+MESSAGE_TYPE = "application/vnd.callgiadinh.video+json"
+MESSAGE_BODY = '{"v":1,"max_kbps":400,"max_height":480}'
+
+
+def message_in_dialog(call, side, reply_code):
+    """MESSAGE trong hội thoại do side ('A' hoặc 'B') gửi; bên kia trả reply_code (200 hoặc 415...).
+
+    Trả về mã mà người gửi nhận được. Kiểm tra Content-Type và thân nguyên vẹn khi tới đầu bên kia.
+    """
+    if side == "A":
+        sender, receiver = call.caller, call.callee
+        uri, frm, to = call.a_contact, call.caller.identity, call.a_to
+    else:
+        sender, receiver = call.callee, call.caller
+        uri = call.b_remote
+        frm = f"<sip:{call.callee.number}@{SERVER_IP}>;tag={call.b_tag}"
+        to = call.a_from
+    cseq = call.cseq[side] + 1
+    call.cseq[side] = cseq
+    send_in_dialog(sender, "MESSAGE", uri, frm, to, call.call_id, cseq,
+                   [f"Content-Type: {MESSAGE_TYPE}"], MESSAGE_BODY)
+    _, incoming, body, peer = receive(receiver, lambda first, _: first.startswith("MESSAGE "))
+    assert header(incoming, "content-type") == MESSAGE_TYPE, header(incoming, "content-type")
+    assert body == MESSAGE_BODY, body
+    reply = [f"Via: {value}" for value in incoming["via"]]
+    reply += [f"From: {header(incoming, 'from')}", f"To: {header(incoming, 'to')}",
+              f"Call-ID: {header(incoming, 'call-id')}", f"CSeq: {header(incoming, 'cseq')}"]
+    send(receiver.signaling, peer, f"SIP/2.0 {reply_code}", reply)
+    status, _, _, _ = sender.response(call.call_id, f"{cseq} MESSAGE")
+    return status
+
+
+def message_outside_dialog(caller, callee):
+    """Cùng Content-Type nhưng ngoài hội thoại: không được chuyển tới máy nhận, không thành tin chat."""
+    uri = f"sip:{callee.number}@{SERVER_IP}"
+    target = f"<{uri}>"
+    call_id = token()
+    extra = [f"Content-Type: {MESSAGE_TYPE}"]
+    caller.request("MESSAGE", uri, target, call_id, 1, extra, MESSAGE_BODY)
+    status, headers, _, _ = caller.response(call_id, "1 MESSAGE")
+    assert status.startswith("SIP/2.0 401"), status
+    auth = digest(header(headers, "www-authenticate"), "MESSAGE", uri, caller.number, caller.password)
+    caller.request("MESSAGE", uri, target, call_id, 2, [*extra, auth], MESSAGE_BODY)
+    status, _, _, _ = caller.response(call_id, "2 MESSAGE")
+    assert status.startswith("SIP/2.0 415"), f"tin ngoài hội thoại phải bị từ chối 415: {status}"
+    try:
+        receive(callee, lambda first, _: first.startswith("MESSAGE "), timeout=3)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("tin ngoài hội thoại vẫn tới máy nhận")
+    print("PASS: tin ngoài hội thoại bị từ chối 415, không tới máy nhận", flush=True)
+
+
+def verify_message(caller, callee):
+    """Tin trong hội thoại sau khi đã nâng video; bên nhận từ chối 415 thì cuộc gọi vẫn sống."""
+    call = establish(caller, callee)
+    seen, answer = dialog_reinvite(call, "A", av_sdp(caller, caller.video.getsockname()[1], "sendrecv"),
+                                   reply_with(callee, "sendrecv"))
+    assert video_peer(answer) is not None, "không nâng được video để kiểm tra tin nhắn"
+    assert message_in_dialog(call, "A", 200) == "SIP/2.0 202 Accepted"
+    assert message_in_dialog(call, "B", 200) == "SIP/2.0 202 Accepted"
+    print("PASS: tin trong hội thoại sau re-INVITE video đi hai chiều, nguyên Content-Type và thân", flush=True)
+    status = message_in_dialog(call, "B", 415)
+    print(f"  bên nhận từ chối 415: người gửi nhận {status}", flush=True)
+    end_call(call)
+    print("PASS: bên nhận từ chối tin, cuộc gọi vẫn kết thúc bình thường bằng BYE", flush=True)
+    message_outside_dialog(caller, callee)
+
+
 def verify_video(caller, callee):
     run_policy(caller, callee, "asym")
     run_reject(caller, callee)
@@ -936,6 +1007,7 @@ def main():
         hassio_check.wait_states(n101="idle", n102="idle")
         verify_codecs(caller, callee)
         verify_video(caller, callee)
+        verify_message(caller, callee)
     hassio_check.wait_states(n101="idle", n102="idle")
     call(callee, caller, decline=True)
     print("PASS: SIP 603 kết thúc cuộc gọi phía máy gọi")

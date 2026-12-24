@@ -12,10 +12,17 @@ import android.media.MediaPlayer;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.graphics.SurfaceTexture;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.params.StreamConfigurationMap;
 import android.os.Handler;
+import android.os.PowerManager;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.Size;
 import android.view.TextureView;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +32,10 @@ import org.linphone.core.Address;
 import org.linphone.core.Call;
 import org.linphone.core.CallParams;
 import org.linphone.core.CallStats;
+import org.linphone.core.ChatMessage;
+import org.linphone.core.ChatRoom;
+import org.linphone.core.ChatRoomParams;
+import org.linphone.core.Content;
 import org.linphone.core.Core;
 import org.linphone.core.CoreListenerStub;
 import org.linphone.core.ErrorInfo;
@@ -386,6 +397,8 @@ final class CallSession {
         // (syncCamera); cuộc gọi bắt đầu bằng thoại và chính sách không tự khởi tạo hay tự chấp nhận video.
         SipTuning.applyVideo(core);
         core.setVideoCaptureEnabled(false);
+        // Tin báo trần video đi trong hội thoại của cuộc gọi; chỉ Core của cuộc gọi bật, chat gia đình dùng Core riêng.
+        core.getConfig().setInt("sip", "chat_use_call_dialogs", 1);
         core.setVideoDisplayEnabled(true);
         core.setVideoPreviewEnabled(false);
         VideoActivationPolicy videoPolicy = factory.createVideoActivationPolicy();
@@ -393,6 +406,12 @@ final class CallSession {
         videoPolicy.setAutomaticallyAccept(false);
         core.setVideoActivationPolicy(videoPolicy);
         if (remoteView != null) core.setNativeVideoWindowId(remoteView);
+        // Trần video của bên kia (SIP MESSAGE trong hội thoại) được nhận ở đây.
+        core.addListener(new CoreListenerStub() {
+            @Override public void onMessageReceived(Core c, ChatRoom room, ChatMessage message) {
+                onCapMessage(message);
+            }
+        });
         // Linphone tự từ chối INVITE sau inc_timeout (mặc định khoảng 30 giây, khi đó người gọi thấy "bận").
         // Đặt 75 giây để hạn chờ dài hơn 60 giây của tổng đài: tổng đài tự CANCEL, không phải máy nhận.
         core.setIncTimeout(75);
@@ -517,6 +536,9 @@ final class CallSession {
             onRemoteVideoOffer(call);
         } else if (state == Call.State.Updating) {
             owner.onSessionChanged();
+        } else if (state == Call.State.Error && levelChange.active() && talking && !ending) {
+            // Lỗi giữa lúc đổi mức: theo máy trạng thái (thử lại có độ trễ), không tắt ý muốn camera của người dùng.
+            failLevelStep(networkUnmetered());
         } else if (state == Call.State.Error && videoUpdating && talking && !ending) {
             // Re-INVITE video lỗi: giữ cuộc thoại, không kết thúc. Nếu Linphone đóng cuộc gọi thì End sẽ đến sau.
             videoUpdating = false;
@@ -653,6 +675,29 @@ final class CallSession {
     private boolean videoUpdating;
     /** Lần đầu có video trong cuộc gọi đã xử lý loa ngoài. */
     private boolean videoRouteDone;
+    /** Bộ điều chỉnh chất lượng video theo đường truyền; chỉ chạy khi máy đang gửi hình. */
+    private final VideoQuality quality = new VideoQuality();
+    private final VideoQuality.LevelChange levelChange = new VideoQuality.LevelChange();
+    private final VideoQuality.ReceiveCap recvCap = new VideoQuality.ReceiveCap();
+    private VideoQuality.Level qualityLevel = VideoQuality.Level.MID;
+    private boolean qualityTicking;
+    private boolean changeReceives;
+    private long videoStateLogAt = -1;
+    private boolean highAllowed;
+    private VideoQuality.Level remoteCapLevel;
+    private long remoteCapAt;
+    private long capSentAt = -1;
+    private Boolean lastUnmetered;
+    private final VideoQuality.RemoteVideoGrace remoteGrace = new VideoQuality.RemoteVideoGrace();
+    /** Lịch thử lại đổi mức có độ trễ ngẫu nhiên; huỷ khi cuộc gọi kết thúc hoặc đổi mức bị huỷ. */
+    private boolean levelRetryPending;
+    private VideoQuality.LevelChange.Action pendingAction = VideoQuality.LevelChange.Action.NONE;
+    private static final java.util.Random RETRY_RANDOM = new java.util.Random();
+    private final Runnable levelRetry = () -> {
+        levelRetryPending = false;
+        if (!talking || ending || completed || active == null || !levelChange.active()) return;
+        executeLevelAction(pendingAction, networkUnmetered());
+    };
     /** Người dùng tự đổi nguồn âm thanh: không tự chuyển loa nữa. */
     private boolean userRouted;
     private TextureView remoteView;
@@ -663,7 +708,9 @@ final class CallSession {
      * Không đọc Call.isCameraEnabled(): cờ đó mặc định bật ngay khi có luồng video.
      */
     boolean cameraOn() {
-        return talking && !ending && active != null && VideoPlan.sending(wantCamera, videoNegotiated(), localSends());
+        if (!talking || ending || active == null) return false;
+        // Trong lúc đổi mức, nhãn camera theo ý người dùng để không nháy.
+        return levelChange.active() ? wantCamera : VideoPlan.sending(wantCamera, videoNegotiated(), localSends());
     }
 
     private MediaDirection localDirection() {
@@ -693,7 +740,10 @@ final class CallSession {
 
     /** Đang nhận hình của bên kia. */
     boolean remoteVideo() {
-        return talking && !ending && videoNegotiated() && sendsVideo(active.getRemoteParams());
+        if (!talking || ending || active == null) return false;
+        // Ân hạn xét trước điều kiện đàm phán: khi bên kia gỡ m=video thì hình vẫn hiện thêm 2 giây.
+        trackRemoteVideo();
+        return remoteGrace.showing(SystemClock.elapsedRealtime(), remoteSendsVideo());
     }
 
     /** Có hình theo bất kỳ chiều nào. */
@@ -832,6 +882,10 @@ final class CallSession {
             syncCamera();
             return;
         }
+        boolean unmetered = networkUnmetered();
+        // Bắt đầu gửi hình: chọn mức = min(khả năng gửi, trần bên kia) và đặt cấu hình Core TRƯỚC re-INVITE.
+        if (send && !localSends()) prepareSendLevel(unmetered);
+        else if (send) applyCoreLevel(qualityLevel, unmetered);
         CallParams params = core.createCallParams(active);
         if (params == null) return;
         boolean enabling = VideoPlan.hasVideo(desired) && !videoNegotiated();
@@ -882,6 +936,9 @@ final class CallSession {
             call.acceptUpdate(null);
             return;
         }
+        trackRemoteVideo();
+        // Máy trả lời cũng phải đặt cấu hình mức của mình trước khi chấp nhận, để luồng khởi động đúng mức.
+        if (wantCamera) applyCoreLevel(qualityLevel, networkUnmetered());
         // Camera theo ý người dùng (wantCamera), không theo cờ của Linphone; bên kia thêm video không tự bật camera.
         fillVideoParams(reply, wantCamera, sendsVideo(remote));
         syncCamera();
@@ -893,6 +950,16 @@ final class CallSession {
     /** Sau mỗi lần cuộc gọi về StreamsRunning: đồng bộ trạng thái video và xử lý việc đang chờ. */
     private void afterVideoUpdate() {
         if (!talking || ending || completed || active == null) return;
+        if (levelChange.active()) {
+            // Đang đổi mức: StreamsRunning chỉ là thành công khi hướng gửi đúng bước. Bị từ chối (491, 488) thì Linphone
+            // quay về StreamsRunning với hướng cũ, khi đó phải coi là lỗi.
+            boolean ok = levelChange.stage() == VideoQuality.LevelChange.Stage.RECV_ONLY
+                    ? !localSends() : (localSends() || !wantCamera);
+            driveLevelChange(levelChange.onStreamsRunning(SystemClock.elapsedRealtime(), ok), networkUnmetered());
+            if (levelChange.active() || levelRetryPending) return;
+        }
+        trackRemoteVideo();
+        startQualityLoop();
         videoUpdating = false;
         boolean negotiated = videoNegotiated();
         if (!negotiated) {
@@ -939,19 +1006,364 @@ final class CallSession {
         }, MSG_SHORT_MS);
     }
 
-    /** Tắt hình: không còn yêu cầu nào đang chờ, gỡ cửa sổ khỏi Core. */
+    /**
+     * Tắt hình: không còn yêu cầu nào đang chờ, gỡ cửa sổ khỏi Core. Trạng thái điều chỉnh chất lượng
+     * (trần bên kia, bộ đếm nhận, máy đổi mức) cũng được dọn ở đây, để lần bật camera sau bắt đầu sạch.
+     */
     private void videoStop() {
         wantCamera = false;
         pendingVideo = false;
         videoRequested = false;
         videoUpdating = false;
         videoSeen = false;
+        cancelLevelChange();
         if (core != null) core.setVideoCaptureEnabled(false);
         if (core != null) {
             core.setNativePreviewWindowId(null);
             core.setNativeVideoWindowId(null);
         }
     }
+
+    /**
+     * Gọi ở mỗi StreamsRunning, kể cả khi chỉ có thoại: bật vòng báo trần cho bên kia. Trần nhận ban đầu
+     * CAO nếu Wi-Fi không tính phí, VỪA nếu di động. Vòng chạy đến hết cuộc gọi.
+     */
+    private void startQualityLoop() {
+        if (qualityTicking) return;
+        qualityTicking = true;
+        highAllowed = supportsHigh();
+        recvCap.reset(networkUnmetered());
+        handler.post(this::tuneVideo);
+    }
+
+    /**
+     * Mỗi 3 giây: (1) chiều nhận: tự tính trần của máy này và báo cho bên kia khi đổi, khi mạng đổi, hoặc theo
+     * nhịp (15 giây khi có hình, 60 giây khi chỉ có thoại); (2) chiều gửi khi máy đang gửi hình: tính mức theo
+     * trần bên kia, mạng của mình và fps guard, rồi đổi mức qua {@link VideoQuality.LevelChange}.
+     */
+    private void tuneVideo() {
+        if (!talking || ending || completed || active == null) {
+            qualityTicking = false;
+            return;
+        }
+        handler.postDelayed(this::tuneVideo, 3_000);
+        if (active.getState() != Call.State.StreamsRunning) return;
+        long now = SystemClock.elapsedRealtime();
+        trackRemoteVideo();
+        if (held) {
+            if (levelChange.active()) {
+                cancelLevelChange();
+                pendingVideo = true;
+            }
+            return;
+        }
+        boolean unmetered = networkUnmetered();
+        boolean netChanged = lastUnmetered != null && lastUnmetered != unmetered;
+        lastUnmetered = unmetered;
+        CallStats audio = active.getAudioStats();
+        CallStats video = videoNegotiated() ? active.getVideoStats() : null;
+        boolean withVideo = videoNegotiated();
+        boolean receivingVideo = withVideo && remoteSendsVideo();
+
+        if (audio != null) {
+            // Chiều nhận: RTCP do máy này gửi phản ánh chất lượng luồng đến nó. Khi đang nhận hình thì lấy mức xấu
+            // hơn giữa âm thanh và hình.
+            float lossAudio = audio.getSenderLossRate();
+            float lossVideo = video == null ? 0f : video.getSenderLossRate();
+            float jitterAudio = audio.getSenderInterarrivalJitter() * 1000f;
+            float jitterVideo = video == null ? 0f : video.getSenderInterarrivalJitter() * 1000f;
+            float loss = VideoQuality.signalLoss(lossAudio, lossVideo, receivingVideo);
+            float jitter = VideoQuality.signalLoss(jitterAudio, jitterVideo, receivingVideo);
+            VideoQuality.Level before = recvCap.level();
+            VideoQuality.Level recv = recvCap.update(now, VideoQuality.receiverCap(unmetered, loss, jitter), unmetered);
+            if (recv != before) {
+                Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=recv"
+                        + " old=" + before + " new=" + recv + " net=" + (unmetered ? "wifi" : "mobile")
+                        + " lossAudio=" + lossAudio + " lossVideo=" + lossVideo + " jitter=" + jitter);
+            }
+            long interval = withVideo ? 15_000 : 60_000;
+            if (recv != before || netChanged || capSentAt < 0 || now - capSentAt >= interval) {
+                sendCap(recv, unmetered, now);
+            }
+        }
+
+        if (videoStateLogAt < 0 || now - videoStateLogAt >= 15_000) {
+            videoStateLogAt = now;
+            logVideoState(audio, video, unmetered);
+        }
+
+        if (levelChange.active()) {
+            // Đang đổi mức: chỉ xử lý quá hạn khi không có lịch thử lại đang chờ.
+            if (!levelRetryPending && levelChange.timedOut(now)) failLevelStep(unmetered);
+            return;
+        }
+        if (videoUpdating || !wantCamera || !localSends() || !withVideo) return;
+        CallParams current = active.getCurrentParams();
+        if (current == null) return;
+        VideoQuality.Decision decision = quality.update(now, new VideoQuality.Sample(
+                current.getSentFramerate(), unmetered, highAllowed, remoteCapFresh(now)));
+        if (decision.changed) {
+            Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=send"
+                    + " old=" + qualityLevel + " new=" + decision.level + " reason=" + decision.reason
+                    + " kbps=" + VideoQuality.kbps(decision.level, unmetered)
+                    + " up=" + VideoQuality.uploadKbps(decision.level, unmetered)
+                    + " fps=" + decision.level.fps + " net=" + (unmetered ? "wifi" : "mobile")
+                    + " metered=" + !unmetered + " txFps=" + current.getSentFramerate());
+            beginLevelChange(decision.level, unmetered, now);
+        }
+    }
+
+    /** Bên kia đang gửi hình cho mình (hướng từ xa là sendrecv hoặc sendonly). */
+    private boolean remoteSendsVideo() {
+        return active != null && videoNegotiated() && sendsVideo(active.getRemoteParams());
+    }
+
+    /** Trần của bên kia còn hạn: 45 giây khi có hình, 150 giây khi chỉ thoại. */
+    private VideoQuality.Level remoteCapFresh(long now) {
+        boolean withVideo = videoNegotiated();
+        return remoteCapLevel != null && now - remoteCapAt < VideoQuality.remoteCapStaleMs(withVideo)
+                ? remoteCapLevel : null;
+    }
+
+    /** Bắt đầu đổi mức: ghi nhận hướng nhận hiện tại rồi gửi re-INVITE đầu tiên (recvonly). */
+    private void beginLevelChange(VideoQuality.Level next, boolean unmetered, long now) {
+        videoUpdating = true;
+        changeReceives = localReceives();
+        VideoQuality.Level origin = qualityLevel;
+        driveLevelChange(levelChange.begin(origin, next, now), unmetered);
+    }
+
+    /** Bước tiếp theo của máy trạng thái đổi mức. */
+    private void driveLevelChange(VideoQuality.LevelChange.Action first, boolean unmetered) {
+        executeLevelAction(first, unmetered);
+    }
+
+    /**
+     * Thực hiện một bước. Bước (2) đặt cấu hình mức đích vào Core trước khi gửi re-INVITE. Gửi lỗi thì xin bước
+     * tiếp theo từ máy trạng thái và thử lại sau độ trễ ngẫu nhiên (không gọi liền trong vòng lặp).
+     */
+    private void executeLevelAction(VideoQuality.LevelChange.Action action, boolean unmetered) {
+        if (action == VideoQuality.LevelChange.Action.SEND_RECV_ONLY) {
+            if (!sendStep(false, unmetered)) failLevelStep(unmetered);
+        } else if (action == VideoQuality.LevelChange.Action.APPLY_AND_SEND) {
+            applyCoreLevel(levelChange.levelToApply(), unmetered);
+            if (!sendStep(true, unmetered)) failLevelStep(unmetered);
+        } else if (action == VideoQuality.LevelChange.Action.DONE
+                || action == VideoQuality.LevelChange.Action.GIVE_UP) {
+            finishLevelChange(action, unmetered);
+        }
+    }
+
+    /** Một bước lỗi hoặc quá hạn: lấy bước kế tiếp và lên lịch thử lại sau 0,5–1,5 giây. */
+    private void failLevelStep(boolean unmetered) {
+        if (!levelChange.active()) return;
+        VideoQuality.LevelChange.Action next = levelChange.onFailure(SystemClock.elapsedRealtime());
+        if (next == VideoQuality.LevelChange.Action.DONE || next == VideoQuality.LevelChange.Action.GIVE_UP) {
+            finishLevelChange(next, unmetered);
+            return;
+        }
+        if (next == VideoQuality.LevelChange.Action.NONE) return;
+        pendingAction = next;
+        levelRetryPending = true;
+        handler.removeCallbacks(levelRetry);
+        handler.postDelayed(levelRetry, VideoQuality.retryDelayMs(RETRY_RANDOM.nextInt()));
+    }
+
+    /** Huỷ đổi mức giữa chừng và bỏ lịch thử lại đang chờ. */
+    private void cancelLevelChange() {
+        levelChange.cancel();
+        handler.removeCallbacks(levelRetry);
+        levelRetryPending = false;
+        videoUpdating = false;
+    }
+
+    /** Một re-INVITE của máy trạng thái: send=false là recvonly (dừng gửi), send=true là trở lại gửi. */
+    private boolean sendStep(boolean send, boolean unmetered) {
+        if (active == null) return false;
+        CallParams params = core.createCallParams(active);
+        if (params == null) return false;
+        // Hướng nhận lấy theo lúc gửi: bên kia có thể vừa bật camera giữa chừng và không được mất hình.
+        boolean receiving = changeReceives || sendsVideo(active.getRemoteParams());
+        fillVideoParams(params, send && wantCamera, receiving);
+        syncCamera();
+        bindPreview(send && wantCamera);
+        trace(send ? "VIDEO_LEVEL_SEND" : "VIDEO_LEVEL_RECV_ONLY");
+        if (active.update(params) != 0) return false;
+        videoUpdating = true;
+        return true;
+    }
+
+    /** Kết thúc đổi mức: DONE ghi mức mới; GIVE_UP giữ mức cũ và đồng bộ lại hướng video theo wantCamera. */
+    private void finishLevelChange(VideoQuality.LevelChange.Action action, boolean unmetered) {
+        handler.removeCallbacks(levelRetry);
+        levelRetryPending = false;
+        VideoQuality.Level result = levelChange.result();
+        qualityLevel = result;
+        quality.forceLevel(result);
+        applyCoreLevel(result, unmetered);
+        videoUpdating = false;
+        Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=send"
+                + " action=" + (action == VideoQuality.LevelChange.Action.DONE ? "done" : "give_up")
+                + " level=" + result);
+        if (action == VideoQuality.LevelChange.Action.GIVE_UP) applyVideo(wantCamera);
+        owner.onSessionChanged();
+    }
+
+    /** Đặt cấu hình Core theo mức: kích thước, khung hình và upload (video + âm thanh). Không gửi re-INVITE. */
+    private void applyCoreLevel(VideoQuality.Level level, boolean unmetered) {
+        if (core == null) return;
+        core.setPreferredVideoDefinition(Factory.instance().createVideoDefinition(level.width, level.height));
+        core.setPreferredFramerate(level.fps);
+        core.setUploadBandwidth(VideoQuality.uploadKbps(level, unmetered));
+    }
+
+    /**
+     * Chuẩn bị gửi hình: chọn mức bắt đầu = min(khả năng gửi, trần bên kia) và đặt cấu hình Core trước khi bật
+     * camera. Chưa có trần của bên kia thì VỪA.
+     */
+    private void prepareSendLevel(boolean unmetered) {
+        long now = SystemClock.elapsedRealtime();
+        VideoQuality.Level start = VideoQuality.effectiveCap(unmetered, highAllowed, remoteCapFresh(now));
+        quality.reset(start, now);
+        qualityLevel = start;
+        applyCoreLevel(start, unmetered);
+    }
+
+    private boolean networkUnmetered() {
+        NetworkCapabilities net = NetworkStatus.current(context);
+        return VideoQuality.unmetered(
+                net != null && (net.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        || net.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)),
+                net != null && net.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                net != null && net.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+    }
+
+    /** Gửi trần của máy này cho bên kia qua SIP MESSAGE trong hội thoại; tối đa một tin mỗi 2 giây. */
+    private void sendCap(VideoQuality.Level level, boolean unmetered, long now) {
+        if (active == null || (capSentAt >= 0 && now - capSentAt < 2_000)) return;
+        capSentAt = now;
+        try {
+            Address remote = active.getRemoteAddress();
+            Account account = core.getDefaultAccount();
+            Address local = account == null ? null : account.getParams().getIdentityAddress();
+            if (remote == null || local == null) return;
+            ChatRoomParams chat = core.createDefaultChatRoomParams();
+            chat.setBackend(ChatRoom.Backend.Basic);
+            chat.setEncryptionEnabled(false);
+            chat.setGroupEnabled(false);
+            ChatRoom room = core.createChatRoom(chat, local, "", new Address[]{remote});
+            if (room == null) return;
+            Content body = Factory.instance().createContent();
+            body.setType("application");
+            body.setSubtype(VideoCapMessage.SUBTYPE);
+            body.setUtf8Text(VideoCapMessage.encode(VideoQuality.kbps(level, unmetered), level.height));
+            ChatMessage message = room.createEmptyMessage();
+            message.addContent(body);
+            message.send();
+            Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=recv"
+                    + " action=cap_sent level=" + level + " maxKbps=" + VideoQuality.kbps(level, unmetered)
+                    + " maxHeight=" + level.height);
+        } catch (RuntimeException e) {
+            // Gửi lỗi không ảnh hưởng cuộc gọi: bỏ qua, lần sau thử lại.
+            Log.w("CallGiaDinh", "VIDEO_QUALITY side=recv action=cap_send_failed " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Nhận trần của bên kia từ SIP MESSAGE trong hội thoại; chỉ nhận từ đúng bên của cuộc gọi đang chạy. */
+    private void onCapMessage(ChatMessage message) {
+        if (!talking || ending || completed || active == null || message == null
+                || message.getContents() == null) return;
+        Address peer = message.getPeerAddress();
+        Address remote = active.getRemoteAddress();
+        // Core này chỉ phục vụ một cuộc gọi nên so tên người dùng; port hay transport khác không làm rớt tin.
+        String peerUser = peer == null ? null : peer.getUsername();
+        String remoteUser = remote == null ? null : remote.getUsername();
+        if (peerUser == null || !peerUser.equals(remoteUser)) {
+            Log.w("CallGiaDinh", "VIDEO_QUALITY side=remote_cap action=ignored reason=peer_mismatch");
+            return;
+        }
+        for (Content content : message.getContents()) {
+            String type = content.getType() + "/" + content.getSubtype();
+            if (!VideoCapMessage.CONTENT_TYPE.equalsIgnoreCase(type)) continue;
+            VideoCapMessage.Cap cap = VideoCapMessage.decode(content.getUtf8Text());
+            if (cap == null) {
+                Log.w("CallGiaDinh", "VIDEO_QUALITY side=remote_cap action=rejected");
+                return;
+            }
+            remoteCapLevel = VideoCapMessage.levelOf(cap);
+            remoteCapAt = SystemClock.elapsedRealtime();
+            Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId)
+                    + " side=remote_cap remoteCap=" + remoteCapLevel + " maxKbps=" + cap.maxKbps
+                    + " maxHeight=" + cap.maxHeight);
+            return;
+        }
+    }
+
+    /** Ghi trạng thái mỗi 15 giây, cả khi chỉ nhận: kích thước thực tế, bitrate, codec, loss nhận, trần hai phía. */
+    private void logVideoState(CallStats audio, CallStats video, boolean unmetered) {
+        CallParams current = active.getCurrentParams();
+        String codec = current == null || current.getUsedVideoPayloadType() == null
+                ? "-" : current.getUsedVideoPayloadType().getMimeType();
+        Log.i("CallGiaDinh", "VIDEO_STATE call=" + (wakeId == null ? "-" : wakeId)
+                + " level=" + qualityLevel + " changing=" + levelChange.active()
+                + " sentDef=" + definition(current == null ? null : current.getSentVideoDefinition())
+                + " recvDef=" + definition(current == null ? null : current.getReceivedVideoDefinition())
+                + " upKbps=" + (video == null ? -1 : video.getUploadBandwidth())
+                + " downKbps=" + (video == null ? -1 : video.getDownloadBandwidth())
+                + " codec=" + codec + " txFps=" + (current == null ? 0 : current.getSentFramerate())
+                + " rxFps=" + (current == null ? 0 : current.getReceivedFramerate())
+                + " lossAudio=" + (audio == null ? -1 : audio.getSenderLossRate())
+                + " lossVideo=" + (video == null ? -1 : video.getSenderLossRate())
+                + " jitter=" + (audio == null ? -1 : audio.getSenderInterarrivalJitter() * 1000f)
+                + " recvCap=" + recvCap.level()
+                + " remoteCap=" + (remoteCapLevel == null ? "none" : remoteCapLevel)
+                + " highAllowed=" + highAllowed + " metered=" + !unmetered);
+    }
+
+    private static String definition(org.linphone.core.VideoDefinition d) {
+        return d == null ? "-" : d.getWidth() + "x" + d.getHeight();
+    }
+
+    /** Cập nhật ân hạn hình của bên kia; hết ân hạn thì báo giao diện cập nhật lại. */
+    private void trackRemoteVideo() {
+        if (active == null) return;
+        if (remoteGrace.update(SystemClock.elapsedRealtime(), remoteSendsVideo())) {
+            handler.postDelayed(owner::onSessionChanged, VideoQuality.REMOTE_VIDEO_GRACE_MS + 50);
+        }
+    }
+
+    /** Có camera nào của máy này cho phép 1280x720 và máy không tiết kiệm pin, nhiệt độ bình thường. */
+    private boolean supportsHigh() {
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            boolean powerSave = pm != null && pm.isPowerSaveMode();
+            int thermal = pm == null ? 0 : pm.getCurrentThermalStatus();
+            return VideoQuality.highAllowed(camera720p(), powerSave, thermal);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Camera có cỡ 1280x720 trong danh sách đầu ra không; không có quyền hay lỗi thì coi như không. */
+    private boolean camera720p() {
+        CameraManager cm = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+        if (cm == null) return false;
+        try {
+            for (String id : cm.getCameraIdList()) {
+                CameraCharacteristics characteristics = cm.getCameraCharacteristics(id);
+                StreamConfigurationMap map = characteristics.get(
+                        CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                if (map == null) continue;
+                for (Size size : map.getOutputSizes(SurfaceTexture.class)) {
+                    if (size.getWidth() == 1280 && size.getHeight() == 720) return true;
+                }
+            }
+        } catch (CameraAccessException | RuntimeException e) {
+            return false;
+        }
+        return false;
+    }
+
 
     private void finishSipDiagnostics(String reason) {
         if (sipDiagnostics == null) return;

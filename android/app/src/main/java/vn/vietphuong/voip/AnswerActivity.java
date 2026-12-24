@@ -7,23 +7,31 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.util.Rational;
+import android.view.MotionEvent;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.view.TextureView;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.Chronometer;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
@@ -33,15 +41,28 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.content.res.AppCompatResources;
 import com.bumptech.glide.Glide;
 import com.google.android.material.button.MaterialButton;
+import java.util.Locale;
 
 /** Màn hình cuộc gọi. Cuộc gọi thật nằm trong ActiveCallService; đóng màn hình không làm mất Core. */
 public class AnswerActivity extends AppCompatActivity implements ActiveCallService.Screen {
     static final String ACTION_SHOW = "vn.vietphuong.voip.SHOW_ACTIVE_CALL";
 
+    /** Thời gian tối thiểu trước khi điều khiển đáy tự ẩn khi đang có hình. */
+    static final long HIDE_DELAY_MS = 4000L;
+    /** Trạng thái thường khi đàm thoại; các trạng thái khác là thông báo tạm thời cần đọc. */
+    static final String STATUS_TALKING = "Đang đàm thoại";
+    static final String STATUS_HELD = "Đang giữ máy";
+
+    private static final int MENU_HOLD = 1;
+    private static final int MENU_KEYPAD = 2;
+    private static final int MENU_ROUTE = 3;
+    private static final int MENU_MINIMIZE = 4;
+
     private ActiveCallService service;
     private boolean bound;
     private CallSession.Request pending;
     private View content;
+    private View scroll;
     private View avatarArea;
     private PulseView pulse;
     private TextView initial;
@@ -79,6 +100,32 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
     /** Phiên đang được gắn cửa sổ video; null nghĩa là chưa gắn. */
     private CallSession attachedVideo;
     private android.app.AlertDialog cameraDialog;
+
+    // ===== Chế độ gọn khi đang nhận hình =====
+    private View overlay;
+    private TextView videoPeer;
+    private Chronometer videoTimer;
+    private boolean videoTimerOn;
+    private View videoBar;
+    private View videoTop;
+    private View scrimTop;
+    private View scrimBottom;
+    private TextView videoStatus;
+    private MaterialButton vMic;
+    private MaterialButton vSpeaker;
+    private MaterialButton vCamera;
+    private MaterialButton vSwitch;
+    private MaterialButton vMore;
+    private MaterialButton vEnd;
+    /** Đang ở chế độ gọn: có hình bên kia, đang đàm thoại, chưa thu nhỏ. */
+    private boolean compactMode;
+    /** Thanh điều khiển đáy đang hiện. */
+    private boolean controlsVisible = true;
+    /** Lần đồng bộ gần nhất cho phép tự ẩn thanh điều khiển. */
+    private boolean hideAllowed;
+    private PopupMenu moreMenu;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable hideControls = () -> setControlsVisible(false);
 
     /** Xin quyền CAMERA khi người dùng bấm bật camera; không tự bật khi bên kia bật video. */
     private final ActivityResultLauncher<String> cameraPermission = registerForActivityResult(
@@ -143,6 +190,7 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
             return WindowInsets.CONSUMED;
         });
+        scroll = findViewById(R.id.call_scroll);
         avatarArea = findViewById(R.id.call_avatar_area);
         pulse = findViewById(R.id.call_pulse);
         initial = findViewById(R.id.call_initial);
@@ -168,6 +216,22 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         videoRow = findViewById(R.id.call_video);
         camera = findViewById(R.id.call_camera);
         switchCamera = findViewById(R.id.call_switch_camera);
+        overlay = findViewById(R.id.call_video_overlay);
+        videoPeer = findViewById(R.id.call_video_peer);
+        videoTimer = findViewById(R.id.call_video_timer);
+        videoBar = findViewById(R.id.call_video_bar);
+        videoTop = findViewById(R.id.call_video_top);
+        scrimTop = findViewById(R.id.call_video_scrim_top);
+        scrimBottom = findViewById(R.id.call_video_scrim_bottom);
+        videoStatus = findViewById(R.id.call_video_status);
+        // Thanh điều khiển luôn vừa màn hình: giới hạn chiều rộng khi xoay hoặc đổi kích thước.
+        content.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> sizeControlBar());
+        vMic = findViewById(R.id.call_v_mic);
+        vSpeaker = findViewById(R.id.call_v_speaker);
+        vCamera = findViewById(R.id.call_v_camera);
+        vSwitch = findViewById(R.id.call_v_switch);
+        vMore = findViewById(R.id.call_v_more);
+        vEnd = findViewById(R.id.call_v_end);
         android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
         circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
         circle.setColor(getColor(R.color.app_primary_container));
@@ -182,27 +246,42 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
             if (session() != null) session().toggleHold();
         });
         camera.setOnClickListener(view -> onCameraClick());
-        switchCamera.setOnClickListener(view -> {
-            CallSession session = session();
-            if (session != null && !session.videoBusy() && session.canSwitchCamera()) session.switchCamera();
-        });
+        switchCamera.setOnClickListener(view -> onSwitchCameraClick());
         minimize.setOnClickListener(view -> minimizeCall());
         answer.setOnClickListener(view -> {
             if (session() != null) session().answer();
         });
-        end.setOnClickListener(view -> {
-            CallSession session = session();
-            if (session == null) finish();
-            else if (session.awaitingAnswer) session.declineIncoming();
-            else session.end();
+        end.setOnClickListener(view -> onEndClick());
+        // Thanh điều khiển gọn dùng cùng hành động với các nút trong bố cục đầy đủ.
+        vMic.setOnClickListener(view -> {
+            if (session() != null) session().toggleMic();
         });
+        vSpeaker.setOnClickListener(view -> {
+            if (session() != null) session().toggleSpeaker();
+        });
+        vCamera.setOnClickListener(view -> onCameraClick());
+        vSwitch.setOnClickListener(view -> onSwitchCameraClick());
+        vMore.setOnClickListener(view -> showMoreMenu());
+        vEnd.setOnClickListener(view -> onEndClick());
         extras = findViewById(R.id.call_extras);
         route = findViewById(R.id.call_route);
         route.setOnClickListener(view -> {
-            if (session() != null) dialog = session().showAudioPicker(this);
+            if (session() != null) trackDialog(session().showAudioPicker(this));
         });
         findViewById(R.id.call_keypad).setOnClickListener(view -> showDtmf());
         content.requestApplyInsets();
+    }
+
+    private void onEndClick() {
+        CallSession session = session();
+        if (session == null) finish();
+        else if (session.awaitingAnswer) session.declineIncoming();
+        else session.end();
+    }
+
+    private void onSwitchCameraClick() {
+        CallSession session = session();
+        if (session != null && !session.videoBusy() && session.canSwitchCamera()) session.switchCamera();
     }
 
     @Override public void render() {
@@ -223,6 +302,9 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         boolean talking = session.talking && !session.ending;
         boolean video = session.remoteVideo();
         boolean sending = session.cameraOn();
+        boolean locked = session.videoBusy() || !session.canToggleCamera();
+        // Chế độ gọn: đang đàm thoại, có hình bên kia, không ở PiP.
+        boolean compact = video && talking && !pip;
         if (talking) {
             if (timer.getVisibility() != View.VISIBLE) {
                 timer.setBase(session.connectedAt);
@@ -250,7 +332,6 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
             toggle(speaker, session.speakerOn(), session.speakerOn() ? "Tắt loa" : "Loa ngoài");
             route.setContentDescription("Chọn nguồn âm thanh · " + session.audioRouteLabel());
             toggle(hold, session.held, session.held ? "Tiếp tục" : "Giữ máy");
-            boolean locked = session.videoBusy() || !session.canToggleCamera();
             String label = sending ? "Tắt camera" : "Bật camera";
             toggle(camera, sending, label);
             camera.setIcon(AppCompatResources.getDrawable(this, sending ? R.drawable.ic_videocam_off : R.drawable.ic_videocam));
@@ -265,6 +346,18 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         answer.setVisibility(session.awaitingAnswer ? View.VISIBLE : View.GONE);
         end.setText(session.awaitingAnswer ? "Từ chối" : session.showClose ? "Đóng" : "Kết thúc");
         end.setEnabled(!session.ending);
+        // Chế độ gọn: đổi qua lại giữa bố cục đầy đủ và thanh điều khiển đáy.
+        compactMode = compact;
+        scroll.setVisibility(compact ? View.GONE : View.VISIBLE);
+        overlay.setVisibility(compact ? View.VISIBLE : View.GONE);
+        sizePreview(compact);
+        if (talking) {
+            syncOverlay(session, sending, locked);
+        } else if (videoTimerOn) {
+            videoTimer.stop();
+            videoTimerOn = false;
+        }
+        updateControls(session, compact, talking);
         // Giữ màn hình sáng suốt cuộc gọi có hình.
         if (session.videoActive()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -276,6 +369,232 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         }
         syncVideo(session);
         if (pip && session.completed) finish();
+    }
+
+    /** Đồng bộ thanh điều khiển đáy và tên, thời gian ở trên theo trạng thái hiện tại. */
+    private void syncOverlay(CallSession session, boolean sending, boolean locked) {
+        videoPeer.setText(session.peerName);
+        String text = session.status == null ? "" : session.status;
+        videoStatus.setText(text);
+        videoStatus.setVisibility(showStatusLine(text) ? View.VISIBLE : View.GONE);
+        if (!videoTimerOn) {
+            videoTimer.setBase(session.connectedAt);
+            videoTimer.start();
+            videoTimerOn = true;
+        }
+        boolean muted = session.micMuted();
+        iconButton(vMic, muted, muted ? "Mở mic" : "Tắt mic", muted ? R.drawable.ic_mic_off : R.drawable.ic_call_mic);
+        iconButton(vSpeaker, session.speakerOn(), session.speakerOn() ? "Tắt loa" : "Loa ngoài", R.drawable.ic_speaker);
+        String cam = sending ? "Tắt camera" : "Bật camera";
+        iconButton(vCamera, sending, locked ? cam + ", tạm khóa lúc này" : cam,
+                sending ? R.drawable.ic_videocam_off : R.drawable.ic_videocam);
+        vCamera.setEnabled(!locked);
+        vCamera.setAlpha(locked ? 0.5f : 1f);
+        vSwitch.setVisibility(sending && session.canSwitchCamera() ? View.VISIBLE : View.GONE);
+        vSwitch.setEnabled(!session.videoBusy());
+        vSwitch.setAlpha(session.videoBusy() ? 0.5f : 1f);
+        vEnd.setEnabled(!session.ending);
+    }
+
+    /** Nút chỉ có biểu tượng: tô sáng khi đang bật, mô tả tiếng Việt cho trợ năng. */
+    private void iconButton(MaterialButton button, boolean on, String description, int icon) {
+        button.setIcon(AppCompatResources.getDrawable(this, icon));
+        button.setBackgroundTintList(ColorStateList.valueOf(getColor(on ? R.color.app_primary : R.color.app_surface_variant)));
+        button.setIconTint(ColorStateList.valueOf(getColor(on ? R.color.app_on_primary : R.color.app_on_surface)));
+        button.setContentDescription(description);
+    }
+
+    /** Khung camera nhỏ hơn ở chế độ gọn để không che hình bên kia. */
+    private void sizePreview(boolean compact) {
+        int w = dp(compact ? 96 : 108);
+        int h = dp(compact ? 128 : 144);
+        ViewGroup.LayoutParams lp = previewCard.getLayoutParams();
+        if (lp.width != w || lp.height != h) {
+            lp.width = w;
+            lp.height = h;
+            previewCard.setLayoutParams(lp);
+        }
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    // ===== Tự ẩn thanh điều khiển =====
+
+    /**
+     * Quyết định có được tự ẩn thanh điều khiển đáy. Hàm thuần để kiểm thử.
+     * Không tự ẩn khi chưa đàm thoại, đang giữ máy, đang kết thúc, đang có hộp thoại,
+     * có thông báo tạm thời cần đọc, hoặc đang bật dịch vụ trợ năng.
+     */
+    static boolean canAutoHide(boolean compact, boolean talking, boolean held, boolean ending,
+                               boolean dialogOpen, boolean noticeShown, boolean assistiveOn) {
+        return compact && talking && !held && !ending && !dialogOpen && !noticeShown && !assistiveOn;
+    }
+
+    /** Trạng thái thường (đàm thoại, giữ máy) không phải thông báo cần đọc. */
+    static boolean isSteadyStatus(String text) {
+        if (text == null || text.trim().isEmpty()) return true;
+        return STATUS_TALKING.equals(text) || STATUS_HELD.equals(text);
+    }
+
+    /** Dòng trạng thái trong chế độ gọn chỉ hiện khi khác "Đang đàm thoại" (kể cả "Đang giữ máy"). */
+    static boolean showStatusLine(String text) {
+        return text != null && !text.trim().isEmpty() && !STATUS_TALKING.equals(text);
+    }
+
+    /** Có dịch vụ trợ năng cần giữ điều khiển hiện: đọc màn hình, chữ nổi, hoặc điều khiển bằng công tắc. */
+    static boolean assistiveNeeds(boolean touchExploration, boolean spokenOrBraille, boolean switchAccess) {
+        return touchExploration || spokenOrBraille || switchAccess;
+    }
+
+    /** Thời gian chờ trước khi ẩn: không ngắn hơn 4 giây, theo khuyến nghị hệ thống nếu dài hơn. */
+    static long hideDelayMs(long recommendedMs) {
+        return Math.max(HIDE_DELAY_MS, recommendedMs);
+    }
+
+    /**
+     * Chỉ coi là trợ năng cần giữ hiện khi có TalkBack (đọc màn hình hoặc khám phá bằng chạm),
+     * chữ nổi, hoặc Điều khiển bằng công tắc. Ứng dụng trợ năng khác không làm nút không bao giờ ẩn.
+     */
+    private boolean assistiveOn() {
+        AccessibilityManager am = getSystemService(AccessibilityManager.class);
+        if (am == null || !am.isEnabled()) return false;
+        boolean spoken = false;
+        boolean switchAccess = false;
+        for (AccessibilityServiceInfo info : am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+            if ((info.feedbackType & (AccessibilityServiceInfo.FEEDBACK_SPOKEN | AccessibilityServiceInfo.FEEDBACK_BRAILLE)) != 0) {
+                spoken = true;
+            }
+            String id = info.getId();
+            if (id != null && id.toLowerCase(Locale.ROOT).contains("switchaccess")) switchAccess = true;
+        }
+        return assistiveNeeds(am.isTouchExplorationEnabled(), spoken, switchAccess);
+    }
+
+    /** Giới hạn thanh điều khiển ở khoảng 420dp và căn giữa; vẫn vừa màn hình 320dp với đủ sáu nút. */
+    private void sizeControlBar() {
+        int avail = content.getWidth() > 0 ? content.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int w = Math.min(dp(420), avail - dp(8));
+        ViewGroup.LayoutParams lp = videoBar.getLayoutParams();
+        if (lp.width != w) {
+            lp.width = w;
+            videoBar.setLayoutParams(lp);
+        }
+    }
+
+    private long recommendedHideDelay() {
+        AccessibilityManager am = getSystemService(AccessibilityManager.class);
+        long base = HIDE_DELAY_MS;
+        if (am == null) return base;
+        return hideDelayMs(am.getRecommendedTimeoutMillis((int) base, AccessibilityManager.FLAG_CONTENT_CONTROLS));
+    }
+
+    /** Tính lại trạng thái tự ẩn. Không tự hiện lại khi đã ẩn theo bộ đếm, chỉ hiện khi không được phép ẩn nữa. */
+    private void updateControls(CallSession session, boolean compact, boolean talking) {
+        boolean dialogOpen = (dialog != null && dialog.isShowing()) || moreMenu != null
+                || (cameraDialog != null && cameraDialog.isShowing());
+        hideAllowed = canAutoHide(compact, talking, session.held, session.ending, dialogOpen,
+                !isSteadyStatus(session.status), assistiveOn());
+        if (!compact || !hideAllowed) {
+            handler.removeCallbacks(hideControls);
+            setControlsVisible(true);
+            return;
+        }
+        if (controlsVisible && !handler.hasCallbacks(hideControls)) {
+            handler.postDelayed(hideControls, recommendedHideDelay());
+        }
+    }
+
+    /** Ẩn thì ẩn cả thanh nút, tên, thời gian và hai lớp mờ: chỉ còn hình và ô xem trước. */
+    private void setControlsVisible(boolean on) {
+        controlsVisible = on;
+        if (!on) handler.removeCallbacks(hideControls);
+        int visibility = on ? View.VISIBLE : View.INVISIBLE;
+        videoBar.setVisibility(visibility);
+        videoTop.setVisibility(visibility);
+        scrimTop.setVisibility(visibility);
+        scrimBottom.setVisibility(visibility);
+    }
+
+    /** Chạm trong thanh điều khiển làm đặt lại bộ đếm ẩn. */
+    private void scheduleHide() {
+        handler.removeCallbacks(hideControls);
+        if (compactMode && hideAllowed && controlsVisible) {
+            handler.postDelayed(hideControls, recommendedHideDelay());
+        }
+    }
+
+    private boolean insideControls(MotionEvent ev) {
+        if (videoBar.getVisibility() != View.VISIBLE) return false;
+        int[] loc = new int[2];
+        videoBar.getLocationOnScreen(loc);
+        float x = ev.getRawX();
+        float y = ev.getRawY();
+        return x >= loc[0] && x <= loc[0] + videoBar.getWidth() && y >= loc[1] && y <= loc[1] + videoBar.getHeight();
+    }
+
+    /**
+     * Chạm ở chế độ gọn: khi đang ẩn, chạm đầu tiên chỉ hiện điều khiển và không chuyển chạm vào nút;
+     * khi đang hiện, chạm ngoài thanh điều khiển thì ẩn, chạm trong thanh thì đặt lại bộ đếm.
+     */
+    @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (compactMode && ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            if (!controlsVisible) {
+                setControlsVisible(true);
+                scheduleHide();
+                return true;
+            }
+            if (insideControls(ev)) scheduleHide();
+            else if (hideAllowed) setControlsVisible(false);
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    /** Hộp thoại mở: đọc lại trạng thái để không tự ẩn dưới hộp thoại. */
+    private void refreshControls() {
+        CallSession session = session();
+        if (session == null) return;
+        updateControls(session, compactMode, session.talking && !session.ending);
+    }
+
+    private void showMoreMenu() {
+        CallSession session = session();
+        if (session == null || !session.talking || moreMenu != null) return;
+        PopupMenu menu = new PopupMenu(this, vMore);
+        menu.getMenu().add(0, MENU_HOLD, 0, session.held ? "Tiếp tục" : "Giữ máy");
+        menu.getMenu().add(0, MENU_KEYPAD, 1, "Bàn phím");
+        menu.getMenu().add(0, MENU_ROUTE, 2, "Âm thanh");
+        menu.getMenu().add(0, MENU_MINIMIZE, 3, "Thu nhỏ");
+        menu.setOnMenuItemClickListener(item -> {
+            onMoreItem(item.getItemId());
+            return true;
+        });
+        menu.setOnDismissListener(closed -> {
+            if (moreMenu == closed) {
+                moreMenu = null;
+                refreshControls();
+            }
+        });
+        moreMenu = menu;
+        menu.show();
+        refreshControls();
+    }
+
+    private void onMoreItem(int id) {
+        CallSession session = session();
+        if (session == null) return;
+        if (id == MENU_HOLD) session.toggleHold();
+        else if (id == MENU_KEYPAD) showDtmf();
+        else if (id == MENU_ROUTE) trackDialog(session.showAudioPicker(this));
+        else if (id == MENU_MINIMIZE) minimizeCall();
+    }
+
+    /** Đóng menu "Thêm" mà không kích hoạt lại việc tự ẩn (dùng khi thoát màn hình). */
+    private void dismissMoreMenu() {
+        PopupMenu menu = moreMenu;
+        moreMenu = null;
+        if (menu != null) menu.dismiss();
     }
 
     /** Chữ và nền mờ khi có hình bên kia; ngược lại giữ màu bình thường theo Dark/Light. */
@@ -350,6 +669,7 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
                         Uri.fromParts("package", getPackageName(), null))))
                 .setNegativeButton("Để sau", null)
                 .show();
+        cameraDialog.setOnDismissListener(closed -> refreshControls());
     }
 
     private void showDtmf() {
@@ -371,8 +691,18 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
                 if (session() != null) session().sendDtmf(digit);
             });
         }
-        dialog = new android.app.AlertDialog.Builder(this).setTitle("Bàn phím DTMF").setView(digits)
-                .setNegativeButton("Đóng", null).show();
+        trackDialog(new android.app.AlertDialog.Builder(this).setTitle("Bàn phím DTMF").setView(digits)
+                .setNegativeButton("Đóng", null).show());
+    }
+
+    /** Ghi nhớ hộp thoại đang mở; khi người dùng tự đóng thì bỏ tham chiếu và tính lại việc tự ẩn. */
+    private void trackDialog(android.app.AlertDialog opened) {
+        dialog = opened;
+        if (opened == null) return;
+        opened.setOnDismissListener(closed -> {
+            if (dialog == closed) dialog = null;
+            refreshControls();
+        });
     }
 
     private void dismissDialog() {
@@ -382,11 +712,11 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
 
     private void toggle(MaterialButton button, boolean on, String text) {
         button.setText(text);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+        button.setBackgroundTintList(ColorStateList.valueOf(
                 getColor(on ? R.color.app_primary : R.color.app_surface_variant)));
         int ink = getColor(on ? R.color.app_on_primary : R.color.app_on_surface);
         button.setTextColor(ink);
-        button.setIconTint(android.content.res.ColorStateList.valueOf(ink));
+        button.setIconTint(ColorStateList.valueOf(ink));
     }
 
     @Override public void close() {
@@ -432,6 +762,8 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
 
     @Override protected void onStop() {
         shown = false;
+        dismissMoreMenu();
+        handler.removeCallbacksAndMessages(null);
         CallSession session = session();
         // Ra nền hẳn (không PiP, màn hình khóa) thì tắt gửi hình để không quay lén. Xoay màn hình không tính.
         if (session != null && session.cameraOn() && !isChangingConfigurations() && !isInPictureInPictureMode()) {
@@ -484,8 +816,14 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
 
     @Override public void onDestroy() {
         dismissDialog();
+        dismissMoreMenu();
+        handler.removeCallbacksAndMessages(null);
         if (cameraDialog != null) cameraDialog.dismiss();
         cameraDialog = null;
+        if (videoTimerOn) {
+            videoTimer.stop();
+            videoTimerOn = false;
+        }
         CallSession session = session();
         // Người dùng đóng màn hình báo lỗi: dọn phiên không còn hoạt động.
         if (isFinishing() && session != null && !session.live() && !session.ending && !session.completed) {

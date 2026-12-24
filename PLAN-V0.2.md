@@ -364,7 +364,7 @@ Hiện trạng mã trước khi làm: `CallSession.java` đang tắt `setVideoCa
 ### Hợp đồng giữa hai phân hệ
 
 - Cuộc gọi luôn bắt đầu bằng thoại. Nâng cấp video bằng re-INVITE trong cùng cuộc gọi; không đổi payload FCM hay header `X-VoIP-Call`.
-- Codec video: VP8 trước, H.264 sau; một luồng video mỗi cuộc.
+- Codec video: ứng dụng ưu tiên H.264, VP8 dự phòng (bản đầu là ngược lại; đo trên máy thật VP8 chỉ gửi được 4–10 khung hình/giây, H.264 đạt 16 trong một lần đo); một luồng video mỗi cuộc.
 - Đường Internet vẫn bắt buộc TLS 5061 và SRTP cho cả video.
 - Máy nhận không hỗ trợ video (bản app cũ) thì cuộc gọi giữ nguyên thoại, không rớt.
 
@@ -412,3 +412,12 @@ Hiện trạng mã trước khi làm: `CallSession.java` đang tắt `setVideoCa
 - [x] Tổng đài: `rtp_timeout=60`, `rtp_timeout_hold=600`; log `VoIP Busy` nêu khóa đang bị giữ; kiểm thử `VOIP_TEST_STALE=1`.
 - [x] Ứng dụng: giữ Core tới khi cuộc gọi `Released` (tối đa 10 giây), log `BYE_CONFIRMED` / `BYE_UNCONFIRMED`. `End` không phải là xác nhận vì Linphone đặt ngay khi gửi BYE.
 - [ ] Đọc log trên máy thật để biết mã SIP khi BYE thành công và khi TLS đã đứt.
+
+### Chất lượng hình tự điều chỉnh (sau bản 1171)
+
+Hợp đồng giữa hai máy: SIP MESSAGE **trong hội thoại** của cuộc gọi, `Content-Type: application/vnd.callgiadinh.video+json`, thân `{"v":1,"max_kbps":<100–4000>,"max_height":<180–1080>}`, nghĩa là "tôi chỉ muốn nhận tối đa chừng này". Máy nhận tự quyết định, không phụ thuộc ai là người gọi; hai chiều độc lập. Không có tin hoặc app cũ thì giữ 480p.
+
+- Mức: 320x240/200 kbps, 640x480/600 kbps (di động 400), 1280x720/1800 kbps. 720p chỉ khi cả hai đầu dùng Wi-Fi/Ethernet không tính phí.
+- Đo trên Asterisk 22 thật: tin đi nguyên vẹn hai chiều, không cần đổi cấu hình; gửi ngoài hội thoại bị từ chối 415 nên không thành tin chat (`tests/sip_lan.py`).
+- Đo trên máy giả lập: tổng đài không chuyển RTCP phản hồi (REMB, TMMBR, PLI, FIR, NACK) giữa hai máy, nên máy gửi không tự biết hình tới nơi ra sao.
+- Linphone chỉ đọc kích thước, khung hình và bitrate khi luồng khởi động, nên đổi mức giữa cuộc gọi cần hai re-INVITE (`recvonly` rồi trở lại gửi).

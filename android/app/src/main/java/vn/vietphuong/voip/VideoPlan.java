@@ -11,7 +11,8 @@ final class VideoPlan {
     static final int WIDTH = 640;
     static final int HEIGHT = 480;
     static final int FPS = 15;
-    static final int BITRATE_KBPS = 800;
+    /** Thứ tự codec: H.264 trước (phần cứng, khoảng 16 fps đo được), VP8 dự phòng. */
+    static final String[] CODEC_ORDER = {"h264", "vp8"};
 
     /** Hướng hình: thoại thuần, gửi và nhận, chỉ gửi, chỉ nhận. */
     enum Mode { AUDIO_ONLY, SEND_RECV, SEND_ONLY, RECV_ONLY }

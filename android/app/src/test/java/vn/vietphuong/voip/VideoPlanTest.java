@@ -34,7 +34,8 @@ public class VideoPlanTest {
         assertEquals(640, VideoPlan.WIDTH);
         assertEquals(480, VideoPlan.HEIGHT);
         assertTrue(VideoPlan.FPS >= 15 && VideoPlan.FPS <= 20);
-        assertTrue(VideoPlan.BITRATE_KBPS >= 512 && VideoPlan.BITRATE_KBPS <= 800);
+        assertEquals("h264", VideoPlan.CODEC_ORDER[0]);
+        assertEquals("vp8", VideoPlan.CODEC_ORDER[1]);
     }
 
     // ----- Kịch bản người dùng: nút "Bật camera" chỉ phản ánh ý muốn của mình -----

@@ -21,8 +21,8 @@ final class SipTuning {
     private static final String OPUS_FMTP =
             "useinbandfec=1;usedtx=1;maxaveragebitrate=24000;stereo=0;sprop-stereo=0";
 
-    /** Video: VP8 trước, H.264 sau; mọi codec video khác bị tắt. */
-    private static final List<String> VIDEO_CODECS = Arrays.asList("vp8", "h264");
+    /** Video: H.264 trước (phần cứng), VP8 dự phòng; mọi codec video khác bị tắt. */
+    private static final List<String> VIDEO_CODECS = Arrays.asList(VideoPlan.CODEC_ORDER);
 
     private SipTuning() {
     }
@@ -52,8 +52,8 @@ final class SipTuning {
         core.setVideoPayloadTypes(ordered.toArray(new PayloadType[0]));
         core.setPreferredVideoDefinition(Factory.instance().createVideoDefinition(VideoPlan.WIDTH, VideoPlan.HEIGHT));
         core.setPreferredFramerate(VideoPlan.FPS);
-        core.setUploadBandwidth(VideoPlan.BITRATE_KBPS);
-        core.setDownloadBandwidth(VideoPlan.BITRATE_KBPS);
+        // Upload theo mức do CallSession đặt trước mỗi lần bật camera; download cố định đủ lớn.
+        core.setDownloadBandwidth(VideoQuality.DOWNLOAD_KBPS);
         core.setVideoAdaptiveJittcompEnabled(true);
     }
 
