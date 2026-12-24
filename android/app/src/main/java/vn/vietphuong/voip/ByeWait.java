@@ -10,8 +10,11 @@ final class ByeWait {
     /** Sự kiện trạng thái cuộc gọi mà CallSession quan sát được trong lúc chờ. */
     enum Event { ENDED, RELEASED, ERROR }
 
-    /** Kết quả: tiếp tục chờ, đã xác nhận, hoặc không xác nhận (kết thúc và ghi log UNCONFIRMED). */
-    enum Step { WAIT, CONFIRMED, UNCONFIRMED }
+    /**
+     * Kết quả: tiếp tục chờ; CONFIRMED (có 200 OK cho BYE); RELEASED (kết thúc bình thường nhưng không có mã
+     * phản hồi, không lỗi I/O: không phải lỗi, log BYE_RELEASED); UNCONFIRMED (408/503/IOError/Error/hết giờ).
+     */
+    enum Step { WAIT, CONFIRMED, RELEASED, UNCONFIRMED }
 
     /** Mã SIP của phản hồi thành công cho BYE. */
     static final int SIP_OK = 200;
@@ -45,9 +48,13 @@ final class ByeWait {
         return Step.UNCONFIRMED;
     }
 
-    /** Released chỉ là xác nhận khi mã là 200 và không có lỗi I/O; mọi trường hợp khác coi là không xác nhận. */
+    /**
+     * Released: lỗi I/O hoặc 408/503 là không xác nhận; 200 là xác nhận; không có mã lỗi nào khác là
+     * kết thúc bình thường (sip=0 thường gặp khi cuộc gọi kết thúc sạch).
+     */
     private static Step onReleased(int protocolCode, boolean ioError) {
         if (ioError || protocolCode == SIP_REQUEST_TIMEOUT || protocolCode == SIP_UNAVAILABLE) return Step.UNCONFIRMED;
-        return protocolCode == SIP_OK ? Step.CONFIRMED : Step.UNCONFIRMED;
+        if (protocolCode == SIP_OK) return Step.CONFIRMED;
+        return Step.RELEASED;
     }
 }

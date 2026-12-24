@@ -400,6 +400,12 @@ Hiện trạng mã trước khi làm: `CallSession.java` đang tắt `setVideoCa
 - Hướng `sendonly`, `recvonly`, `sendrecv` và tắt video bằng port 0 đều được chuyển đúng sang máy kia; RTP video 40/40 gói mỗi chiều; thoại hai chiều vẫn chạy sau từng bước.
 - Khi máy nhận từ chối `m=video` (port 0), Asterisk vẫn trả cho máy gọi port khác 0 và không gửi re-INVITE sửa lại. Ứng dụng vì vậy không thể khẳng định bên kia có xem được hình.
 
+### Thử trên thiết bị thật, bản 1170 (24/12)
+
+- Máy bảng gửi hình và đổi camera trước/sau được; cuộc thoại không rớt.
+- Lỗi: máy chỉ nhận hình vẫn hiện "Tắt camera" và không tắt được. `Call.isCameraEnabled()` của Linphone mặc định là bật nên không dùng để biết người dùng có bật camera. Đã đổi sang ý muốn của người dùng (`wantCamera`), đồng thời tắt capture của Core khi chưa bấm bật. Camera máy nhận không bị mở trong lần thử này.
+- [ ] Thử lại bản sửa; đọc log `VIDEO_STATE` để xác nhận hình tới máy kia.
+
 ### Sửa lỗi báo bận sai (kèm trong v0.2.3)
 
 - Nguyên nhân (suy ra từ lịch sử hai phía, chưa bắt được gói tin): một máy kết thúc cuộc gọi nhưng BYE không tới tổng đài, cuộc gọi phía tổng đài treo hơn 20 phút và giữ khóa `voip-line`, nên cuộc gọi sau bị trả 486.

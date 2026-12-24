@@ -34,4 +34,27 @@ final class VideoPlan {
     static boolean hasVideo(Mode mode) {
         return mode != Mode.AUDIO_ONLY;
     }
+
+    /**
+     * Hướng hiện tại của luồng video đang chạy. Chỉ tính là video khi đã đàm phán và có ít nhất một chiều.
+     * @param localSends hướng cục bộ hiện tại có gửi (SendRecv hoặc SendOnly)
+     * @param localReceives hướng cục bộ hiện tại có nhận (SendRecv hoặc RecvOnly)
+     */
+    static Mode current(boolean negotiated, boolean localSends, boolean localReceives) {
+        if (!negotiated || (!localSends && !localReceives)) return Mode.AUDIO_ONLY;
+        return mode(localSends, localReceives);
+    }
+
+    /**
+     * Mình đang gửi hình thật. Nguồn sự thật là ý muốn của người dùng (want); luồng và hướng hiện tại chỉ
+     * xác nhận là hình đang đi. Camera hệ thống không được tính thay cho ý muốn này.
+     */
+    static boolean sending(boolean want, boolean negotiated, boolean localSends) {
+        return want && negotiated && localSends;
+    }
+
+    /** Chỉ gửi re-INVITE khi hướng mong muốn khác hướng đang chạy; bấm lặp lại không tạo thêm re-INVITE. */
+    static boolean needsUpdate(Mode desired, Mode current) {
+        return desired != current;
+    }
 }
