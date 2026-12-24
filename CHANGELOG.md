@@ -1,10 +1,10 @@
 # Lịch sử thay đổi
 
-## VoIP Server 0.2.3 và bản Android gọi video
+## VoIP Server 0.2.4 và Android 1176: gọi video
 
 Cập nhật theo thứ tự **tổng đài → ứng dụng**.
 
-- Gọi video: đang đàm thoại bấm **Bật camera** để gửi hình, có nút đổi camera trước/sau. Cuộc gọi luôn bắt đầu bằng thoại; camera chỉ mở khi chính người dùng bấm. Chưa thử trên điện thoại thật.
+- Gọi video: đang đàm thoại bấm **Bật camera** để gửi hình, có nút đổi camera trước/sau. Cuộc gọi luôn bắt đầu bằng thoại; camera chỉ mở khi chính người dùng bấm. Đã thử trên hai điện thoại thật qua Wi-Fi, chưa thử qua 4G.
 - Máy kia dùng bản ứng dụng cũ thì cuộc gọi vẫn là thoại bình thường, nhưng ứng dụng không biết chắc bên kia có xem được hình hay không.
 - Ứng dụng (sau bản 1170): sửa lỗi máy chỉ xem hình lại hiện "Tắt camera" và không tắt được; camera chỉ bật khi chính người dùng bấm, kể cả khi đổi mạng.
 - Ứng dụng (sau bản 1171): khi đang xem hình, các nút thu gọn thành một hàng ở đáy và tự ẩn sau vài giây; chạm màn hình để hiện lại.

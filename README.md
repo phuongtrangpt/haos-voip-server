@@ -1,6 +1,6 @@
 # VoIP Server cho Home Assistant OS
 
-Tổng đài `0.2.0`, danh bạ `0.3.0`, ứng dụng Android `0.2.0` ([lịch sử thay đổi](CHANGELOG.md)). Add-on triển khai nền tảng tổng đài nội bộ bằng Asterisk 22 LTS và PJSIP. Add-on hỗ trợ cấu hình các máy lẻ qua mục Cấu hình của Home Assistant. Mục tiêu kiểm thử đầu tiên là hai điện thoại gọi được cho nhau trong cùng mạng LAN khi đường truyền FPT bị ngắt.
+Tổng đài `0.2.4`, danh bạ `0.3.0`, ứng dụng Android `0.2.0` (1176) ([lịch sử thay đổi](CHANGELOG.md), [tài liệu bảo trì và xử lý lỗi](docs/bao-tri.md)). Add-on triển khai nền tảng tổng đài nội bộ bằng Asterisk 22 LTS và PJSIP. Add-on hỗ trợ cấu hình các máy lẻ qua mục Cấu hình của Home Assistant. Mục tiêu kiểm thử đầu tiên là hai điện thoại gọi được cho nhau trong cùng mạng LAN khi đường truyền FPT bị ngắt.
 
 ## Cài từ cửa hàng Home Assistant
 

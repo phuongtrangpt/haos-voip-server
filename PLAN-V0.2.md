@@ -423,5 +423,9 @@ Hợp đồng giữa hai máy: SIP MESSAGE **trong hội thoại** của cuộc 
 - Linphone chỉ đọc kích thước, khung hình và bitrate khi luồng khởi động, nên đổi mức giữa cuộc gọi cần hai re-INVITE (`recvonly` rồi trở lại gửi).
 - Linphone tự từ chối 415 mọi Content-Type chưa khai báo, nên Core của cuộc gọi phải gọi `addContentTypeSupport` (thiếu ở bản 1172).
 - Gốc lỗi đen hình khi chỉ một máy gửi (các bản 1172 đến 1174): máy chỉ nhận ở sau NAT không gửi RTP video, chỉ gửi STUN; Asterisk chỉ học địa chỉ từ RTP nên gửi hình tới IP nội bộ trong SDP. Hai máy cùng gửi thì có hình. Sửa ở tổng đài, không sửa được bằng cách đổi codec.
-- Tổng đài 0.2.4 sửa gốc trên bằng `voip_server/patches/res_rtp_stun_nat.patch`. Đo trong container: máy nhận quảng bá IP không tới được nhận 0/40 gói khi chưa vá, 40/40 khi đã vá, kể cả sau khi bật rồi tắt camera. Chưa phủ: NAT kèm SRTP trong kiểm thử tự động, và chạy đủ trên arm64 (mới dựng được mô-đun).
+- Tổng đài 0.2.4 sửa gốc trên bằng `voip_server/patches/res_rtp_stun_nat.patch`. Đo trong container: máy nhận quảng bá IP không tới được nhận 0/40 gói khi chưa vá, 40/40 khi đã vá, kể cả sau khi bật rồi tắt camera. CI đạt trên amd64 và arm64. Chưa phủ: NAT kèm SRTP trong kiểm thử tự động.
 - Sập SIGSEGV ở bản 1175 (Redmi đang gửi hình, máy kia bật camera): mỗi lần gọi `getRemoteParams()`, Linphone 5.4.100 giải phóng đối tượng đã trả ở lần trước, còn mã giữ đối tượng cũ. Nay chỉ đọc qua ảnh chụp `RemoteVideo`; `RemoteVideoTest` chặn mẫu lỗi này.
+
+### Đóng đợt gọi video (25/12/2026)
+
+Người dùng xác nhận đạt với tổng đài 0.2.4 và ứng dụng 1176. Máy chỉ xem hình sau NAT nhận 720p trên máy thật. Việc còn mở và cách xử lý lỗi nằm trong `docs/bao-tri.md`; các ô chưa đánh dấu ở trên là chưa kiểm chứng, không phải đang làm.
