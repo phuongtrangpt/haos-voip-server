@@ -399,6 +399,8 @@ final class CallSession {
         core.setVideoCaptureEnabled(false);
         // Tin báo trần video đi trong hội thoại của cuộc gọi; chỉ Core của cuộc gọi bật, chat gia đình dùng Core riêng.
         core.getConfig().setInt("sip", "chat_use_call_dialogs", 1);
+        // Tin trần đi trong hội thoại với Content-Type tự định nghĩa: Core phải khai báo, nếu không Linphone trả 415.
+        core.addContentTypeSupport(VideoCapMessage.CONTENT_TYPE);
         core.setVideoDisplayEnabled(true);
         core.setVideoPreviewEnabled(false);
         VideoActivationPolicy videoPolicy = factory.createVideoActivationPolicy();

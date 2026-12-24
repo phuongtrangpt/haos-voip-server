@@ -364,7 +364,7 @@ Hiện trạng mã trước khi làm: `CallSession.java` đang tắt `setVideoCa
 ### Hợp đồng giữa hai phân hệ
 
 - Cuộc gọi luôn bắt đầu bằng thoại. Nâng cấp video bằng re-INVITE trong cùng cuộc gọi; không đổi payload FCM hay header `X-VoIP-Call`.
-- Codec video: ứng dụng ưu tiên H.264, VP8 dự phòng (bản đầu là ngược lại; đo trên máy thật VP8 chỉ gửi được 4–10 khung hình/giây, H.264 đạt 16 trong một lần đo); một luồng video mỗi cuộc.
+- Codec video: VP8 trước, H.264 sau; một luồng video mỗi cuộc. Thứ tự trong ứng dụng **phải khớp** `allow` của tổng đài: tổng đài trả lời từng chân theo thứ tự của nó và không chuyển mã, nên bản 1172 đặt H.264 trước làm máy gửi dùng VP8 còn máy nhận chờ H.264, không có hình.
 - Đường Internet vẫn bắt buộc TLS 5061 và SRTP cho cả video.
 - Máy nhận không hỗ trợ video (bản app cũ) thì cuộc gọi giữ nguyên thoại, không rớt.
 
@@ -421,3 +421,4 @@ Hợp đồng giữa hai máy: SIP MESSAGE **trong hội thoại** của cuộc 
 - Đo trên Asterisk 22 thật: tin đi nguyên vẹn hai chiều, không cần đổi cấu hình; gửi ngoài hội thoại bị từ chối 415 nên không thành tin chat (`tests/sip_lan.py`).
 - Đo trên máy giả lập: tổng đài không chuyển RTCP phản hồi (REMB, TMMBR, PLI, FIR, NACK) giữa hai máy, nên máy gửi không tự biết hình tới nơi ra sao.
 - Linphone chỉ đọc kích thước, khung hình và bitrate khi luồng khởi động, nên đổi mức giữa cuộc gọi cần hai re-INVITE (`recvonly` rồi trở lại gửi).
+- Linphone tự từ chối 415 mọi Content-Type chưa khai báo, nên Core của cuộc gọi phải gọi `addContentTypeSupport` (thiếu ở bản 1172).

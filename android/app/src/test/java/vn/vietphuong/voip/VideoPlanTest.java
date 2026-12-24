@@ -34,8 +34,9 @@ public class VideoPlanTest {
         assertEquals(640, VideoPlan.WIDTH);
         assertEquals(480, VideoPlan.HEIGHT);
         assertTrue(VideoPlan.FPS >= 15 && VideoPlan.FPS <= 20);
-        assertEquals("h264", VideoPlan.CODEC_ORDER[0]);
-        assertEquals("vp8", VideoPlan.CODEC_ORDER[1]);
+        // Khớp allow=...,vp8,h264 của tổng đài: đổi một bên thì phải đổi bên kia.
+        assertEquals("vp8", VideoPlan.CODEC_ORDER[0]);
+        assertEquals("h264", VideoPlan.CODEC_ORDER[1]);
     }
 
     // ----- Kịch bản người dùng: nút "Bật camera" chỉ phản ánh ý muốn của mình -----

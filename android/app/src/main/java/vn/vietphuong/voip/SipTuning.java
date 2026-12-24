@@ -21,7 +21,7 @@ final class SipTuning {
     private static final String OPUS_FMTP =
             "useinbandfec=1;usedtx=1;maxaveragebitrate=24000;stereo=0;sprop-stereo=0";
 
-    /** Video: H.264 trước (phần cứng), VP8 dự phòng; mọi codec video khác bị tắt. */
+    /** Video: VP8 trước, H.264 sau (theo thứ tự allow= của tổng đài); mọi codec video khác bị tắt. */
     private static final List<String> VIDEO_CODECS = Arrays.asList(VideoPlan.CODEC_ORDER);
 
     private SipTuning() {

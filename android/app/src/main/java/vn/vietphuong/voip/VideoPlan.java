@@ -11,8 +11,11 @@ final class VideoPlan {
     static final int WIDTH = 640;
     static final int HEIGHT = 480;
     static final int FPS = 15;
-    /** Thứ tự codec: H.264 trước (phần cứng, khoảng 16 fps đo được), VP8 dự phòng. */
-    static final String[] CODEC_ORDER = {"h264", "vp8"};
+    /**
+     * Thứ tự codec: VP8 trước, H.264 sau. PHẢI khớp thứ tự allow= của tổng đài (voip_server/run.py): tổng đài
+     * trả lời từng chân theo thứ tự của nó, không chuyển mã; lệch thứ tự thì hai máy khởi tạo codec khác nhau.
+     */
+    static final String[] CODEC_ORDER = {"vp8", "h264"};
 
     /** Hướng hình: thoại thuần, gửi và nhận, chỉ gửi, chỉ nhận. */
     enum Mode { AUDIO_ONLY, SEND_RECV, SEND_ONLY, RECV_ONLY }
