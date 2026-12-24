@@ -22,6 +22,7 @@ Mọi máy nên cùng dùng 1176 trở lên. Bản 1175 có lỗi sập. Bản c
 | Ứng dụng tự đóng khi đang gọi | `adb logcat -b crash -d` | Tìm khung `CallSession` trong dấu vết |
 | Nghe máy nhưng kẹt "Đang kết nối cuộc gọi…" | `CALL_STATE_IGNORED`, `CALL_STATE_RECOVERED` | `CallRecovery.java`, `CallSession.java` |
 | Máy gọi báo "Đang kết nối tới máy kia…" mãi | Log tổng đài: có `FCM_ACCEPTED` nhưng thiếu `REGISTRATION_SEEN` là điện thoại không thức dậy | Cài đặt pin, tự khởi động trên điện thoại đó |
+| "Bắt tay TLS thất bại" khi dùng 4G | 4G có ra Internet không: `logcat` có `validation failed`, trình duyệt cũng không mở được trang. Thông báo này dễ gây hiểu nhầm là lỗi chứng chỉ | SIM, gói dữ liệu; câu chữ ở `ConnectionCheck.java` |
 | "Không khả dụng" | Quá 45 phút không có nhịp tim, hoặc mất Push token | Mở ứng dụng trên máy đó; `DeviceWorker`, `family_directory` |
 | Báo bận dù máy rảnh | Log `VoIP Busy` nêu khóa đang bị giữ | `voip-claim` và `rtp_timeout` trong `run.py` |
 | Chuông Redmi chỉ kêu một hồi hoặc ra loa trong | `RING_STATE` | `CallSession`, `CallAlerts` |
@@ -84,12 +85,12 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 - Video hai chiều 720p, bật và tắt camera nhiều lần, tự hạ 480p rồi lên lại 720p.
 - Máy chỉ xem hình ở sau NAT nhận 720p, 26–33 hình/giây (trước đây 0).
 - Máy đang gửi hình không còn sập khi máy kia bật camera.
+- Máy kia không tới được thì máy gọi không báo đổ chuông giả: đã xem log một cuộc 102 gọi 101 lúc 101 mất Internet.
 
 ## Chưa kiểm chứng hoặc còn mở
 
-- Video qua 4G thật, và đổi mạng Wi-Fi sang 4G giữa cuộc gọi video.
+- Video qua 4G thật (lần thử 25/12 không kết nối được vì 4G của SIM không ra Internet), và đổi mạng Wi-Fi sang 4G giữa cuộc gọi video.
 - Từ chối rồi gọi lại ngay.
-- Chuông báo đúng thực tế: đạt trong kiểm thử tự động, chưa đo log trên máy thật.
 - Máy lẻ 106 (Redmi Note 8 Pro, MIUI) hay "Không khả dụng": Push được chấp nhận nhưng không thấy máy đăng ký. Nghi MIUI chặn chạy nền. Cần cầm máy để bật Tự khởi động, bỏ giới hạn pin rồi xem log.
 - Kẹt "Đang kết nối cuộc gọi…" từng gặp một lần ở 1174. Bản 1175 có cơ chế tự phục hồi, nhưng chưa tìm được nguyên nhân gốc.
 - Camera máy tính bảng ở 720p có lúc chỉ đạt khoảng 10 hình/giây; ngày khác đo được 17–20.
