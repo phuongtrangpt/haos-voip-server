@@ -364,7 +364,7 @@ Hiện trạng mã trước khi làm: `CallSession.java` đang tắt `setVideoCa
 ### Hợp đồng giữa hai phân hệ
 
 - Cuộc gọi luôn bắt đầu bằng thoại. Nâng cấp video bằng re-INVITE trong cùng cuộc gọi; không đổi payload FCM hay header `X-VoIP-Call`.
-- Codec video: VP8 trước, H.264 sau; một luồng video mỗi cuộc. Thứ tự trong ứng dụng **phải khớp** `allow` của tổng đài: tổng đài trả lời từng chân theo thứ tự của nó và không chuyển mã, nên bản 1172 đặt H.264 trước làm máy gửi dùng VP8 còn máy nhận chờ H.264, không có hình.
+- Codec video: ứng dụng chỉ dùng H.264; một luồng video mỗi cuộc. Tổng đài không chuyển mã và có thể chọn codec khác nhau cho hai chân khi được đề nghị cả VP8 lẫn H.264 (bản 1172, 1173 mất hình vì vậy). Đo trên Asterisk thật: chỉ đề nghị H.264 thì hai chân khớp, gói tới đủ cả hai chiều khởi xướng. Trên máy thật VP8 gửi 1400–2100 kbps khi mức đặt là 600, H.264 giữ khoảng 500–630.
 - Đường Internet vẫn bắt buộc TLS 5061 và SRTP cho cả video.
 - Máy nhận không hỗ trợ video (bản app cũ) thì cuộc gọi giữ nguyên thoại, không rớt.
 

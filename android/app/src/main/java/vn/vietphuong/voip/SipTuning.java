@@ -21,7 +21,7 @@ final class SipTuning {
     private static final String OPUS_FMTP =
             "useinbandfec=1;usedtx=1;maxaveragebitrate=24000;stereo=0;sprop-stereo=0";
 
-    /** Video: VP8 trước, H.264 sau (theo thứ tự allow= của tổng đài); mọi codec video khác bị tắt. */
+    /** Video: chỉ H.264 (xem VideoPlan.CODEC_ORDER); mọi codec video khác bị tắt. */
     private static final List<String> VIDEO_CODECS = Arrays.asList(VideoPlan.CODEC_ORDER);
 
     private SipTuning() {
@@ -42,8 +42,12 @@ final class SipTuning {
                 ordered.add(payload);
             }
         }
-        // SDK không có codec video nào thì giữ mặc định: cuộc gọi vẫn chỉ là thoại.
-        if (ordered.isEmpty()) return;
+        // Không có H.264 trên máy: tắt mọi codec video để cuộc gọi chỉ là thoại, không rớt.
+        if (ordered.isEmpty()) {
+            for (PayloadType payload : available) payload.enable(false);
+            Log.w("CallGiaDinh", "Máy không có H.264: cuộc gọi chỉ là thoại");
+            return;
+        }
         for (PayloadType payload : available) {
             if (VIDEO_CODECS.contains(payload.getMimeType().toLowerCase(java.util.Locale.ROOT))) continue;
             payload.enable(false);

@@ -12,9 +12,16 @@ public class CallOutcomeTest {
         assertEquals(CallOutcome.BUSY, CallOutcome.outgoing(false, false, false, Reason.Busy));
     }
 
-    @Test public void notAnsweredIsNobodyAnswered() {
+    @Test public void notAnsweredAfterRingingIsNobodyAnswered() {
         assertEquals(CallOutcome.NOBODY_ANSWERED,
+                CallOutcome.outgoing(false, false, true, Reason.NotAnswered));
+    }
+
+    @Test public void timeoutWithoutRingingIsNotRinging() {
+        assertEquals(CallOutcome.NOT_RINGING,
                 CallOutcome.outgoing(false, false, false, Reason.NotAnswered));
+        assertEquals(CallOutcome.NOT_RINGING,
+                CallOutcome.outgoing(false, false, false, Reason.NoResponse));
     }
 
     @Test public void serverTimeoutsCountAsNobodyAnsweredOnlyAfterRinging() {
@@ -22,7 +29,7 @@ public class CallOutcomeTest {
                 CallOutcome.outgoing(false, false, true, Reason.TemporarilyUnavailable));
         assertEquals(CallOutcome.NOBODY_ANSWERED,
                 CallOutcome.outgoing(false, false, true, Reason.NoResponse));
-        assertEquals(CallOutcome.NOT_CONNECTED,
+        assertEquals(CallOutcome.NOT_RINGING,
                 CallOutcome.outgoing(false, false, false, Reason.TemporarilyUnavailable));
     }
 
@@ -38,6 +45,11 @@ public class CallOutcomeTest {
     @Test public void declinedByCalleeIsNotConnected() {
         assertEquals(CallOutcome.NOT_CONNECTED,
                 CallOutcome.outgoing(false, false, true, Reason.Declined));
+    }
+
+    @Test public void declinedBeforeRingingIsNotRinging() {
+        assertEquals(CallOutcome.NOT_RINGING,
+                CallOutcome.outgoing(false, false, false, Reason.Declined));
     }
 
     @Test public void incomingWithoutAnswerIsNotAnsweredAndMissed() {

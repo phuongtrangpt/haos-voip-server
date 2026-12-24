@@ -95,6 +95,13 @@ final class CallSession {
     private Call retiredCall;
     private long retireStarted;
     private final Runnable retireTimeout = () -> finishRetire(ByeWait.onTimeout(), 0);
+    /** Cuộc gọi đi quá 10 giây chưa có 180: báo máy kia chưa phản hồi. Hủy khi có 180, nối máy hoặc kết thúc. */
+    private final Runnable slowHint = this::onSlowHint;
+
+    private void onSlowHint() {
+        if (ringing || completed || ending || answered || active == null) return;
+        show(OutgoingProgress.progressText(false, OutgoingProgress.SLOW_HINT_MS));
+    }
     private final CoreListenerStub retireListener = new CoreListenerStub() {
         @Override public void onCallStateChanged(Core c, Call call, Call.State state, String message) {
             if (retiredCall == null || !retiredCall.equals(call)) return;
@@ -446,7 +453,13 @@ final class CallSession {
                         active = destination == null ? null
                                 : audioOnly == null ? c.inviteAddress(destination)
                                 : c.inviteAddressWithParams(destination, audioOnly);
-                        show(active == null ? "Không gọi được máy lẻ." : "Đang gọi " + outgoing + "…");
+                        if (active == null) {
+                            show("Không gọi được máy lẻ.");
+                        } else {
+                            // Chưa có 180: không phát ringback, chỉ báo đang kết nối; sau 10 giây mới báo chậm.
+                            show(OutgoingProgress.progressText(false, 0));
+                            handler.postDelayed(slowHint, OutgoingProgress.SLOW_HINT_MS);
+                        }
                     }
                 }
                 if (state == RegistrationState.Failed) {
@@ -509,15 +522,18 @@ final class CallSession {
     private void onActiveCallState(Call call, Call.State state) {
         if (state == Call.State.OutgoingRinging && !ending && !earlyMedia && !answered) {
             ringing = true;
+            handler.removeCallbacks(slowHint);
             trace("SIP_OUTGOING_RINGING");
-            startRingback();
-            show("Đang đổ chuông…");
+            if (OutgoingProgress.playRingback(ringing)) startRingback();
+            show(OutgoingProgress.progressText(true, 0));
         } else if (state == Call.State.OutgoingEarlyMedia && !ending) {
             earlyMedia = true;
+            handler.removeCallbacks(slowHint);
             stopRingback();
             show("Đang chờ nghe máy…");
         } else if (state == Call.State.Connected && !ending) {
             answered = true;
+            handler.removeCallbacks(slowHint);
             trace("SIP_CONNECTED");
             stopRingback();
             if (!talking) show("Đang thiết lập âm thanh…");
@@ -939,8 +955,11 @@ final class CallSession {
             return;
         }
         trackRemoteVideo();
-        // Máy trả lời cũng phải đặt cấu hình mức của mình trước khi chấp nhận, để luồng khởi động đúng mức.
-        if (wantCamera) applyCoreLevel(qualityLevel, networkUnmetered());
+        // Upload của mức phải đặt TRƯỚC khi luồng video khởi động (đến khi acceptUpdate). Đang chuẩn bị gửi thì
+        // chọn mức mới, không thì áp mức hiện tại.
+        boolean unmeteredNow = networkUnmetered();
+        if (wantCamera && !localSends()) prepareSendLevel(unmeteredNow);
+        else applyCoreLevel(qualityLevel, unmeteredNow);
         // Camera theo ý người dùng (wantCamera), không theo cờ của Linphone; bên kia thêm video không tự bật camera.
         fillVideoParams(reply, wantCamera, sendsVideo(remote));
         syncCamera();
@@ -1277,12 +1296,13 @@ final class CallSession {
                 || message.getContents() == null) return;
         Address peer = message.getPeerAddress();
         Address remote = active.getRemoteAddress();
-        // Core này chỉ phục vụ một cuộc gọi nên so tên người dùng; port hay transport khác không làm rớt tin.
+        // Core chỉ phục vụ một cuộc gọi và tổng đài đã từ chối tin ngoài hội thoại (415). Khác tên người dùng thì
+        // chỉ ghi log để chẩn đoán, vẫn xử lý; nội dung được VideoCapMessage.decode kiểm tra và giới hạn.
         String peerUser = peer == null ? null : peer.getUsername();
         String remoteUser = remote == null ? null : remote.getUsername();
         if (peerUser == null || !peerUser.equals(remoteUser)) {
-            Log.w("CallGiaDinh", "VIDEO_QUALITY side=remote_cap action=ignored reason=peer_mismatch");
-            return;
+            Log.w("CallGiaDinh", "VIDEO_QUALITY side=remote_cap action=peer_differs peerUser=" + peerUser
+                    + " remoteUser=" + remoteUser);
         }
         for (Content content : message.getContents()) {
             String type = content.getType() + "/" + content.getSubtype();
@@ -1543,8 +1563,9 @@ final class CallSession {
                 : CallOutcome.incoming(connectedAt != 0, accepted);
         saveHistory(outcome);
         stopCallDisplay();
+        String endText = outgoing != null ? OutgoingProgress.endText(outcome) : null;
         status = CallOutcome.BUSY.equals(outcome) ? "Máy lẻ đang bận."
-                : CallOutcome.NOBODY_ANSWERED.equals(outcome) ? "Không ai nghe máy."
+                : endText != null ? endText
                 : "Cuộc gọi đã kết thúc.";
         if (!ending) {
             showClose = true;
@@ -1557,6 +1578,7 @@ final class CallSession {
         talking = false;
         held = false;
         awaitingMedia = false;
+        handler.removeCallbacks(slowHint);
         videoStop();
         stopRingback();
         audioRoute.close();

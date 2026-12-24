@@ -16,6 +16,8 @@ final class CallOutcome {
     static final String BUSY = "Máy lẻ đang bận";
     /** Máy gọi: đã đổ chuông nhưng không ai nghe máy. */
     static final String NOBODY_ANSWERED = "Không ai nghe máy";
+    /** Máy gọi: hết giờ hoặc bị từ chối khi máy kia chưa từng đổ chuông (chưa có 180). */
+    static final String NOT_RINGING = "Máy kia không đổ chuông";
     /** Máy nhận: nhận thông báo bận từ tổng đài. */
     static final String BUSY_MISSED = "Gọi nhỡ khi đang bận";
 
@@ -24,14 +26,17 @@ final class CallOutcome {
 
     /**
      * Kết quả của cuộc gọi đi. Người gọi tự hủy không bao giờ là "không ai nghe máy".
-     * Sau khi đã đổ chuông, mã 480/408 cũng coi là không ai nghe máy.
+     * Sau khi đã đổ chuông (có 180), mã 480/408 coi là không ai nghe máy.
+     * Chưa từng đổ chuông mà hết giờ hoặc bị từ chối thì là "máy kia không đổ chuông".
      */
     static String outgoing(boolean connected, boolean selfEnded, boolean ringing, Reason reason) {
         if (connected) return CONNECTED;
         if (reason == Reason.Busy) return BUSY;
-        boolean timedOut = reason == Reason.NotAnswered
-                || ringing && (reason == Reason.TemporarilyUnavailable || reason == Reason.NoResponse);
-        if (timedOut && !selfEnded) return NOBODY_ANSWERED;
+        if (selfEnded) return NOT_CONNECTED;
+        boolean unanswered = reason == Reason.NotAnswered || reason == Reason.TemporarilyUnavailable
+                || reason == Reason.NoResponse;
+        if (ringing && unanswered) return NOBODY_ANSWERED;
+        if (!ringing && (unanswered || reason == Reason.Declined)) return NOT_RINGING;
         return NOT_CONNECTED;
     }
 
