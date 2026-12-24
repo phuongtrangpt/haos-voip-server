@@ -345,3 +345,51 @@ Giới hạn: ICE chưa bật (`ice_support=no`); tổng đài không tự hạ 
 
 Gọi được cả hai chiều, RTP đi và về. **Chưa thử:** 4G/5G, máy Samsung, màn hình khóa lâu.
 Còn lại: Redmi đăng ký chậm hơn (chưa rõ nguyên nhân); thông báo cuộc gọi đến hiện số máy thay vì tên; cuộc gọi không ai nghe báo "Máy lẻ đang bận".
+
+## Kế hoạch nâng cấp v0.2.3 - Gọi Video
+
+Trạng thái: **chưa triển khai** (ghi ngày 24/12, dự định làm tối cùng ngày). Số 0.2.3 là phiên bản add-on tổng đài.
+
+### Kết quả khảo sát Linphone SDK 5.4.100
+
+`android/app/build.gradle` dùng `org.linphone:linphone-sdk-android:5.4.100`, ABI `arm64-v8a` và `x86_64`. Đã kiểm tra thư viện native arm64 trong APK 0.2.0 (1168):
+
+- VP8 mã hóa và giải mã: có (`libmediastreamer2.so`).
+- H.264 và H.265: có, qua MediaCodec của Android nên tùy phần cứng từng máy.
+- Camera: có `libmsandroidcamera2.so`; hiển thị: có `AndroidTextureDisplay`.
+- Mới xác nhận thành phần có trong thư viện, **chưa chạy thử video**.
+
+Hiện trạng mã: `CallSession.java` đang tắt `setVideoCaptureEnabled` và `setVideoDisplayEnabled`; manifest chưa có quyền `CAMERA`; `run.py` chỉ cho phép codec âm thanh. Ảnh Docker tổng đài đã có `res_format_attr_vp8.so`, `res_format_attr_h264.so` và `format_h264.so`.
+
+### Hợp đồng giữa hai phân hệ
+
+- Cuộc gọi luôn bắt đầu bằng thoại. Nâng cấp video bằng re-INVITE trong cùng cuộc gọi; không đổi payload FCM hay header `X-VoIP-Call`.
+- Codec video: VP8 trước, H.264 sau; một luồng video mỗi cuộc.
+- Đường Internet vẫn bắt buộc TLS 5061 và SRTP cho cả video.
+- Máy nhận không hỗ trợ video (bản app cũ) thì cuộc gọi giữ nguyên thoại, không rớt.
+
+### Đầu việc `core-asterisk` (`voip_server/`, `tests/`)
+
+- [ ] `run.py`: `allow=opus,g722,alaw,ulaw,vp8,h264` và `max_video_streams=1` cho endpoint.
+- [ ] Kiểm tra dialplan và `JITTERBUFFER(adaptive)` không làm hỏng luồng video.
+- [ ] `voip_server/config.yaml`: phiên bản `0.2.3`; cập nhật `CHANGELOG.md`.
+- [ ] Unit test trong `tests/test_config.py`: có `vp8`, `h264`, VP8 đứng trước, có `max_video_streams=1`, codec âm thanh giữ nguyên thứ tự.
+- [ ] Kiểm thử container: nâng cấp thoại lên video bằng re-INVITE, RTP video đi hai chiều, hạ về thoại; hai lượt `test-container.sh` vẫn đạt.
+
+### Đầu việc `android-client` (`android/`)
+
+- [ ] Quyền `CAMERA` trong manifest; xin quyền runtime khi bấm bật camera. Từ chối thì giữ cuộc thoại.
+- [ ] Thêm quyền `FOREGROUND_SERVICE_CAMERA` và kiểu `camera` cho `ActiveCallService` khi đang bật camera.
+- [ ] `CallSession`: bật `enableVideoCapture` / `enableVideoDisplay` trên Core; không tự bật camera hay tự gửi video khi cuộc gọi mới bắt đầu.
+- [ ] Nút **"Bật/Tắt Camera"**: cập nhật `CallParams` và gửi re-INVITE (giống Zalo).
+- [ ] Xử lý re-INVITE từ máy kia (`UpdatedByRemote`): nhận hình nhưng chỉ gửi hình của mình khi người dùng bấm bật camera.
+- [ ] Giới hạn 480p (tối đa 720p), khoảng 512–800 kbps.
+- [ ] Giao diện: video đối phương toàn màn hình (`TextureView`), camera của mình ở góc nhỏ, nút **Bật/Tắt Camera** và **Đổi Camera** trước/sau.
+- [ ] Khi có video: tắt cảm biến tiệm cận làm tối màn hình, giữ màn hình sáng, mặc định ra loa ngoài nếu không có tai nghe.
+- [ ] Kiểm thử đơn vị, lint và build; thử trên thiết bị thật qua Wi-Fi và 4G.
+
+### Tiêu chí đạt và lưu ý
+
+- Gọi thoại vẫn bắt máy nhanh như hiện tại; bật video thấy hình hai chiều; tắt camera trở lại thoại không rớt cuộc.
+- Video tốn băng thông hơn thoại nhiều lần và đi qua tổng đài. Mỗi cuộc video dùng gấp đôi cổng RTP, nên giới hạn đồng thời giảm từ khoảng 25 (đã đo với thoại) còn khoảng 12 (ước tính, chưa đo).
+- Tổng đài chỉ chuyển tiếp video, không chuyển mã: hai máy phải có chung codec.
