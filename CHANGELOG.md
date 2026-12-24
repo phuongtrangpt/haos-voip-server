@@ -5,6 +5,9 @@
 - Ứng dụng: chỉ dùng IPv4 cho SIP, sửa lỗi hết thời gian chờ hoặc kết nối chậm trên mạng có IPv6.
 - Ứng dụng: khi cuộc gọi đi hết thời gian chờ, báo rõ hỏng ở DNS, cổng 5061, chứng chỉ TLS hay khác lớp mạng.
 - Tổng đài: ghi chế độ mạng, cổng cần chuyển tiếp và cảnh báo IP riêng/CGNAT vào log khi khởi động.
+- Ứng dụng: đèn "Sẵn sàng nhận cuộc gọi" đổi sang xanh lá.
+- Ứng dụng: cuộc gọi không ai nghe báo "Không ai nghe máy" thay vì "Máy lẻ đang bận".
+- Ứng dụng: thông báo cuộc gọi đến, gọi nhỡ, tin nhắn và lịch sử hiện tên trong danh bạ thay vì số máy lẻ.
 
 ## 0.2.0 (chưa phát hành)
 

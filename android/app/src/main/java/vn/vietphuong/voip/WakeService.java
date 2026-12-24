@@ -82,10 +82,14 @@ public class WakeService extends FirebaseMessagingService {
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
         android.app.PendingIntent click = android.app.PendingIntent.getActivity(this, 0, open,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        String name;
+        try (PhoneBook book = new PhoneBook(this)) {
+            name = book.nameOf(sender);
+        }
         manager.notify("missed-" + sender, 1, new android.app.Notification.Builder(this, channel)
                 .setSmallIcon(android.R.drawable.sym_action_call)
                 .setContentTitle("Cuộc gọi nhỡ")
-                .setContentText("Máy lẻ " + sender + " gọi khi bạn đang bận")
+                .setContentText(name + " gọi khi bạn đang bận")
                 .setContentIntent(click).setAutoCancel(true).build());
     }
 
@@ -114,9 +118,13 @@ public class WakeService extends FirebaseMessagingService {
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
         android.app.PendingIntent click = android.app.PendingIntent.getActivity(this, 0, open,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        String name;
+        try (PhoneBook book = new PhoneBook(this)) {
+            name = book.nameOf(sender);
+        }
         manager.notify("chat-" + sender, 1, new android.app.Notification.Builder(this, channel)
                 .setSmallIcon(android.R.drawable.ic_dialog_email)
-                .setContentTitle("Tin nhắn từ " + sender)
+                .setContentTitle("Tin nhắn từ " + name)
                 .setContentText(body).setContentIntent(click).setAutoCancel(true)
                 .setVisibility(android.app.Notification.VISIBILITY_PRIVATE).build());
     }

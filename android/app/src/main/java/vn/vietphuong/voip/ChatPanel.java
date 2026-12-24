@@ -244,8 +244,7 @@ final class ChatPanel extends LinearLayout {
     }
 
     private String contactName(String number) {
-        PhoneBook.Contact contact = book.contact(number);
-        return contact == null ? "Máy lẻ " + number : contact.name;
+        return book.nameOf(number);
     }
 
     private int color(int resource) {

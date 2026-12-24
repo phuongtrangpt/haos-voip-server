@@ -89,7 +89,7 @@ Một tệp Flask phục vụ ba ứng dụng tách biệt: giao diện quản t
 - `tools/merge_call_timeline.py` phân tích các dòng `VoIP Timing` / `VoIP Push` trong dialplan và tên sự kiện logcat `CallGiaDinh` của ứng dụng. `test-container.sh` cũng grep các mốc này.
 - `android/test-startup.sh` tìm phần tử giao diện theo nhãn tiếng Việt và ghi thẳng vào bảng SQLite của ứng dụng, nên đổi nhãn hoặc schema có thể làm hỏng CI.
 - Quy hoạch v0.2.0 và hợp đồng JSON API nằm trong `PLAN-V0.2.md`; cập nhật tiến độ tại đó.
-- **Presence** có bốn trạng thái `busy` (đỏ), `online` (xanh lá), `push_ready` (xanh dương), `offline` (xám): `voip_server` cung cấp đăng ký và `DEVICE_STATE`, `family_directory` tổng hợp cùng nhịp tim của ứng dụng. Không coi "chưa đăng ký" là "không gọi được".
+- **Presence** có bốn trạng thái `busy` (đỏ), `online` (xanh lá), `push_ready` (xanh lá), `offline` (xám): `voip_server` cung cấp đăng ký và `DEVICE_STATE`, `family_directory` tổng hợp cùng nhịp tim của ứng dụng. Không coi "chưa đăng ký" là "không gọi được".
 - **Cấu hình token:** `family_directory` là nguồn chính; chỉ giữ fallback `extensions[].push_token`; `push_extension` / `push_device_token` bị bỏ ở v0.2.0.
 
 ## Phát hành

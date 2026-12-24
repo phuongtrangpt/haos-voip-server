@@ -91,7 +91,7 @@ Trường `"stale":true` chỉ xuất hiện khi không lấy được trạng t
 |---|---|---|
 | `device_state` là `inuse` hoặc `ringing` | `busy` | đỏ, "Đang bận" |
 | Đang đăng ký SIP, hoặc nhịp tim `foreground` trong 75 giây | `online` | xanh lá, "Đang hoạt động" |
-| Có Push token và nhịp tim bất kỳ trong 45 phút | `push_ready` | xanh dương, "Sẵn sàng nhận cuộc gọi" |
+| Có Push token và nhịp tim bất kỳ trong 45 phút | `push_ready` | xanh lá, "Sẵn sàng nhận cuộc gọi" |
 | Còn lại | `offline` | xám, "Không khả dụng" |
 
 - Chỉ trả các liên hệ mà máy đang gọi API được thấy (cùng quy tắc nhóm với `/v1/directory`).
@@ -237,7 +237,7 @@ P6 (CA, web quản trị) ──────────────────
 | 4.5 | Lịch sử phân biệt gọi nhỡ / đi / đến bằng biểu tượng và màu |
 | 4.6 | Cập nhật `test-startup.sh` theo giao diện mới |
 
-Đèn trạng thái theo bảng ở mục 3.1: `busy` đỏ, `online` xanh lá, `push_ready` xanh dương, `offline` xám. Luôn kèm chữ. Nút gọi vẫn bấm được khi `offline`. `stale: true` thì làm mờ đèn.
+Đèn trạng thái theo bảng ở mục 3.1: `busy` đỏ, `online` xanh lá, `push_ready` xanh lá, `offline` xám. Luôn kèm chữ. Nút gọi vẫn bấm được khi `offline`. `stale: true` thì làm mờ đèn.
 
 **Đạt khi:** `test-startup.sh` qua ở cả sáng và tối; chữ đạt tương phản 4,5:1; vùng chạm tối thiểu 48dp.
 

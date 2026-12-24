@@ -124,6 +124,12 @@ final class PhoneBook extends SQLiteOpenHelper {
         }
     }
 
+    /** Tên hiển thị của máy lẻ: tên trong danh bạ, không có thì "Máy lẻ N". */
+    String nameOf(String number) {
+        Contact contact = contact(number);
+        return contact == null ? "Máy lẻ " + number : contact.name;
+    }
+
     void replaceContacts(List<Contact> contacts) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
@@ -156,7 +162,7 @@ final class PhoneBook extends SQLiteOpenHelper {
     }
 
     boolean logMissed(String id, String number, long time) {
-        return writeCall(number, true, time, 0, "Gọi nhỡ khi đang bận", id);
+        return writeCall(number, true, time, 0, CallOutcome.BUSY_MISSED, id);
     }
 
     private boolean writeCall(String number, boolean incoming, long time, long seconds,

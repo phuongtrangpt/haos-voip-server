@@ -18,7 +18,7 @@ Modern Material You (Material 3), bo góc mềm 16dp–24dp, tự chuyển Dark/
 
 ### Màn hình chính (gọi nhanh 1 chạm)
 
-Lưới thẻ (Card Grid) cỡ lớn: avatar rõ nét, tên thành viên, trạng thái `busy`/`online`/`push_ready`/`offline` (đèn đỏ / xanh lá / xanh dương / xám, xem `PLAN-V0.2.md`) và nút gọi lớn. Trẻ nhỏ và người lớn tuổi bấm gọi được ngay, không cần tìm số.
+Lưới thẻ (Card Grid) cỡ lớn: avatar rõ nét, tên thành viên, trạng thái `busy`/`online`/`push_ready`/`offline` (đèn đỏ / xanh lá / xanh lá / xám, xem `PLAN-V0.2.md`) và nút gọi lớn. Trẻ nhỏ và người lớn tuổi bấm gọi được ngay, không cần tìm số.
 
 ### Màn hình cuộc gọi (In-Call UI)
 

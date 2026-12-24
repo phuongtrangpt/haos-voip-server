@@ -18,7 +18,7 @@ Nên cập nhật theo thứ tự: **danh bạ → tổng đài → ứng dụng
 ## Sử dụng
 
 - Ba tab dưới: **Gia đình** (chạm thẻ để gọi), **Bàn phím số**, **Lịch sử**. **Chat** và **Cài đặt** nằm trên thanh trên cùng.
-- Đèn trạng thái: đỏ *Đang bận*, xanh lá *Đang hoạt động*, xanh dương *Sẵn sàng nhận cuộc gọi*, xám *Không khả dụng*. Đèn mờ là dữ liệu có thể đã cũ; không có đèn là máy chủ chưa cung cấp.
+- Đèn trạng thái: đỏ *Đang bận*, xanh lá *Đang hoạt động* và *Sẵn sàng nhận cuộc gọi*, xám *Không khả dụng*. Đèn mờ là dữ liệu có thể đã cũ; không có đèn là máy chủ chưa cung cấp.
 - Trong cuộc gọi: Tắt mic, Loa ngoài, Giữ máy, chọn nguồn âm thanh (loa thoại, tai nghe, Bluetooth), Bàn phím DTMF, Thu nhỏ, Kết thúc. Cuộc gọi chạy trong dịch vụ nền nên vẫn tiếp tục khi màn hình bị đóng.
 
 ## Cập nhật trong ứng dụng

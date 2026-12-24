@@ -468,17 +468,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void addCall(LinearLayout panel, PhoneBook.CallEntry entry) {
-        boolean missed = entry.incoming && entry.seconds == 0
-                && ("Không kết nối".equals(entry.status) || entry.status.startsWith("Gọi nhỡ"));
+        boolean missed = CallOutcome.missed(entry.incoming, entry.seconds, entry.status);
         String kind = missed ? "Gọi nhỡ" : entry.incoming ? "Gọi đến" : "Gọi đi";
         int tone = missed ? R.color.call_red : entry.incoming ? R.color.call_green : R.color.app_primary;
         int icon = missed ? R.drawable.ic_call_missed
                 : entry.incoming ? R.drawable.ic_call_received : R.drawable.ic_call_made;
-        PhoneBook.Contact contact = entry.number.isEmpty() ? null : book.contact(entry.number);
-        String title = contact != null ? contact.name : entry.number.isEmpty() ? "Máy lẻ nội bộ" : entry.number;
+        String title = entry.number.isEmpty() ? "Máy lẻ nội bộ" : book.nameOf(entry.number);
         String detail = android.text.format.DateFormat.format("dd/MM HH:mm", entry.time).toString();
         // "Đã kết nối" và trạng thái nhỡ thông thường đã thể hiện qua loại cuộc gọi.
-        if (!"Đã kết nối".equals(entry.status) && !(missed && "Không kết nối".equals(entry.status))) {
+        if (!CallOutcome.CONNECTED.equals(entry.status)
+                && !(missed && (CallOutcome.NOT_CONNECTED.equals(entry.status)
+                || CallOutcome.NOT_ANSWERED.equals(entry.status)))) {
             detail += " · " + entry.status;
         }
         if (entry.seconds > 0) detail += " · " + entry.seconds + " giây";

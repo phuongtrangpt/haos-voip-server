@@ -17,6 +17,5 @@
     <color name="on_call_red">#5F0006</color>
     <color name="presence_busy">#FF8A80</color>
     <color name="presence_online">#6FDC8C</color>
-    <color name="presence_push_ready">#82B1FF</color>
     <color name="presence_offline">#9AA4AF</color>
 </resources>

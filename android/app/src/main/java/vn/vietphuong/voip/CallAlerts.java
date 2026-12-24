@@ -26,8 +26,17 @@ final class CallAlerts {
         context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
     }
 
+    /** Tên hiển thị của máy gọi (danh bạ, không có thì "Máy lẻ N"); số rỗng thì để trống. */
+    static String callerName(Context context, String number) {
+        if (number.isEmpty()) return "";
+        try (PhoneBook book = new PhoneBook(context)) {
+            return book.nameOf(number);
+        }
+    }
+
     static void show(Context context, String call, long deadline, String caller) {
         String number = caller != null && caller.matches("[1-9][0-9]{2,5}") ? caller : "";
+        String name = callerName(context, number);
         createChannel(context);
         Intent answer = new Intent(context, AnswerActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -49,18 +58,18 @@ final class CallAlerts {
         Notification.Builder builder = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.sym_action_call)
                 .setContentTitle("Cuộc gọi VoIP đến")
-                .setContentText(number.isEmpty() ? "Máy lẻ nội bộ đang gọi" : "Máy lẻ " + number)
+                .setContentText(number.isEmpty() ? "Máy lẻ nội bộ đang gọi" : name)
                 .setContentIntent(screen).setCategory(Notification.CATEGORY_CALL)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setTimeoutAfter(Math.max(1, deadline - System.currentTimeMillis()));
         if (Build.VERSION.SDK_INT >= 31) {
             builder.setStyle(Notification.CallStyle.forIncomingCall(
-                    new android.app.Person.Builder().setName(number.isEmpty() ? "Máy lẻ nội bộ" : number).build(),
+                    new android.app.Person.Builder().setName(number.isEmpty() ? "Máy lẻ nội bộ" : name).build(),
                     dismissAction, answerAction));
         } else {
             RemoteViews controls = new RemoteViews(context.getPackageName(), R.layout.notification_call_legacy);
             controls.setTextViewText(R.id.legacy_call_title, context.getString(R.string.legacy_call_title,
-                    number.isEmpty() ? "Máy lẻ nội bộ" : "Máy lẻ " + number));
+                    number.isEmpty() ? "Máy lẻ nội bộ" : name));
             controls.setOnClickPendingIntent(R.id.legacy_call_decline, dismissAction);
             controls.setOnClickPendingIntent(R.id.legacy_call_answer, answerAction);
             builder.setCustomBigContentView(controls)

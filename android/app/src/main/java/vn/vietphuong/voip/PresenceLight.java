@@ -4,7 +4,7 @@ package vn.vietphuong.voip;
 enum PresenceLight {
     BUSY("busy", "Đang bận", R.color.presence_busy),
     ONLINE("online", "Đang hoạt động", R.color.presence_online),
-    PUSH_READY("push_ready", "Sẵn sàng nhận cuộc gọi", R.color.presence_push_ready),
+    PUSH_READY("push_ready", "Sẵn sàng nhận cuộc gọi", R.color.presence_online),
     OFFLINE("offline", "Không khả dụng", R.color.presence_offline);
 
     private final String status;

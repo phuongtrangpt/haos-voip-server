@@ -86,6 +86,12 @@ final class CallSession {
     private AudioFocusRequest ringbackFocus;
     private boolean earlyMedia;
     private boolean answered;
+    /** Máy nhận: người dùng đã bấm nghe (không còn là từ chối). */
+    private boolean accepted;
+    /** Máy gọi: máy lẻ đích đã đổ chuông. */
+    private boolean ringing;
+    /** Máy nhận: người gọi hủy (CANCEL) chứ không phải người dùng từ chối. */
+    private boolean cancelledByCaller;
     private boolean awaitingMedia;
     private boolean tls;
     private boolean closed;
@@ -120,6 +126,7 @@ final class CallSession {
             (preferences, key) -> {
                 if (key != null && key.equals(wakeKey()) && CallAlerts.wasCancelled(context(), wakeKey())
                         && !completed && !ending) {
+                    cancelledByCaller = true;
                     end();
                 }
             };
@@ -216,7 +223,8 @@ final class CallSession {
             watchNetwork();
             handler.postDelayed(() -> {
                 if (!completed && awaitingAnswer) {
-                    declineIncoming();
+                    // Hết giờ chờ: báo "không trả lời" cho tổng đài và ghi lịch sử nhỡ, không phải từ chối.
+                    declineIncoming(Reason.NotAnswered, CallOutcome.NOT_ANSWERED);
                     close();
                 } else if (!completed && active == null) {
                     stopCore();
@@ -267,11 +275,17 @@ final class CallSession {
     }
 
     private void acceptIncoming(Call call) {
+        accepted = true;
         trace("SIP_ACCEPT_CALLED");
         if (call.accept() != 0) show("Không kết nối được cuộc gọi.");
     }
 
     void declineIncoming() {
+        declineIncoming(Reason.Declined, CallOutcome.REJECTED);
+    }
+
+    /** Từ chối INVITE đến với lý do SIP và chữ lịch sử tương ứng (từ chối hoặc không trả lời). */
+    private void declineIncoming(Reason reason, String outcome) {
         awaitingAnswer = false;
         decline = true;
         CallAlerts.cancel(context, wakeId);
@@ -280,9 +294,9 @@ final class CallSession {
         if (active == null) return;
         Call pending = active;
         active = null;
-        int result = pending.decline(Reason.Declined);
+        int result = pending.decline(reason);
         completed = true;
-        saveHistory(result == 0 ? "Đã từ chối" : "Từ chối thất bại");
+        saveHistory(result == 0 ? outcome : "Từ chối thất bại");
         owner.onSessionChanged();
         handler.postDelayed(this::close, 1_200);
     }
@@ -324,6 +338,9 @@ final class CallSession {
         SipTuning.apply(core);
         core.setVideoCaptureEnabled(false);
         core.setVideoDisplayEnabled(false);
+        // Linphone tự từ chối INVITE sau inc_timeout (mặc định khoảng 30 giây, khi đó người gọi thấy "bận").
+        // Đặt 75 giây để hạn chờ dài hơn 60 giây của tổng đài: tổng đài tự CANCEL, không phải máy nhận.
+        core.setIncTimeout(75);
         core.addListener(new CoreListenerStub() {
             @Override public void onAccountRegistrationStateChanged(Core c, Account account,
                     RegistrationState state, String message) {
@@ -406,6 +423,7 @@ final class CallSession {
 
     private void onActiveCallState(Call call, Call.State state) {
         if (state == Call.State.OutgoingRinging && !ending && !earlyMedia && !answered) {
+            ringing = true;
             trace("SIP_OUTGOING_RINGING");
             startRingback();
             show("Đang đổ chuông…");
@@ -670,6 +688,8 @@ final class CallSession {
             close();
             return;
         }
+        // Máy nhận bấm "Từ chối" khi chuông đang reo: ghi đúng là từ chối, không phải không trả lời.
+        if (outgoing == null && awaitingAnswer && !cancelledByCaller) saveHistory(CallOutcome.REJECTED);
         ending = true;
         awaitingAnswer = false;
         if (wakeId != null) CallAlerts.cancel(context, wakeId);
@@ -684,10 +704,14 @@ final class CallSession {
         completed = true;
         awaitingAnswer = false;
         if (wakeId != null) CallAlerts.cancel(context, wakeId);
-        boolean busy = connectedAt == 0 && outgoing != null && reason == Reason.Busy;
-        saveHistory(busy ? "Máy lẻ đang bận" : connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
+        String outcome = outgoing != null
+                ? CallOutcome.outgoing(connectedAt != 0, ending, ringing, reason)
+                : CallOutcome.incoming(connectedAt != 0, accepted);
+        saveHistory(outcome);
         stopCallDisplay();
-        status = busy ? "Máy lẻ đang bận." : "Cuộc gọi đã kết thúc.";
+        status = CallOutcome.BUSY.equals(outcome) ? "Máy lẻ đang bận."
+                : CallOutcome.NOBODY_ANSWERED.equals(outcome) ? "Không ai nghe máy."
+                : "Cuộc gọi đã kết thúc.";
         if (!ending) {
             showClose = true;
             handler.postDelayed(this::close, 1_200);
@@ -742,7 +766,8 @@ final class CallSession {
         if (cancellations != null) cancellations.unregisterOnSharedPreferenceChangeListener(cancelListener);
         stopRingback();
         audioRoute.close();
-        saveHistory(connectedAt != 0 ? "Đã kết nối" : "Không kết nối");
+        saveHistory(isOutgoing() ? (connectedAt != 0 ? CallOutcome.CONNECTED : CallOutcome.NOT_CONNECTED)
+                : CallOutcome.incoming(connectedAt != 0, accepted));
         handler.removeCallbacksAndMessages(null);
         stopCore();
         talking = false;
