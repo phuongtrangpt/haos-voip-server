@@ -364,7 +364,7 @@ Hiện trạng mã trước khi làm: `CallSession.java` đang tắt `setVideoCa
 ### Hợp đồng giữa hai phân hệ
 
 - Cuộc gọi luôn bắt đầu bằng thoại. Nâng cấp video bằng re-INVITE trong cùng cuộc gọi; không đổi payload FCM hay header `X-VoIP-Call`.
-- Codec video: ứng dụng chỉ dùng H.264; một luồng video mỗi cuộc. Tổng đài không chuyển mã và có thể chọn codec khác nhau cho hai chân khi được đề nghị cả VP8 lẫn H.264 (bản 1172, 1173 mất hình vì vậy). Đo trên Asterisk thật: chỉ đề nghị H.264 thì hai chân khớp, gói tới đủ cả hai chiều khởi xướng. Trên máy thật VP8 gửi 1400–2100 kbps khi mức đặt là 600, H.264 giữ khoảng 500–630.
+- Codec video: ứng dụng chỉ dùng H.264; một luồng video mỗi cuộc. Tổng đài không chuyển mã và có thể chọn codec khác nhau cho hai chân khi được đề nghị cả VP8 lẫn H.264. Đo trên Asterisk thật: chỉ đề nghị H.264 thì hai chân khớp, gói tới đủ cả hai chiều khởi xướng. Trên máy thật VP8 gửi 1400–2100 kbps khi mức đặt là 600, H.264 giữ khoảng 500–630.
 - Đường Internet vẫn bắt buộc TLS 5061 và SRTP cho cả video.
 - Máy nhận không hỗ trợ video (bản app cũ) thì cuộc gọi giữ nguyên thoại, không rớt.
 
@@ -422,3 +422,4 @@ Hợp đồng giữa hai máy: SIP MESSAGE **trong hội thoại** của cuộc 
 - Đo trên máy giả lập: tổng đài không chuyển RTCP phản hồi (REMB, TMMBR, PLI, FIR, NACK) giữa hai máy, nên máy gửi không tự biết hình tới nơi ra sao.
 - Linphone chỉ đọc kích thước, khung hình và bitrate khi luồng khởi động, nên đổi mức giữa cuộc gọi cần hai re-INVITE (`recvonly` rồi trở lại gửi).
 - Linphone tự từ chối 415 mọi Content-Type chưa khai báo, nên Core của cuộc gọi phải gọi `addContentTypeSupport` (thiếu ở bản 1172).
+- Gốc lỗi đen hình khi chỉ một máy gửi (các bản 1172 đến 1174): máy chỉ nhận ở sau NAT không gửi RTP video, chỉ gửi STUN; Asterisk chỉ học địa chỉ từ RTP nên gửi hình tới IP nội bộ trong SDP. Hai máy cùng gửi thì có hình. Sửa ở tổng đài, không sửa được bằng cách đổi codec.

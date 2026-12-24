@@ -102,9 +102,53 @@ final class CallSession {
         if (ringing || completed || ending || answered || active == null) return;
         show(OutgoingProgress.progressText(false, OutgoingProgress.SLOW_HINT_MS));
     }
+    /** Chốt chặn sau khi bấm Nghe: nếu callback Connected không tới, đọc lại trạng thái cuộc gọi. */
+    private final Runnable connectCheck = this::checkConnectRecovery;
+    private long acceptedAt;
+
+    /** So hai cuộc gọi theo con trỏ native, không theo đối tượng Java (JNI có thể tạo wrapper mới). */
+    static boolean sameCall(Call a, Call b) {
+        if (a == null || b == null) return false;
+        if (a == b) return true;
+        return CallRecovery.sameNative(a.getNativePointer(), b.getNativePointer());
+    }
+
+    private static CallRecovery.Seen seenOf(Call.State state) {
+        if (state == Call.State.Connected) return CallRecovery.Seen.CONNECTED;
+        if (state == Call.State.StreamsRunning) return CallRecovery.Seen.STREAMS_RUNNING;
+        if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
+            return CallRecovery.Seen.ENDED;
+        }
+        return CallRecovery.Seen.PENDING;
+    }
+
+    /** Đồng bộ lại trạng thái nếu callback thật không tới; chỉ chạy tối đa một lần cho mỗi chuyển trạng thái. */
+    private void checkConnectRecovery() {
+        Call call = active;
+        long elapsed = SystemClock.elapsedRealtime() - acceptedAt;
+        CallRecovery.Seen seen = call == null ? CallRecovery.Seen.PENDING : seenOf(call.getState());
+        CallRecovery.Action action = CallRecovery.next(seen, answered || completed || ending, elapsed);
+        if (action == CallRecovery.Action.WAIT) {
+            long at = CallRecovery.nextCheckAt(elapsed);
+            if (at > 0) handler.postDelayed(connectCheck, at - elapsed);
+            return;
+        }
+        if (action == CallRecovery.Action.STOP || call == null) return;
+        Call.State state = call.getState();
+        Log.i("CallGiaDinh", "CALL_STATE_RECOVERED state=" + state + " call=" + (wakeId == null ? "-" : wakeId));
+        if (action == CallRecovery.Action.CONNECTED) {
+            onActiveCallState(call, Call.State.Connected);
+        } else if (action == CallRecovery.Action.STREAMS) {
+            onActiveCallState(call, Call.State.Connected);
+            onActiveCallState(call, Call.State.StreamsRunning);
+        } else if (action == CallRecovery.Action.END) {
+            onActiveCallState(call, state);
+        }
+    }
+
     private final CoreListenerStub retireListener = new CoreListenerStub() {
         @Override public void onCallStateChanged(Core c, Call call, Call.State state, String message) {
-            if (retiredCall == null || !retiredCall.equals(call)) return;
+            if (retiredCall == null || !sameCall(retiredCall, call)) return;
             // End đặt ngay khi gửi BYE: chưa phải xác nhận, tiếp tục chờ Released.
             if (state == Call.State.Released) {
                 int code = retireCode(call);
@@ -335,7 +379,13 @@ final class CallSession {
             params.setCameraEnabled(false);
             result = call.acceptWithParams(params);
         }
-        if (result != 0) show("Không kết nối được cuộc gọi.");
+        if (result != 0) {
+            show("Không kết nối được cuộc gọi.");
+            return;
+        }
+        // Chốt chặn: đọc lại trạng thái nếu Connected không tới trong 2 giây.
+        acceptedAt = SystemClock.elapsedRealtime();
+        handler.postDelayed(connectCheck, CallRecovery.FIRST_CHECK_MS);
     }
 
     void declineIncoming() {
@@ -493,10 +543,13 @@ final class CallSession {
                     }
                     if (decline) declineIncoming();
                     else if (!awaitingAnswer) acceptIncoming(call);
-                } else if (call.equals(active) || (active == null && outgoing != null && dialStarted
+                } else if (sameCall(call, active) || (active == null && outgoing != null && dialStarted
                         && state == Call.State.OutgoingInit)) {
                     if (active == null) active = call;
                     onActiveCallState(call, state);
+                } else {
+                    Log.i("CallGiaDinh", "CALL_STATE_IGNORED state=" + state
+                            + " sameNative=" + sameCall(call, active) + " hasActive=" + (active != null));
                 }
             }
         });
@@ -520,6 +573,9 @@ final class CallSession {
     }
 
     private void onActiveCallState(Call call, Call.State state) {
+        if (state == Call.State.Connected || state == Call.State.StreamsRunning) {
+            handler.removeCallbacks(connectCheck);
+        }
         if (state == Call.State.OutgoingRinging && !ending && !earlyMedia && !answered) {
             ringing = true;
             handler.removeCallbacks(slowHint);
@@ -1579,6 +1635,7 @@ final class CallSession {
         held = false;
         awaitingMedia = false;
         handler.removeCallbacks(slowHint);
+        handler.removeCallbacks(connectCheck);
         videoStop();
         stopRingback();
         audioRoute.close();
