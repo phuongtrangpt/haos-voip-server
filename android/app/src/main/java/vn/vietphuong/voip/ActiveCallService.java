@@ -41,6 +41,8 @@ public final class ActiveCallService extends Service implements CallSession.Owne
     /** Đang dựng phiên pre-warm: chưa cho gỡ dịch vụ nền vừa được cấp. */
     private boolean prewarming;
     private boolean microphoneRequested;
+    /** Các phiên đã kết thúc nhưng Core còn chờ tổng đài xác nhận BYE/CANCEL/603; dịch vụ phải sống tới khi rỗng. */
+    private final java.util.Set<CallSession> retiring = new java.util.HashSet<>();
 
     /**
      * Gọi từ Push ưu tiên cao: đăng ký SIP và nhận INVITE ngay khi máy đổ chuông, kể cả khi
@@ -90,7 +92,7 @@ public final class ActiveCallService extends Service implements CallSession.Owne
             }
             return;
         }
-        if (session != null) session.release();
+        if (session != null) releaseSession(session);
         session = new CallSession(getApplicationContext(), this, request);
         // Activity đang hiển thị nên được phép khởi động dịch vụ.
         keepStarted();
@@ -117,12 +119,12 @@ public final class ActiveCallService extends Service implements CallSession.Owne
             } catch (SecurityException | IllegalStateException error) {
                 Log.w("CallGiaDinh", "Không chạy được dịch vụ pre-warm: " + error.getClass().getSimpleName());
                 prewarming = false;
-                if (session == null) stopSelf(startId);
+                stopIfIdle(startId);
                 return;
             }
         }
         if (session == null || !session.live() || session.declining()) {
-            if (session != null) session.release();
+            if (session != null) releaseSession(session);
             CallSession.Request request = CallSession.Request.from(intent,
                     intent.getLongExtra("started", SystemClock.elapsedRealtime()));
             session = new CallSession(getApplicationContext(), this, request);
@@ -130,14 +132,13 @@ public final class ActiveCallService extends Service implements CallSession.Owne
             session.start(request);
             if (!session.live()) {
                 // Hết hạn, đã hủy hoặc sai mạng: bỏ phiên, mở màn hình sẽ báo lý do.
-                session.release();
+                releaseSession(session);
                 session = null;
             }
         }
         prewarming = false;
         if (session == null) {
-            removeNotification();
-            stopSelf(startId);
+            stopIfIdle(startId);
         } else {
             updateNotification();
         }
@@ -153,21 +154,74 @@ public final class ActiveCallService extends Service implements CallSession.Owne
         Screen view = screen;
         if (view != null) view.close();
         session = null;
+        // Core còn chờ BYE/CANCEL được xác nhận: giữ dịch vụ nền sống, không để tiến trình bị đóng băng.
+        if (closed.retiring()) retiring.add(closed);
+        stopIfIdle(-1);
+    }
+
+    /** Ghi nhận phiên cũ bị thay thế: nếu Core của nó còn chờ tổng đài thì theo dõi để không dừng dịch vụ sớm. */
+    private void releaseSession(CallSession old) {
+        old.release();
+        if (old.retiring()) retiring.add(old);
+    }
+
+    /**
+     * Dừng dịch vụ chỉ khi không còn phiên nào và không còn Core nào đang chờ. Có Core đang chờ thì giữ
+     * thông báo nhỏ; không bao giờ gỡ phiên mới đang chạy.
+     */
+    private void stopIfIdle(int startId) {
+        if (session != null || prewarming) return;
+        if (!retiring.isEmpty()) {
+            keepAliveForRetire();
+            return;
+        }
         removeNotification();
-        stopSelf();
+        if (startId < 0) stopSelf();
+        else stopSelf(startId);
+    }
+
+    /** Giữ dịch vụ bằng thông báo nhỏ trong lúc Core kết thúc cuộc gọi; không mở màn hình. */
+    private void keepAliveForRetire() {
+        try {
+            startForeground(NOTIFICATION_ID, baseNotification("Đang kết thúc cuộc gọi", "Chờ tổng đài xác nhận").build(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL);
+            foreground = true;
+            postedState = "";
+        } catch (SecurityException | IllegalStateException error) {
+            // Không dừng dịch vụ ở đây: Core cũ vẫn đang chờ tổng đài, dừng sẽ làm tiến trình có thể bị đóng băng.
+            Log.w("CallGiaDinh", "Không giữ được dịch vụ khi kết thúc cuộc gọi: " + error.getClass().getSimpleName());
+        }
+    }
+
+    @Override public void onRetired(CallSession retired) {
+        retiring.remove(retired);
+        if (session != null) {
+            // Đã có cuộc gọi mới: để phiên đó quyết định thông báo, không dừng dịch vụ.
+            updateNotification();
+            return;
+        }
+        stopIfIdle(-1);
     }
 
     private void updateNotification() {
         if (prewarming) return;
         CallSession current = session;
         if (current == null || !current.live()) {
-            removeNotification();
+            // Phiên đã kết thúc nhưng Core cũ còn chờ tổng đài: không gỡ thông báo giữ dịch vụ.
+            if (!retiring.isEmpty()) keepAliveForRetire();
+            else removeNotification();
             return;
         }
         boolean microphone = !current.awaitingAnswer
                 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
-        String state = current.talking + "|" + current.awaitingAnswer + "|" + microphone + "|" + current.peerName;
+        // Camera chỉ là kiểu dịch vụ khi đang gửi hình và đã có quyền; kiểu này cũng tính vào khóa trạng thái.
+        // Kiểu camera của dịch vụ có từ Android 11 (API 30); máy cũ hơn chỉ giữ micro.
+        boolean camera = current.cameraOn() && android.os.Build.VERSION.SDK_INT >= 30
+                && checkSelfPermission(android.Manifest.permission.CAMERA)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        String state = current.talking + "|" + current.awaitingAnswer + "|" + microphone + "|" + camera
+                + "|" + current.peerName;
         if (foreground && state.equals(postedState)) return;
         Notification notification = notification(current);
         if (microphone && !microphoneRequested) {
@@ -177,16 +231,23 @@ public final class ActiveCallService extends Service implements CallSession.Owne
             keepStarted();
         }
         int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
+        int withMicrophone = microphone && android.os.Build.VERSION.SDK_INT >= 30
+                ? type | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : type;
         boolean degraded = false;
         try {
             try {
                 startForeground(NOTIFICATION_ID, notification,
-                        microphone && android.os.Build.VERSION.SDK_INT >= 30
-                                ? type | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : type);
+                        camera && android.os.Build.VERSION.SDK_INT >= 30
+                                ? withMicrophone | ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : withMicrophone);
             } catch (SecurityException error) {
-                // Một số máy hạn chế dịch vụ micro khi đang khóa màn hình.
-                startForeground(NOTIFICATION_ID, notification, type);
+                // Máy hạn chế kiểu camera (hoặc micro khi khóa màn hình): hạ cấp dần, giữ micro nếu được.
+                Log.w("CallGiaDinh", "Không chạy được dịch vụ với kiểu camera, hạ cấp");
                 degraded = true;
+                try {
+                    startForeground(NOTIFICATION_ID, notification, withMicrophone);
+                } catch (SecurityException retry) {
+                    startForeground(NOTIFICATION_ID, notification, type);
+                }
             }
             foreground = true;
             // Chưa được cấp micro thì lần đổi trạng thái sau thử lại.
@@ -244,7 +305,7 @@ public final class ActiveCallService extends Service implements CallSession.Owne
             startPrewarm(intent, startId);
             return START_NOT_STICKY;
         }
-        if (session == null) stopSelf(startId);
+        if (session == null) stopIfIdle(startId);
         else updateNotification();
         return START_NOT_STICKY;
     }

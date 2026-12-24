@@ -1,5 +1,16 @@
 # Lịch sử thay đổi
 
+## VoIP Server 0.2.3 và bản Android gọi video
+
+Cập nhật theo thứ tự **tổng đài → ứng dụng**.
+
+- Gọi video: đang đàm thoại bấm **Bật camera** để gửi hình, có nút đổi camera trước/sau. Cuộc gọi luôn bắt đầu bằng thoại; camera chỉ mở khi chính người dùng bấm. Chưa thử trên điện thoại thật.
+- Máy kia dùng bản ứng dụng cũ thì cuộc gọi vẫn là thoại bình thường, nhưng ứng dụng không biết chắc bên kia có xem được hình hay không.
+- Tổng đài: cho phép video VP8 và H.264, chỉ chuyển tiếp chứ không chuyển mã.
+- Tổng đài: tự kết thúc cuộc gọi khi một máy mất kết nối quá 60 giây (giữ máy: 10 phút). Trước đây cuộc gọi treo có thể khiến máy lẻ bị báo bận sai trong nhiều phút.
+- Tổng đài: ghi vào log máy nào đang giữ đường dây mỗi khi báo bận.
+- Ứng dụng: khi kết thúc cuộc gọi, chờ tín hiệu tắt máy được xử lý xong (tối đa 10 giây) rồi mới dừng kết nối.
+
 ## VoIP Server 0.2.1 và bản Android tiếp theo
 
 - Ứng dụng: chỉ dùng IPv4 cho SIP, sửa lỗi hết thời gian chờ hoặc kết nối chậm trên mạng có IPv6.

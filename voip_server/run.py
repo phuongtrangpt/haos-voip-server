@@ -83,7 +83,8 @@ type=endpoint
 transport={transport}
 context=internal
 disallow=all
-allow=opus,g722,alaw,ulaw
+allow=opus,g722,alaw,ulaw,vp8,h264
+max_video_streams=1
 direct_media=no
 media_address={address}
 bind_rtp_to_media_address=yes
@@ -92,6 +93,11 @@ rtp_symmetric=yes
 force_rport=yes
 rewrite_contact=yes
 rtp_keepalive=2
+# Máy rớt mạng không gửi BYE: không có RTP quá 60 giây thì tổng đài cúp cuộc gọi và nhả khóa
+# voip-line (ứng dụng tự thoát sau 45 giây nortp). Giữ máy (sendonly/inactive) được 600 giây.
+# Video một chiều vẫn có thoại hai chiều nên không bị coi là mất RTP.
+rtp_timeout=60
+rtp_timeout_hold=600
 {endpoint_options}
 """]
     dialplan = ["[internal]"]
@@ -141,6 +147,8 @@ exten => _X.,1,Set(VOIP_CHAT_BODY=${{BASE64_ENCODE(${{MESSAGE(body)}})}})
     # Bộ đệm jitter thích ứng chỉ cho chân KHÔNG dùng Opus (voip-claim: máy gọi, voip-answered:
     # máy nhận). Với Opus, bộ đệm của Asterisk bỏ mất thoại sau quãng DTX (đã kiểm thử), còn
     # ứng dụng đã có bộ đệm jitter, FEC và PLC riêng ở đầu nhận.
+    # Video (v0.2.3) thêm qua re-INVITE sau khi cuộc thoại đã thiết lập: CHANNEL(audionativeformat)
+    # chỉ mô tả luồng âm thanh nên không đổi; JITTERBUFFER chỉ xử lý khung thoại, không chạm video.
     dialplan.append("""[voip-push-header]
 exten => s,1,Set(PJSIP_HEADER(add,X-VoIP-Call)=${ARG1})
  same => n,Return()
@@ -153,11 +161,15 @@ exten => s,1,ExecIf($[${REGEX("opus" ${CHANNEL(audionativeformat)})} = 0]?Set(JI
 """)
     dialplan.append("""[voip-claim]
 exten => s,1,Set(VOIP_CALLER=${CHANNEL(endpoint)})
- same => n,GotoIf($["${VOIP_CALLER}" = "${ARG1}"]?busy)
- same => n,GotoIf($[${TRYLOCK(voip-line-${VOIP_CALLER})} = 0]?busy)
+ same => n,GotoIf($["${VOIP_CALLER}" = "${ARG1}"]?busy-self)
+ same => n,GotoIf($[${TRYLOCK(voip-line-${VOIP_CALLER})} = 0]?busy-caller)
  same => n,GotoIf($[${TRYLOCK(voip-line-${ARG1})} = 1]?available)
+ same => n,Log(NOTICE,VoIP Busy ${ARG1}: khóa máy nhận đang giữ máy gọi ${VOIP_CALLER})
  same => n,ExecIf($["${ARG2}" = "1"]?AGI(/push.py,missed,${VOIP_CALLER},${ARG1}))
- same => n(busy),Hangup(17)
+ same => n,Hangup(17)
+ same => n(busy-self),Hangup(17)
+ same => n(busy-caller),Log(NOTICE,VoIP Busy ${ARG1}: khóa máy gọi ${VOIP_CALLER} vẫn giữ, không ghi gọi nhỡ)
+ same => n,Hangup(17)
  same => n(available),Set(CHANNEL(hangup_handler_push)=voip-release,s,1(${VOIP_CALLER},${ARG1},${ARG3}))
  same => n,Set(DEVICE_STATE(Custom:voip-${VOIP_CALLER})=RINGING)
  same => n,Set(DEVICE_STATE(Custom:voip-${ARG1})=RINGING)

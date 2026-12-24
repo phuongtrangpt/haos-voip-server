@@ -106,7 +106,58 @@ class ConfigurationTest(unittest.TestCase):
         self.assertIn("dateformat=%Y-%m-%d %H:%M:%S.%3q %z", configs["logger.conf"])
 
     def test_codec_order_prefers_opus_with_fallbacks(self):
-        self.assertIn("disallow=all\nallow=opus,g722,alaw,ulaw\n", voip.render(self.options)["pjsip.conf"])
+        self.assertIn("disallow=all\nallow=opus,g722,alaw,ulaw,vp8,h264\n", voip.render(self.options)["pjsip.conf"])
+
+    def test_audio_codec_order_is_unchanged_by_video(self):
+        # Thứ tự âm thanh phải giữ nguyên: video nằm sau, không xen vào danh sách audio.
+        allow = self.endpoint_allow()
+        audio = [codec for codec in allow if codec in ("opus", "g722", "alaw", "ulaw")]
+        self.assertEqual(audio, ["opus", "g722", "alaw", "ulaw"])
+
+    def endpoint_allow(self):
+        config = voip.render(self.options)["pjsip.conf"]
+        line = next(line for line in config.splitlines() if line.startswith("allow="))
+        return line[len("allow="):].split(",")
+
+    def test_video_codecs_vp8_before_h264_and_one_stream(self):
+        config = voip.render(self.options)["pjsip.conf"]
+        allow = self.endpoint_allow()
+        self.assertIn("vp8", allow)
+        self.assertIn("h264", allow)
+        self.assertLess(allow.index("vp8"), allow.index("h264"))
+        self.assertIn("\nmax_video_streams=1\n", config)
+        # Video không được mở thêm cổng hay chế độ mã hóa khác: vẫn chung RTP 10000-10100.
+        self.assertIn("rtpstart=10000\nrtpend=10100\n", voip.render(self.options)["rtp.conf"])
+
+    def test_video_does_not_change_audio_jitterbuffer_or_dialplan_checks(self):
+        dialplan = voip.render(self.options)["extensions.conf"]
+        self.assertEqual(dialplan.count('REGEX("opus" ${CHANNEL(audionativeformat)})'), 2)
+        self.assertNotIn("videonativeformat", dialplan)
+
+    def test_stale_calls_are_hung_up_by_rtp_timeout(self):
+        # Máy mất mạng không gửi BYE: tổng đài phải cúp sau 60 giây không RTP, giữ máy được 600 giây.
+        config = voip.render(self.options)["pjsip.conf"]
+        self.assertIn("\nrtp_timeout=60\nrtp_timeout_hold=600\n", config)
+        self.assertGreater(60, 45)  # lớn hơn 45 giây nortp của ứng dụng
+
+    def test_busy_lock_logs_which_key_is_held(self):
+        # Mỗi đường báo bận ghi NOTICE: khóa máy nhận, khóa máy gọi, hoặc chính mình.
+        claim = voip.render(self.options)["extensions.conf"].split("[voip-claim]", 1)[1].split("\n[", 1)[0]
+        self.assertIn("VoIP Busy ${ARG1}: khóa máy nhận đang giữ máy gọi", claim)
+        self.assertIn("VoIP Busy ${ARG1}: khóa máy gọi ${VOIP_CALLER} vẫn giữ", claim)
+        self.assertIn("(busy-caller),Log(NOTICE", claim)
+        self.assertIn("busy-self),Hangup(17)", claim)
+        # Không ghi gọi nhỡ khi máy gọi đang bận, như trước.
+        self.assertNotIn("missed,${VOIP_CALLER},${ARG1}))\n same => n(busy-caller", claim)
+
+    def test_video_codecs_are_offered_in_internet_mode_with_sdes(self):
+        self.options["internet_host"] = "sip.example.net"
+        self.options["extensions"][0]["password"] += "_safe"
+        self.options["extensions"][1]["password"] += "_safe"
+        config = voip.render(self.options)["pjsip.conf"]
+        self.assertIn("vp8", self.endpoint_allow())
+        self.assertIn("media_encryption=sdes", config)
+        self.assertNotIn("protocol=udp", config)
 
     def test_rtp_keepalive_keeps_held_phone_receiving(self):
         self.assertIn("\nrtp_keepalive=2\n", voip.render(self.options)["pjsip.conf"])

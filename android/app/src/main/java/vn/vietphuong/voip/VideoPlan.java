@@ -1,0 +1,37 @@
+package vn.vietphuong.voip;
+
+/**
+ * Quy tắc hướng hình của cuộc gọi, tách khỏi Linphone để kiểm thử đơn vị.
+ *
+ * Mọi thay đổi hướng video đều đi qua {@link #mode(boolean, boolean)} trong CallSession, nên nếu tổng đài
+ * cần đổi cách khai báo (ví dụ luôn sendrecv kèm tắt camera cục bộ) chỉ sửa ở đây.
+ */
+final class VideoPlan {
+    /** Giới hạn gửi: VGA, 15 khung hình/giây, khoảng 512–800 kbps. */
+    static final int WIDTH = 640;
+    static final int HEIGHT = 480;
+    static final int FPS = 15;
+    static final int BITRATE_KBPS = 800;
+
+    /** Hướng hình: thoại thuần, gửi và nhận, chỉ gửi, chỉ nhận. */
+    enum Mode { AUDIO_ONLY, SEND_RECV, SEND_ONLY, RECV_ONLY }
+
+    private VideoPlan() {
+    }
+
+    /**
+     * @param sending mình bật camera và muốn gửi hình
+     * @param receiving bên kia đang gửi hình
+     * Khi không bên nào gửi hình thì hạ hẳn về thoại; camera tắt thì mình chỉ nhận, không bao giờ tự gửi.
+     */
+    static Mode mode(boolean sending, boolean receiving) {
+        if (sending && receiving) return Mode.SEND_RECV;
+        if (sending) return Mode.SEND_ONLY;
+        if (receiving) return Mode.RECV_ONLY;
+        return Mode.AUDIO_ONLY;
+    }
+
+    static boolean hasVideo(Mode mode) {
+        return mode != Mode.AUDIO_ONLY;
+    }
+}

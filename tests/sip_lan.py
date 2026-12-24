@@ -39,9 +39,9 @@ def send(sock, peer, first, headers, body=""):
     sock.sendto("\r\n".join(lines).encode(), peer)
 
 
-def receive(phone, predicate):
+def receive(phone, predicate, timeout=8):
     """Lấy gói SIP từ hộp thư của máy giả; OPTIONS đã do luồng nền của máy trả lời."""
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             data, peer = phone.inbox.get(timeout=max(deadline - time.monotonic(), 0.01))
@@ -91,6 +91,7 @@ class Phone:
         self.signaling = udp_socket()
         self.inbox = queue.Queue()
         self.media = None
+        self.video = None
         self.contact = f"sip:{number}@{CLIENT_IP}:{self.signaling.getsockname()[1]}"
         self.identity = f"<sip:{number}@{SERVER_IP}>;tag={token()}"
         self.password = f"test_only_password_{number}"
@@ -165,16 +166,27 @@ def media_peer(sdp):
     return address, port
 
 
-def assert_media(caller, callee, caller_peer, callee_peer):
+def assert_media(caller, callee, caller_peer, callee_peer, pt=0):
     payloads = {caller.media: b"\x7f" * 160, callee.media: b"\xf0" * 160}
     for seq in range(1, 16):
         for ssrc, (phone, peer) in enumerate(((caller, caller_peer), (callee, callee_peer)), 1):
-            packet = struct.pack("!BBHII", 0x80, 0, seq, seq * 160, ssrc)
+            packet = struct.pack("!BBHII", 0x80, pt, seq, seq * 160, ssrc)
             phone.media.sendto(packet + payloads[phone.media], peer)
         time.sleep(0.02)
     for phone, other in ((caller, callee), (callee, caller)):
-        packet, _ = phone.media.recvfrom(2048)
-        assert packet[12:] == payloads[other.media], "Unexpected RTP payload"
+        # Bỏ gói comfort noise (PT 13) do rtp_keepalive gửi khi máy im: không phải thoại.
+        seen_types, deadline = [], time.monotonic() + 4
+        while True:
+            if time.monotonic() > deadline:
+                raise AssertionError(f"Không nhận được thoại sau video, chỉ thấy PT {seen_types}; "
+                                     f"gửi tới {caller_peer} / {callee_peer}")
+            packet, source = phone.media.recvfrom(2048)
+            if packet[1] & 0x7f != 13:
+                break
+            seen_types.append(packet[1] & 0x7f)
+        assert packet[12:] == payloads[other.media], (
+            f"Unexpected RTP payload: từ {source}, {len(packet)} byte, đầu gói {packet[:16].hex()}, "
+            f"gửi tới {caller_peer} / {callee_peer}")
 
 
 # Codec dùng trong kiểm thử: tên rtpmap, payload type mà máy giả đề nghị, rtpmap đầy đủ.
@@ -537,6 +549,339 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
         assert cancelled.read_text().strip() == expected_wake_id
 
 
+# Video (v0.2.3): cuộc gọi luôn bắt đầu bằng thoại; nâng/hạ video bằng re-INVITE trong cùng hội thoại.
+VIDEO_FRAME = 600
+MIN_VIDEO_PACKETS = 30
+VIDEO_CODECS = ("VP8", "H264")
+
+
+def parse_sip(data):
+    head, _, body = data.decode().partition("\r\n\r\n")
+    first, *lines = head.split("\r\n")
+    headers = {}
+    for line in lines:
+        name, _, value = line.partition(":")
+        headers.setdefault(name.lower(), []).append(value.strip())
+    return first, headers, body
+
+
+def wait_for(phone, predicate, timeout):
+    """Như receive(), nhưng gói không khớp được trả lại hộp thư; trả None nếu hết giờ."""
+    deadline = time.monotonic() + timeout
+    kept, found = [], None
+    while time.monotonic() < deadline:
+        try:
+            data, peer = phone.inbox.get(timeout=max(deadline - time.monotonic(), 0.01))
+        except queue.Empty:
+            break
+        first, headers, body = parse_sip(data)
+        if predicate(first, headers):
+            found = (first, headers, body, peer)
+            break
+        kept.append((data, peer))
+    for item in kept:
+        phone.inbox.put(item)
+    return found
+
+
+def video_pt(sdp, name):
+    for pt, rtpmap in re.findall(r"a=rtpmap:(\d+) ([A-Za-z0-9-]+)/", sdp):
+        if rtpmap == name:
+            return int(pt)
+    return None
+
+
+def video_peer(sdp):
+    """((địa chỉ, port), payload type) của luồng video; None nếu port 0 hoặc không có mục video."""
+    match = re.search(r"m=video (\d+) RTP/AVP (\d+)", sdp)
+    if not match or match[1] == "0":
+        return None
+    address = re.search(r"c=IN IP4 ([^\s]+)", sdp)[1]
+    return (address, int(match[1])), int(match[2])
+
+
+def video_direction(sdp):
+    """Hướng a=... của mục m=video; None nếu SDP không có mục video."""
+    if "m=video" not in sdp:
+        return None
+    found = re.search(r"a=(sendrecv|sendonly|recvonly|inactive)", sdp.split("m=video", 1)[1])
+    return found[1] if found else "(thiếu)"
+
+
+def offered_codecs(offer):
+    """Codec video của bên đề nghị, giữ đúng payload type để trả lời."""
+    codecs = []
+    for name in VIDEO_CODECS:
+        pt = video_pt(offer, name)
+        if pt is not None:
+            codecs.append((pt, f"{name}/90000"))
+    return tuple(codecs)
+
+
+def av_sdp(phone, video_port, direction="sendrecv", codecs=None):
+    """SDP gồm âm thanh PCMA và một mục video; video_port=0 là từ chối luồng video (RFC 3264)."""
+    codecs = codecs or ((96, "VP8/90000"), (97, "H264/90000"))
+    audio = phone.media.getsockname()[1]
+    pts = " ".join(str(pt) for pt, _ in codecs)
+    lines = [
+        "v=0", f"o=- 2 2 IN IP4 {CLIENT_IP}", "s=LAN video test", f"c=IN IP4 {CLIENT_IP}", "t=0 0",
+        f"m=audio {audio} RTP/AVP 8", "a=rtpmap:8 PCMA/8000", "a=ptime:20", "a=sendrecv",
+        f"m=video {video_port} RTP/AVP {pts}",
+        *(f"a=rtpmap:{pt} {rtpmap}" for pt, rtpmap in codecs),
+        f"a={direction}",
+    ]
+    return "\r\n".join([*lines, ""])
+
+
+def reply_with(phone, direction, use_video=True):
+    """Máy nhận trả lời re-INVITE: giữ đúng codec và payload type bên đề nghị."""
+    def build(offer):
+        codecs = offered_codecs(offer)
+        port = phone.video.getsockname()[1] if use_video and codecs else 0
+        return av_sdp(phone, port, direction, codecs)
+    return build
+
+
+def send_in_dialog(sender, method, uri, frm, to, call_id, cseq, extra, body, branch=None):
+    branch = branch or token()
+    headers = [
+        f"Via: SIP/2.0/UDP {CLIENT_IP}:{sender.signaling.getsockname()[1]};branch=z9hG4bK{branch};rport",
+        f"From: {frm}", f"To: {to}", f"Call-ID: {call_id}", f"CSeq: {cseq} {method}",
+        "Max-Forwards: 70", f"Contact: <{sender.contact}>", *extra,
+    ]
+    send(sender.signaling, SERVER, f"{method} {uri} SIP/2.0", headers, body)
+    return branch
+
+
+def invite_in_dialog(sender, uri, frm, to, call_id, cseq, sdp):
+    """INVITE trong hội thoại; nếu bị hỏi xác thực thì gửi lại kèm Digest. Trả về CSeq đã dùng."""
+    extra = ["Content-Type: application/sdp"]
+    branch = send_in_dialog(sender, "INVITE", uri, frm, to, call_id, cseq, extra, sdp)
+    found = wait_for(sender, lambda first, h: first.startswith("SIP/2.0 401")
+                     and header(h, "call-id") == call_id and header(h, "cseq") == f"{cseq} INVITE", 2)
+    if found is None:
+        return cseq
+    _, headers, _, _ = found
+    send_in_dialog(sender, "ACK", uri, frm, header(headers, "to"), call_id, cseq, [], "", branch=branch)
+    auth = digest(header(headers, "www-authenticate"), "INVITE", uri, sender.number, sender.password)
+    cseq += 1
+    send_in_dialog(sender, "INVITE", uri, frm, to, call_id, cseq, [*extra, auth], sdp)
+    return cseq
+
+
+class Call:
+    """Một cuộc thoại đang chạy, nhìn từ hai máy: A là máy gọi, B là máy nhận."""
+
+    def __init__(self, caller, callee, call_id, a_contact, a_to, b_tag, b_remote, a_from):
+        self.caller, self.callee = caller, callee
+        self.call_id, self.a_contact, self.a_to = call_id, a_contact, a_to
+        self.b_tag, self.b_remote, self.a_from = b_tag, b_remote, a_from
+        self.cseq = {"A": 2, "B": 0}
+
+
+def establish(caller, callee):
+    """Thiết lập cuộc thoại PCMA không video (như máy cũ), trả về Call."""
+    for phone in (caller, callee):
+        for sock in (phone.media, phone.video):
+            if sock is not None:
+                sock.close()
+        phone.media = udp_socket()
+        phone.video = udp_socket()
+    call_id = token()
+    uri = f"sip:{callee.number}@{SERVER_IP}"
+    target = f"<{uri}>"
+    extra = ["Content-Type: application/sdp"]
+    offer_body = codec_sdp(caller, ["PCMA"])
+    branch = caller.request("INVITE", uri, target, call_id, 1, extra, offer_body)
+    status, headers, _, _ = caller.response(call_id, "1 INVITE")
+    assert status.startswith("SIP/2.0 401"), status
+    caller.request("ACK", uri, header(headers, "to"), call_id, 1, branch=branch)
+    auth = digest(header(headers, "www-authenticate"), "INVITE", uri, caller.number, caller.password)
+    branch = caller.request("INVITE", uri, target, call_id, 2, [*extra, auth], offer_body)
+    _, incoming, offer, peer = receive(callee, lambda first, _: first.startswith("INVITE "))
+    assert "m=video" not in offer, f"cuộc gọi mới không được có video: {offer}"
+    b_tag = token()
+    answer_headers = [f"Via: {value}" for value in incoming["via"]]
+    answer_headers += [
+        f"From: {header(incoming, 'from')}", f"To: {header(incoming, 'to')};tag={b_tag}",
+        f"Call-ID: {header(incoming, 'call-id')}", f"CSeq: {header(incoming, 'cseq')}",
+        f"Contact: <{callee.contact}>", *extra,
+    ]
+    send(callee.signaling, peer, "SIP/2.0 200 OK", answer_headers, codec_sdp(callee, ["PCMA"]))
+    status, headers, _, _ = caller.response(call_id, "2 INVITE")
+    assert status.startswith("SIP/2.0 200"), status
+    a_contact = re.search(r"<([^>]+)>", header(headers, "contact"))[1]
+    a_to = header(headers, "to")
+    caller.request("ACK", a_contact, a_to, call_id, 2)
+    receive(callee, lambda first, _: first.startswith("ACK "))
+    b_remote = re.search(r"<([^>]+)>", header(incoming, "contact"))[1]
+    return Call(caller, callee, call_id, a_contact, a_to, b_tag, b_remote, header(incoming, "from"))
+
+
+def dialog_reinvite(call, side, offer_sdp, reply):
+    """Một re-INVITE trong hội thoại do side ('A' hoặc 'B') khởi tạo.
+
+    reply(SDP bên nhận thấy) dựng SDP trả lời của bên còn lại. Trả về (SDP bên nhận thấy,
+    SDP bên khởi tạo nhận được). Mọi bước đều kiểm tra 200 OK và ACK đi tới đầu bên kia.
+    """
+    if side == "A":
+        sender, receiver = call.caller, call.callee
+        uri, frm, to = call.a_contact, call.caller.identity, call.a_to
+    else:
+        sender, receiver = call.callee, call.caller
+        uri = call.b_remote
+        frm = f"<sip:{call.callee.number}@{SERVER_IP}>;tag={call.b_tag}"
+        to = call.a_from
+    cseq = invite_in_dialog(sender, uri, frm, to, call.call_id, call.cseq[side] + 1, offer_sdp)
+    call.cseq[side] = cseq
+    _, incoming, seen, peer = receive(receiver, lambda first, _: first.startswith("INVITE "))
+    answer_headers = [f"Via: {value}" for value in incoming["via"]]
+    answer_headers += [
+        f"From: {header(incoming, 'from')}", f"To: {header(incoming, 'to')}",
+        f"Call-ID: {header(incoming, 'call-id')}", f"CSeq: {header(incoming, 'cseq')}",
+        f"Contact: <{receiver.contact}>", "Content-Type: application/sdp",
+    ]
+    send(receiver.signaling, peer, "SIP/2.0 200 OK", answer_headers, reply(seen))
+    status, headers, answer, _ = sender.response(call.call_id, f"{cseq} INVITE")
+    assert status.startswith("SIP/2.0 200"), f"re-INVITE {side}: {status}"
+    remote = re.search(r"<([^>]+)>", header(headers, "contact"))[1]
+    send_in_dialog(sender, "ACK", remote, frm, header(headers, "to"), call.call_id, cseq, [], "")
+    receive(receiver, lambda first, _: first.startswith("ACK "))
+    return seen, answer
+
+
+def measure_video(sender, receiver, send_peer, send_pt, recv_pt, side):
+    """Gửi RTP video giả qua tổng đài, đếm gói nguyên vẹn đúng PT bên nhận. Trả về số gói."""
+    receiver.video.settimeout(0.002)
+    marker = bytes((0x40 + side,)) * VIDEO_FRAME
+    received = []
+
+    def drain():
+        try:
+            while True:
+                received.append(receiver.video.recvfrom(2048)[0])
+        except (BlockingIOError, socket.timeout):
+            pass
+
+    for seq in range(1, 41):
+        packet = struct.pack("!BBHII", 0x80, send_pt, seq, seq * 3000, 0x100 + side) + marker
+        sender.video.sendto(packet, send_peer)
+        time.sleep(0.02)
+        drain()
+    time.sleep(0.3)
+    drain()
+    receiver.video.settimeout(8)
+    good = sum(1 for packet in received if packet[1] & 0x7f == recv_pt and packet[12:] == marker)
+    return good
+
+
+def allows(direction, action):
+    """Hướng SDP có cho phép gửi (send) hoặc nhận (recv) không."""
+    return direction in (("sendrecv", "sendonly") if action == "send" else ("sendrecv", "recvonly"))
+
+
+def run_policy(caller, callee, policy):
+    """Kiểm tra hướng SDP và RTP video qua tổng đài ở từng bước.
+
+    Tổng đài chuyển tiếp hướng: bên nhận thấy đúng hướng bên khởi tạo đề nghị, bên khởi tạo nhận đúng
+    hướng bên trả lời. RTP chỉ được gửi theo hướng cho phép và phải đến đủ MIN_VIDEO_PACKETS gói.
+    'asym': camera bật/tắt bằng sendonly/recvonly/sendrecv. 'sendrecv': luôn sendrecv rồi tắt video.
+    """
+    call = establish(caller, callee)
+    A, B = caller, callee
+    port_a = A.video.getsockname()[1]
+    port_b = B.video.getsockname()[1]
+    if policy == "asym":
+        plan = [
+            ("1 A bật gửi (sendonly), B trả recvonly", "A", "sendonly", "recvonly",
+             av_sdp(A, port_a, "sendonly"), reply_with(B, "recvonly")),
+            ("2 B bật camera (sendrecv), A trả sendrecv", "B", "sendrecv", "sendrecv",
+             av_sdp(B, port_b, "sendrecv"), reply_with(A, "sendrecv")),
+            ("3 A tắt gửi (recvonly), B trả sendonly", "A", "recvonly", "sendonly",
+             av_sdp(A, port_a, "recvonly"), reply_with(B, "sendonly")),
+            ("4 B tắt video (port 0), A trả port 0", "B", None, None,
+             av_sdp(B, 0), reply_with(A, "sendrecv", False)),
+        ]
+    else:
+        plan = [
+            ("1 A offer sendrecv, B trả sendrecv", "A", "sendrecv", "sendrecv",
+             av_sdp(A, port_a, "sendrecv"), reply_with(B, "sendrecv")),
+            ("2 A tắt video (port 0), B trả port 0", "A", None, None,
+             av_sdp(A, 0), reply_with(B, "sendrecv", False)),
+        ]
+    for title, side, offer_dir, reply_dir, offer_sdp, reply in plan:
+        seen, answer = dialog_reinvite(call, side, offer_sdp, reply)
+        sdp_a, sdp_b = (answer, seen) if side == "A" else (seen, answer)
+        a_dir, b_dir = (offer_dir, reply_dir) if side == "A" else (reply_dir, offer_dir)
+        if offer_dir is None:
+            assert video_peer(seen) is None and video_peer(answer) is None, f"{title}: video còn mở"
+            counts = "không có video"
+        else:
+            assert video_direction(seen) == offer_dir, f"{title}: bên nhận thấy {video_direction(seen)}"
+            assert video_direction(answer) == reply_dir, f"{title}: bên khởi tạo nhận {video_direction(answer)}"
+            counts = []
+            for name, sender, receiver, sdp_s, sdp_r, s_dir, r_dir, index in (
+                ("A->B", A, B, sdp_a, sdp_b, a_dir, b_dir, 1),
+                ("B->A", B, A, sdp_b, sdp_a, b_dir, a_dir, 2),
+            ):
+                if not (allows(s_dir, "send") and allows(r_dir, "recv")):
+                    counts.append(f"{name} không gửi (đúng hướng)")
+                    continue
+                sending, expecting = video_peer(sdp_s), video_peer(sdp_r)
+                assert sending is not None and expecting is not None, f"{title}: {name} thiếu luồng video"
+                good = measure_video(sender, receiver, sending[0], sending[1], expecting[1], index)
+                assert good >= MIN_VIDEO_PACKETS, f"{title}: {name} chỉ {good}/40 gói video"
+                counts.append(f"{name} {good}/40")
+            counts = ", ".join(counts)
+        print(f"  [{policy}] {title}: hướng nhận thấy={video_direction(seen)}, "
+              f"hướng khởi tạo nhận={video_direction(answer)}, RTP {counts}", flush=True)
+        assert_media(A, B, media_peer(sdp_a), media_peer(sdp_b), pt=8)
+    end_call(call)
+    print(f"PASS: [{policy}] hướng SDP đúng, RTP video đúng hướng ở mọi bước, thoại hai chiều sau cùng",
+          flush=True)
+
+
+def run_reject(caller, callee):
+    """Máy nhận không hỗ trợ video và trả port 0 cho m=video.
+
+    Hành vi đo được: tổng đài vẫn trả máy gọi một luồng video khác 0 và không gửi lại re-INVITE trong
+    4 giây; thoại vẫn hai chiều. Máy gọi tự tắt video bằng re-INVITE port 0 rồi kết thúc bình thường.
+    """
+    call = establish(caller, callee)
+    seen, answer = dialog_reinvite(call, "A", av_sdp(caller, caller.video.getsockname()[1], "sendrecv"),
+                                   reply_with(callee, "sendrecv", False))
+    print(f"  [reject] bên nhận thấy hướng={video_direction(seen)}, "
+          f"bên khởi tạo nhận hướng={video_direction(answer)}", flush=True)
+    assert_media(caller, callee, media_peer(answer), media_peer(seen), pt=8)
+    print("PASS: máy nhận từ chối m=video, thoại hai chiều vẫn chạy", flush=True)
+    seen, answer = dialog_reinvite(call, "A", av_sdp(caller, 0), reply_with(callee, "sendrecv", False))
+    assert video_peer(answer) is None, f"máy gọi tắt video mà tổng đài vẫn mở: {answer}"
+    assert_media(caller, callee, media_peer(answer), media_peer(seen), pt=8)
+    print("PASS: máy gọi tắt video bằng re-INVITE port 0, cuộc gọi vẫn sống", flush=True)
+    end_call(call)
+
+
+def end_call(call):
+    caller, callee = call.caller, call.callee
+    cseq = call.cseq["A"] + 1
+    caller.request("BYE", call.a_contact, call.a_to, call.call_id, cseq)
+    status, _, _, _ = caller.response(call.call_id, f"{cseq} BYE")
+    assert status.startswith("SIP/2.0 200"), status
+    _, bye, _, endpoint = receive(callee, lambda first, _: first.startswith("BYE "))
+    headers = [f"Via: {value}" for value in bye["via"]]
+    names = {"from": "From", "to": "To", "call-id": "Call-ID", "cseq": "CSeq"}
+    headers.extend(f"{title}: {header(bye, name)}" for name, title in names.items())
+    send(callee.signaling, endpoint, "SIP/2.0 200 OK", headers)
+    hassio_check.wait_states(n101="idle", n102="idle")
+
+
+def verify_video(caller, callee):
+    run_policy(caller, callee, "asym")
+    run_reject(caller, callee)
+    run_policy(caller, callee, "sendrecv")
+
+
+
 def verify_direct_call_sends_no_cancel(caller, callee, push_file):
     """Máy không có token gọi SIP thẳng: không đánh thức, không hủy Push."""
     before = [push_file.read_text(), push_file.with_name("cancel").read_text()]
@@ -590,6 +935,7 @@ def main():
         call(callee, caller)
         hassio_check.wait_states(n101="idle", n102="idle")
         verify_codecs(caller, callee)
+        verify_video(caller, callee)
     hassio_check.wait_states(n101="idle", n102="idle")
     call(callee, caller, decline=True)
     print("PASS: SIP 603 kết thúc cuộc gọi phía máy gọi")

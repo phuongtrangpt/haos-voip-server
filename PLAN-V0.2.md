@@ -348,7 +348,7 @@ Còn lại: Redmi đăng ký chậm hơn (chưa rõ nguyên nhân); thông báo 
 
 ## Kế hoạch nâng cấp v0.2.3 - Gọi Video
 
-Trạng thái: **chưa triển khai** (ghi ngày 24/12, dự định làm tối cùng ngày). Số 0.2.3 là phiên bản add-on tổng đài.
+Trạng thái: **đã viết mã và kiểm thử tự động, chưa thử trên thiết bị thật** (24/12). Số 0.2.3 là phiên bản add-on tổng đài.
 
 ### Kết quả khảo sát Linphone SDK 5.4.100
 
@@ -359,7 +359,7 @@ Trạng thái: **chưa triển khai** (ghi ngày 24/12, dự định làm tối 
 - Camera: có `libmsandroidcamera2.so`; hiển thị: có `AndroidTextureDisplay`.
 - Mới xác nhận thành phần có trong thư viện, **chưa chạy thử video**.
 
-Hiện trạng mã: `CallSession.java` đang tắt `setVideoCaptureEnabled` và `setVideoDisplayEnabled`; manifest chưa có quyền `CAMERA`; `run.py` chỉ cho phép codec âm thanh. Ảnh Docker tổng đài đã có `res_format_attr_vp8.so`, `res_format_attr_h264.so` và `format_h264.so`.
+Hiện trạng mã trước khi làm: `CallSession.java` đang tắt `setVideoCaptureEnabled` và `setVideoDisplayEnabled`; manifest chưa có quyền `CAMERA`; `run.py` chỉ cho phép codec âm thanh. Ảnh Docker tổng đài đã có `res_format_attr_vp8.so`, `res_format_attr_h264.so` và `format_h264.so`.
 
 ### Hợp đồng giữa hai phân hệ
 
@@ -370,26 +370,39 @@ Hiện trạng mã: `CallSession.java` đang tắt `setVideoCaptureEnabled` và 
 
 ### Đầu việc `core-asterisk` (`voip_server/`, `tests/`)
 
-- [ ] `run.py`: `allow=opus,g722,alaw,ulaw,vp8,h264` và `max_video_streams=1` cho endpoint.
-- [ ] Kiểm tra dialplan và `JITTERBUFFER(adaptive)` không làm hỏng luồng video.
-- [ ] `voip_server/config.yaml`: phiên bản `0.2.3`; cập nhật `CHANGELOG.md`.
-- [ ] Unit test trong `tests/test_config.py`: có `vp8`, `h264`, VP8 đứng trước, có `max_video_streams=1`, codec âm thanh giữ nguyên thứ tự.
-- [ ] Kiểm thử container: nâng cấp thoại lên video bằng re-INVITE, RTP video đi hai chiều, hạ về thoại; hai lượt `test-container.sh` vẫn đạt.
+- [x] `run.py`: `allow=opus,g722,alaw,ulaw,vp8,h264` và `max_video_streams=1` cho endpoint.
+- [x] Kiểm tra dialplan và `JITTERBUFFER(adaptive)` không làm hỏng luồng video.
+- [x] `voip_server/config.yaml`: phiên bản `0.2.3`; cập nhật `CHANGELOG.md`.
+- [x] Unit test trong `tests/test_config.py`: có `vp8`, `h264`, VP8 đứng trước, có `max_video_streams=1`, codec âm thanh giữ nguyên thứ tự.
+- [x] Kiểm thử container: nâng cấp thoại lên video bằng re-INVITE, RTP video đi hai chiều, hạ về thoại; hai lượt `test-container.sh` vẫn đạt.
 
 ### Đầu việc `android-client` (`android/`)
 
-- [ ] Quyền `CAMERA` trong manifest; xin quyền runtime khi bấm bật camera. Từ chối thì giữ cuộc thoại.
-- [ ] Thêm quyền `FOREGROUND_SERVICE_CAMERA` và kiểu `camera` cho `ActiveCallService` khi đang bật camera.
-- [ ] `CallSession`: bật `enableVideoCapture` / `enableVideoDisplay` trên Core; không tự bật camera hay tự gửi video khi cuộc gọi mới bắt đầu.
-- [ ] Nút **"Bật/Tắt Camera"**: cập nhật `CallParams` và gửi re-INVITE (giống Zalo).
-- [ ] Xử lý re-INVITE từ máy kia (`UpdatedByRemote`): nhận hình nhưng chỉ gửi hình của mình khi người dùng bấm bật camera.
-- [ ] Giới hạn 480p (tối đa 720p), khoảng 512–800 kbps.
-- [ ] Giao diện: video đối phương toàn màn hình (`TextureView`), camera của mình ở góc nhỏ, nút **Bật/Tắt Camera** và **Đổi Camera** trước/sau.
-- [ ] Khi có video: tắt cảm biến tiệm cận làm tối màn hình, giữ màn hình sáng, mặc định ra loa ngoài nếu không có tai nghe.
-- [ ] Kiểm thử đơn vị, lint và build; thử trên thiết bị thật qua Wi-Fi và 4G.
+- [x] Quyền `CAMERA` trong manifest; xin quyền runtime khi bấm bật camera. Từ chối thì giữ cuộc thoại.
+- [x] Thêm quyền `FOREGROUND_SERVICE_CAMERA` và kiểu `camera` cho `ActiveCallService` khi đang bật camera.
+- [x] `CallSession`: bật `enableVideoCapture` / `enableVideoDisplay` trên Core; không tự bật camera hay tự gửi video khi cuộc gọi mới bắt đầu.
+- [x] Nút **"Bật/Tắt Camera"**: cập nhật `CallParams` và gửi re-INVITE (giống Zalo).
+- [x] Xử lý re-INVITE từ máy kia (`UpdatedByRemote`): nhận hình nhưng chỉ gửi hình của mình khi người dùng bấm bật camera.
+- [x] Giới hạn 480p (tối đa 720p), khoảng 512–800 kbps.
+- [x] Giao diện: video đối phương toàn màn hình (`TextureView`), camera của mình ở góc nhỏ, nút **Bật/Tắt Camera** và **Đổi Camera** trước/sau.
+- [x] Khi có video: tắt cảm biến tiệm cận làm tối màn hình, giữ màn hình sáng, mặc định ra loa ngoài nếu không có tai nghe.
+- [x] Kiểm thử đơn vị, lint và build.
+- [ ] Thử trên thiết bị thật qua Wi-Fi và 4G.
 
 ### Tiêu chí đạt và lưu ý
 
 - Gọi thoại vẫn bắt máy nhanh như hiện tại; bật video thấy hình hai chiều; tắt camera trở lại thoại không rớt cuộc.
 - Video tốn băng thông hơn thoại nhiều lần và đi qua tổng đài. Mỗi cuộc video dùng gấp đôi cổng RTP, nên giới hạn đồng thời giảm từ khoảng 25 (đã đo với thoại) còn khoảng 12 (ước tính, chưa đo).
 - Tổng đài chỉ chuyển tiếp video, không chuyển mã: hai máy phải có chung codec.
+
+### Kết quả đo qua Asterisk thật (hai máy giả lập)
+
+- Hướng `sendonly`, `recvonly`, `sendrecv` và tắt video bằng port 0 đều được chuyển đúng sang máy kia; RTP video 40/40 gói mỗi chiều; thoại hai chiều vẫn chạy sau từng bước.
+- Khi máy nhận từ chối `m=video` (port 0), Asterisk vẫn trả cho máy gọi port khác 0 và không gửi re-INVITE sửa lại. Ứng dụng vì vậy không thể khẳng định bên kia có xem được hình.
+
+### Sửa lỗi báo bận sai (kèm trong v0.2.3)
+
+- Nguyên nhân (suy ra từ lịch sử hai phía, chưa bắt được gói tin): một máy kết thúc cuộc gọi nhưng BYE không tới tổng đài, cuộc gọi phía tổng đài treo hơn 20 phút và giữ khóa `voip-line`, nên cuộc gọi sau bị trả 486.
+- [x] Tổng đài: `rtp_timeout=60`, `rtp_timeout_hold=600`; log `VoIP Busy` nêu khóa đang bị giữ; kiểm thử `VOIP_TEST_STALE=1`.
+- [x] Ứng dụng: giữ Core tới khi cuộc gọi `Released` (tối đa 10 giây), log `BYE_CONFIRMED` / `BYE_UNCONFIRMED`. `End` không phải là xác nhận vì Linphone đặt ngay khi gửi BYE.
+- [ ] Đọc log trên máy thật để biết mã SIP khi BYE thành công và khi TLS đã đứt.

@@ -10,6 +10,14 @@ if [[ ${VOIP_TEST_PUSH:-0} != 1 && -z ${VOIP_TEST_LINK:-} ]]; then
     exit 0
 fi
 link=${VOIP_TEST_LINK:-1}
+# VOIP_TEST_STALE=1: kiểm thử cuộc gọi treo (tests/sip_stale.py), dùng tiền tố tên stale-.
+stale=${VOIP_TEST_STALE:-0}
+client_script=sip_lan.py
+prefix=voip-test
+if [[ $stale == 1 ]]; then
+    client_script=sip_stale.py
+    prefix=stale
+fi
 host_path() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 image=${VOIP_IMAGE:-voip-server-test}
 secret=test_internal_secret_0123456789abcdef
@@ -52,15 +60,15 @@ if [[ ${VOIP_TEST_PUSH:-0} == 1 ]]; then
 fi
 # Hai mạng: LAN cho SIP và mạng giả Supervisor (gateway của HAOS thật là 172.30.32.1,
 # ở đây địa chỉ đó được gán cho container tổng đài).
-network="voip-test-$$"
+network="$prefix-lan-$$"
 docker network create --subnet 192.168.230.0/24 "$network" >/dev/null
-hassio="voip-hassio-$$"
+hassio="$prefix-hassio-$$"
 docker network create --subnet 172.30.32.0/23 --gateway 172.30.33.254 "$hassio" >/dev/null
 
-services=$(docker create --network "$hassio" --ip 172.30.33.10 --entrypoint python3 \
+services=$(docker create --name "$prefix-services-$$" --network "$hassio" --ip 172.30.33.10 --entrypoint python3 \
     -v "$tests_dir:/tests:ro" -v "$(host_path "$test_dir"):/data:ro" "$image" /tests/fake_services.py)
 docker start "$services" >/dev/null
-container=$(docker create --network "$network" --ip 192.168.230.10 \
+container=$(docker create --name "$prefix-server-$$" --network "$network" --ip 192.168.230.10 \
     -e SUPERVISOR_URL=http://172.30.33.10:8102 -e SUPERVISOR_TOKEN=test_supervisor_token \
     "${server_mounts[@]}" "$image")
 docker network connect --ip 172.30.32.1 "$hassio" "$container"
@@ -97,8 +105,8 @@ except urllib.error.HTTPError as error:
 else:
     raise SystemExit("Web quản trị chấp nhận nguồn lạ")
 '
-        client=$(docker create --network "$network" --ip 192.168.230.11 --entrypoint python3 \
-            -v "$tests_dir:/tests:ro" "${client_environment[@]}" "$image" /tests/sip_lan.py 192.168.230.10 192.168.230.11)
+        client=$(docker create --name "$prefix-client-$$" --network "$network" --ip 192.168.230.11 --entrypoint python3 \
+            -v "$tests_dir:/tests:ro" "${client_environment[@]}" "$image" "/tests/$client_script" 192.168.230.10 192.168.230.11)
         docker network connect --ip 172.30.32.2 "$hassio" "$client"
         if ! docker start -a "$client"; then
             docker logs "$container"

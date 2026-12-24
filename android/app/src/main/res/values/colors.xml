@@ -18,4 +18,6 @@
     <color name="presence_busy">#C62828</color>
     <color name="presence_online">#1B7F3B</color>
     <color name="presence_offline">#6B7280</color>
+    <!-- Chữ trên nền hình video: luôn trắng vì có lớp mờ tối. -->
+    <color name="call_on_video">#FFFFFF</color>
 </resources>

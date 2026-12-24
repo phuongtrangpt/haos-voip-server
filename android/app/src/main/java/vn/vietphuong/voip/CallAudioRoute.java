@@ -130,6 +130,19 @@ final class CallAudioRoute {
         return current != null && current.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
     }
 
+    /** Có tai nghe dây hoặc Bluetooth đang kết nối: đầu ra riêng tư, không cần chuyển ra loa ngoài. */
+    boolean privateOutputConnected() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            for (AudioDeviceInfo device : audio.getAvailableCommunicationDevices()) {
+                int type = device.getType();
+                if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                        || type == AudioDeviceInfo.TYPE_USB_HEADSET || bluetooth(device)) return true;
+            }
+            return false;
+        }
+        return wired() || legacyHeadsetConnected();
+    }
+
     private void ensureCommunicationMode() {
         if (originalMode == AudioManager.MODE_NORMAL && audio.getMode() == AudioManager.MODE_NORMAL) {
             audio.setMode(AudioManager.MODE_IN_COMMUNICATION);

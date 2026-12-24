@@ -16,6 +16,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.TextureView;
+import java.util.ArrayList;
+import java.util.List;
 import org.linphone.core.Account;
 import org.linphone.core.AccountParams;
 import org.linphone.core.Address;
@@ -24,12 +27,15 @@ import org.linphone.core.CallParams;
 import org.linphone.core.CallStats;
 import org.linphone.core.Core;
 import org.linphone.core.CoreListenerStub;
+import org.linphone.core.ErrorInfo;
 import org.linphone.core.Factory;
 import org.linphone.core.GlobalState;
+import org.linphone.core.MediaDirection;
 import org.linphone.core.MediaEncryption;
 import org.linphone.core.Reason;
 import org.linphone.core.RegistrationState;
 import org.linphone.core.Transports;
+import org.linphone.core.VideoActivationPolicy;
 
 /**
  * Một cuộc gọi SIP, sống trong ActiveCallService. Activity chỉ hiển thị các trường ở đây.
@@ -65,7 +71,31 @@ final class CallSession {
 
         /** Phiên đã xong: đóng màn hình và dừng dịch vụ. */
         void onSessionClosed(CallSession session);
+
+        /** Core của phiên đã kết thúc hẳn (BYE/CANCEL/603 được xác nhận hoặc hết hạn): dịch vụ có thể dừng. */
+        void onRetired(CallSession session);
     }
+
+    /** Giới hạn chờ tổng đài xác nhận BYE/CANCEL/603 trước khi dừng Core. */
+    private static final long RETIRE_MAX_MS = 10_000;
+    /** Cuộc gọi do máy này kết thúc, chưa xác nhận: Core giữ chạy để BYE/CANCEL/603 có cơ hội tới tổng đài. */
+    private Call localEndCall;
+    private Core retiredCore;
+    private Call retiredCall;
+    private long retireStarted;
+    private final Runnable retireTimeout = () -> finishRetire(ByeWait.onTimeout(), 0);
+    private final CoreListenerStub retireListener = new CoreListenerStub() {
+        @Override public void onCallStateChanged(Core c, Call call, Call.State state, String message) {
+            if (retiredCall == null || !retiredCall.equals(call)) return;
+            // End đặt ngay khi gửi BYE: chưa phải xác nhận, tiếp tục chờ Released.
+            if (state == Call.State.Released) {
+                int code = retireCode(call);
+                finishRetire(ByeWait.onEvent(ByeWait.Event.RELEASED, code, retireIoError(call)), code);
+            } else if (state == Call.State.Error) {
+                finishRetire(ByeWait.onEvent(ByeWait.Event.ERROR, 0, false), retireCode(call));
+            }
+        }
+    };
 
     private final Context context;
     private final Owner owner;
@@ -277,7 +307,17 @@ final class CallSession {
     private void acceptIncoming(Call call) {
         accepted = true;
         trace("SIP_ACCEPT_CALLED");
-        if (call.accept() != 0) show("Không kết nối được cuộc gọi.");
+        // Trả lời bằng thoại: không mở camera, không nhận hình khi cuộc gọi bắt đầu.
+        CallParams params = core == null ? null : core.createCallParams(call);
+        int result;
+        if (params == null) {
+            result = call.accept();
+        } else {
+            params.setVideoEnabled(false);
+            params.setCameraEnabled(false);
+            result = call.acceptWithParams(params);
+        }
+        if (result != 0) show("Không kết nối được cuộc gọi.");
     }
 
     void declineIncoming() {
@@ -295,6 +335,8 @@ final class CallSession {
         Call pending = active;
         active = null;
         int result = pending.decline(reason);
+        // 603/486 đã gửi: giữ Core tới khi tổng đài xác nhận, không dừng ngay.
+        if (result == 0) localEndCall = pending;
         completed = true;
         saveHistory(result == 0 ? outcome : "Từ chối thất bại");
         owner.onSessionChanged();
@@ -340,8 +382,17 @@ final class CallSession {
             core.setRingDuringIncomingEarlyMedia(false);
         }
         SipTuning.apply(core);
-        core.setVideoCaptureEnabled(false);
-        core.setVideoDisplayEnabled(false);
+        // Video: Core chỉ khai báo khả năng. Camera vẫn không mở vì cuộc gọi bắt đầu bằng thoại và
+        // chính sách không tự khởi tạo hay tự chấp nhận video.
+        SipTuning.applyVideo(core);
+        core.setVideoCaptureEnabled(true);
+        core.setVideoDisplayEnabled(true);
+        core.setVideoPreviewEnabled(false);
+        VideoActivationPolicy videoPolicy = factory.createVideoActivationPolicy();
+        videoPolicy.setAutomaticallyInitiate(false);
+        videoPolicy.setAutomaticallyAccept(false);
+        core.setVideoActivationPolicy(videoPolicy);
+        if (remoteView != null) core.setNativeVideoWindowId(remoteView);
         // Linphone tự từ chối INVITE sau inc_timeout (mặc định khoảng 30 giây, khi đó người gọi thấy "bận").
         // Đặt 75 giây để hạn chờ dài hơn 60 giây của tổng đài: tổng đài tự CANCEL, không phải máy nhận.
         core.setIncTimeout(75);
@@ -365,7 +416,15 @@ final class CallSession {
                         dialStarted = true;
                         Address destination = factory.createAddress("sip:" + outgoing + "@" + host + route);
                         if (destination != null) trace("SIP_INVITE_REQUESTED");
-                        active = destination == null ? null : c.inviteAddress(destination);
+                        // Gọi luôn bắt đầu bằng thoại; video chỉ bật sau bằng re-INVITE.
+                        CallParams audioOnly = c.createCallParams(null);
+                        if (audioOnly != null) {
+                            audioOnly.setVideoEnabled(false);
+                            audioOnly.setCameraEnabled(false);
+                        }
+                        active = destination == null ? null
+                                : audioOnly == null ? c.inviteAddress(destination)
+                                : c.inviteAddressWithParams(destination, audioOnly);
                         show(active == null ? "Không gọi được máy lẻ." : "Đang gọi " + outgoing + "…");
                     }
                 }
@@ -448,11 +507,24 @@ final class CallSession {
                 held = false;
                 show("Đang đàm thoại");
             }
+            afterVideoUpdate();
         } else if (state == Call.State.Paused && talking) {
             held = true;
             show("Đang giữ máy");
         } else if (state == Call.State.PausedByRemote && talking) {
             show("Đầu bên kia đang giữ máy");
+        } else if (state == Call.State.UpdatedByRemote) {
+            onRemoteVideoOffer(call);
+        } else if (state == Call.State.Updating) {
+            owner.onSessionChanged();
+        } else if (state == Call.State.Error && videoUpdating && talking && !ending) {
+            // Re-INVITE video lỗi: giữ cuộc thoại, không kết thúc. Nếu Linphone đóng cuộc gọi thì End sẽ đến sau.
+            videoUpdating = false;
+            videoRequested = false;
+            pendingVideo = false;
+            wantCamera = false;
+            Log.w("CallGiaDinh", "VIDEO_UPDATE_FAILED call=" + (wakeId == null ? "-" : wakeId));
+            showTransient("Không bật được video. Cuộc gọi thoại vẫn tiếp tục.");
         } else if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
             onCallEnded(call.getReason());
         }
@@ -542,6 +614,7 @@ final class CallSession {
 
     void toggleSpeaker() {
         if (active == null || core == null || ending) return;
+        userRouted = true;
         audioRoute.toggleSpeaker();
         handler.postDelayed(owner::onSessionChanged, 200);
     }
@@ -551,11 +624,269 @@ final class CallSession {
     }
 
     android.app.AlertDialog showAudioPicker(android.app.Activity activity) {
-        return active == null || ending ? null : audioRoute.showPicker(activity);
+        if (active == null || ending) return null;
+        userRouted = true;
+        return audioRoute.showPicker(activity);
     }
 
     void sendDtmf(char digit) {
         if (talking && !ending && active != null) active.sendDtmf(digit);
+    }
+
+    // ===== Gọi video =====
+    // Cuộc gọi luôn bắt đầu bằng thoại. Bật hình bằng re-INVITE trong cùng cuộc gọi.
+    // Camera chỉ mở khi chính người dùng máy này bấm bật; bên kia thêm video thì chỉ nhận.
+
+    private static final String MSG_NO_VIDEO = "Máy bên kia chưa hỗ trợ video";
+    /** Asterisk vẫn trả m=video khác 0 (recvonly) khi máy nhận từ chối video: chỉ biết là bên kia không gửi hình về. */
+    private static final String MSG_NO_REMOTE_VIDEO = "Chưa nhận được hình từ bên kia";
+    private static final long MSG_SHORT_MS = 4_000;
+    /** Người dùng muốn gửi hình (camera bật). */
+    private boolean wantCamera;
+    /** Có thay đổi hình đang chờ cuộc gọi ổn định (đang giữ máy hoặc đang thương lượng). */
+    private boolean pendingVideo;
+    /** Mình vừa gửi re-INVITE có video và đang chờ kết quả. */
+    private boolean videoRequested;
+    /** Đã gửi re-INVITE video, chưa về StreamsRunning. */
+    private boolean videoUpdating;
+    /** Lần đầu có video trong cuộc gọi đã xử lý loa ngoài. */
+    private boolean videoRouteDone;
+    /** Người dùng tự đổi nguồn âm thanh: không tự chuyển loa nữa. */
+    private boolean userRouted;
+    private TextureView remoteView;
+    private TextureView previewView;
+
+    /** Mình đang gửi hình từ camera (đã được đàm phán trong cuộc gọi). */
+    boolean cameraOn() {
+        return talking && !ending && active != null && active.isCameraEnabled() && videoNegotiated();
+    }
+
+    /** Đang nhận hình của bên kia. */
+    boolean remoteVideo() {
+        return talking && !ending && videoNegotiated() && sendsVideo(active.getRemoteParams());
+    }
+
+    /** Có hình theo bất kỳ chiều nào. */
+    boolean videoActive() {
+        return cameraOn() || remoteVideo();
+    }
+
+    /** Đang thương lượng video: nút camera nên khóa tạm. */
+    boolean videoBusy() {
+        return pendingVideo || videoUpdating || (active != null && active.getState() == Call.State.Updating);
+    }
+
+    /** Chỉ bật camera khi đang đàm thoại, không giữ máy và máy có camera. */
+    boolean canToggleCamera() {
+        return talking && !ending && !completed && !held && active != null && !cameraDevices().isEmpty();
+    }
+
+    /** Bật/tắt gửi hình. Activity xin quyền CAMERA trước; hàm vẫn kiểm tra lại quyền. */
+    void setCamera(boolean on) {
+        if (!talking || ending || completed || active == null) return;
+        if (on) {
+            if (!canToggleCamera()) return;
+            if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                showTransient("Cần cấp quyền camera để bật hình.");
+                return;
+            }
+        }
+        wantCamera = on;
+        applyVideo(on);
+        owner.onSessionChanged();
+    }
+
+    boolean canSwitchCamera() {
+        return talking && !ending && !completed && active != null && cameraDevices().size() >= 2;
+    }
+
+    /** Đổi camera trước/sau theo thứ tự danh sách của Linphone; máy có hai camera trở lên mới đổi được. */
+    void switchCamera() {
+        if (!canSwitchCamera()) return;
+        List<String> cameras = cameraDevices();
+        int index = cameras.indexOf(core.getVideoDevice());
+        String next = cameras.get((index + 1) % cameras.size());
+        if (core.setVideoDevice(next) != 0) showTransient("Không đổi được camera.");
+        owner.onSessionChanged();
+    }
+
+    /** Gắn cửa sổ hiển thị. Preview chỉ nối vào Core khi đang gửi hình. */
+    void attachVideo(TextureView remote, TextureView preview) {
+        remoteView = remote;
+        previewView = preview;
+        if (core == null) return;
+        core.setNativeVideoWindowId(remote);
+        if (active != null) active.setNativeVideoWindowId(remote);
+        if (cameraOn()) bindPreview(true);
+    }
+
+    /** Gỡ cửa sổ hiển thị, chỉ khi đúng view đang gắn; không giữ tham chiếu sau khi gỡ. */
+    void detachVideo(TextureView remote, TextureView preview) {
+        if (remote != null && remote == remoteView) {
+            remoteView = null;
+            if (core != null) core.setNativeVideoWindowId(null);
+            if (active != null) active.setNativeVideoWindowId(null);
+        }
+        if (preview != null && preview == previewView) {
+            previewView = null;
+            bindPreview(false);
+        }
+    }
+
+    private void bindPreview(boolean on) {
+        if (core != null) core.setNativePreviewWindowId(on ? previewView : null);
+    }
+
+    /** Video đã đàm phán: luồng hình đang chạy theo params hiện tại. */
+    private boolean videoNegotiated() {
+        if (active == null) return false;
+        CallParams current = active.getCurrentParams();
+        return current != null && current.isVideoEnabled();
+    }
+
+    /** Bên kia gửi hình theo offer của họ (SendRecv hoặc SendOnly). */
+    private static boolean sendsVideo(CallParams params) {
+        if (params == null || !params.isVideoEnabled()) return false;
+        MediaDirection direction = params.getVideoDirection();
+        return direction == MediaDirection.SendRecv || direction == MediaDirection.SendOnly;
+    }
+
+    /** Camera thật của máy, bỏ nguồn ảnh tĩnh của Linphone. */
+    private List<String> cameraDevices() {
+        List<String> cameras = new ArrayList<>();
+        if (core == null) return cameras;
+        String[] devices = core.getVideoDevicesList();
+        if (devices == null) return cameras;
+        for (String device : devices) {
+            if (device != null && !device.isEmpty() && !device.startsWith("StaticImage")) cameras.add(device);
+        }
+        return cameras;
+    }
+
+    /**
+     * Điền CallParams theo hướng: MỘT chỗ quyết định video/camera/hướng cho mọi re-INVITE.
+     * Gọi với send=false và receiving=true thì chỉ nhận hình, camera không mở.
+     */
+    private void fillVideoParams(CallParams params, boolean send, boolean receiving) {
+        VideoPlan.Mode mode = VideoPlan.mode(send, receiving);
+        boolean video = VideoPlan.hasVideo(mode);
+        params.setVideoEnabled(video);
+        params.setCameraEnabled(video && send);
+        params.setVideoDirection(direction(mode));
+    }
+
+    private static MediaDirection direction(VideoPlan.Mode mode) {
+        switch (mode) {
+            case SEND_RECV: return MediaDirection.SendRecv;
+            case SEND_ONLY: return MediaDirection.SendOnly;
+            case RECV_ONLY: return MediaDirection.RecvOnly;
+            default: return MediaDirection.Inactive;
+        }
+    }
+
+    /** Áp dụng trạng thái camera mong muốn bằng một re-INVITE duy nhất; chỉ khi cuộc gọi đã ổn định. */
+    private void applyVideo(boolean send) {
+        if (active == null || !talking || ending || completed) return;
+        if (held || active.getState() != Call.State.StreamsRunning) {
+            // Đang giữ máy hoặc đang thương lượng: áp dụng khi cuộc gọi ổn định trở lại.
+            pendingVideo = true;
+            return;
+        }
+        boolean receiving = sendsVideo(active.getRemoteParams());
+        boolean wantVideo = VideoPlan.hasVideo(VideoPlan.mode(send, receiving));
+        boolean enabling = wantVideo && !videoNegotiated();
+        if (wantVideo == videoNegotiated() && send == active.isCameraEnabled()) {
+            pendingVideo = false;
+            return;
+        }
+        CallParams params = core.createCallParams(active);
+        if (params == null) {
+            pendingVideo = false;
+            return;
+        }
+        fillVideoParams(params, send, receiving);
+        bindPreview(send);
+        trace("VIDEO_UPDATE_SENT");
+        if (active.update(params) != 0) {
+            pendingVideo = false;
+            wantCamera = cameraOn();
+            bindPreview(cameraOn());
+            showTransient("Không đổi được video. Cuộc gọi thoại vẫn tiếp tục.");
+            return;
+        }
+        pendingVideo = false;
+        videoUpdating = true;
+        videoRequested = enabling && send;
+        owner.onSessionChanged();
+    }
+
+    /**
+     * Bên kia thêm hoặc đổi video (re-INVITE): hoãn tự trả lời, rồi chấp nhận với hướng không mở camera.
+     * Cuộc thoại thuần để Linphone tự trả lời như trước.
+     */
+    private void onRemoteVideoOffer(Call call) {
+        CallParams remote = call.getRemoteParams();
+        if (!talking || ending || completed || remote == null || !remote.isVideoEnabled()) return;
+        if (call.deferUpdate() != 0) return;
+        CallParams reply = core.createCallParams(call);
+        if (reply == null) {
+            call.acceptUpdate(null);
+            return;
+        }
+        // Camera của mình giữ nguyên trạng thái; không tự bật khi bên kia thêm video.
+        fillVideoParams(reply, cameraOn(), sendsVideo(remote));
+        boolean accepted = call.acceptUpdate(reply) == 0;
+        trace(accepted ? "VIDEO_OFFER_ACCEPTED" : "VIDEO_OFFER_FAILED");
+        owner.onSessionChanged();
+    }
+
+    /** Sau mỗi lần cuộc gọi về StreamsRunning: đồng bộ trạng thái video và xử lý việc đang chờ. */
+    private void afterVideoUpdate() {
+        if (!talking || ending || completed || active == null) return;
+        videoUpdating = false;
+        if (!videoNegotiated()) {
+            // Không có m=video đàm phán được: chỉ kết luận là đã hạ về thoại, không suy ra gì về máy bên kia.
+            if (videoRequested) showTransient(MSG_NO_VIDEO);
+            wantCamera = false;
+        } else if (videoRequested && !sendsVideo(active.getRemoteParams())) {
+            // Video vẫn đàm phán được nhưng bên kia không gửi hình về: không khẳng định gì về việc họ có xem hình hay không.
+            showTransient(MSG_NO_REMOTE_VIDEO);
+        }
+        videoRequested = false;
+        if (pendingVideo) {
+            pendingVideo = false;
+            applyVideo(wantCamera);
+        }
+        if (videoActive() && !videoRouteDone) {
+            // Lần đầu có hình: không có tai nghe thì ra loa ngoài một lần; người dùng đổi sau đó thì tôn trọng.
+            videoRouteDone = true;
+            if (!userRouted && !audioRoute.privateOutputConnected() && !audioRoute.speaker()) {
+                audioRoute.toggleSpeaker();
+            }
+        }
+        owner.onSessionChanged();
+    }
+
+    /** Thông báo ngắn trên màn hình, sau đó trở về trạng thái đàm thoại. */
+    private void showTransient(String text) {
+        show(text);
+        handler.postDelayed(() -> {
+            if (talking && !completed && !ending && text.equals(status)) {
+                show(held ? "Đang giữ máy" : "Đang đàm thoại");
+            }
+        }, MSG_SHORT_MS);
+    }
+
+    /** Tắt hình: không còn yêu cầu nào đang chờ, gỡ cửa sổ khỏi Core. */
+    private void videoStop() {
+        wantCamera = false;
+        pendingVideo = false;
+        videoRequested = false;
+        videoUpdating = false;
+        if (core != null) {
+            core.setNativePreviewWindowId(null);
+            core.setNativeVideoWindowId(null);
+        }
     }
 
     private void finishSipDiagnostics(String reason) {
@@ -684,7 +1015,11 @@ final class CallSession {
         if (active == null || !talking || held) return;
         if (active.getState() == Call.State.StreamsRunning) {
             CallParams params = core.createCallParams(active);
-            if (params != null) active.update(params);
+            if (params != null) {
+                // Giữ đúng hình đang có: không tự bật camera mà người dùng chưa bấm.
+                fillVideoParams(params, cameraOn(), sendsVideo(active.getRemoteParams()));
+                active.update(params);
+            }
         } else if (active.getState() == Call.State.Updating) {
             // Đang thương lượng dở trên địa chỉ cũ: thử lại khi xong.
             handler.removeCallbacks(reconnect);
@@ -712,7 +1047,10 @@ final class CallSession {
         if (wakeId != null) CallAlerts.cancel(context, wakeId);
         stopCallDisplay();
         show("Đang kết thúc…");
-        if (active != null) active.terminate();
+        if (active != null) {
+            localEndCall = active;
+            active.terminate();
+        }
         handler.postDelayed(this::close, 1_200);
     }
 
@@ -740,6 +1078,7 @@ final class CallSession {
         talking = false;
         held = false;
         awaitingMedia = false;
+        videoStop();
         stopRingback();
         audioRoute.close();
     }
@@ -751,13 +1090,81 @@ final class CallSession {
         if (closing == null) return;
         core = null;
         Call call = active;
+        Call ended = localEndCall;
+        localEndCall = null;
         active = null;
         if (call != null && !ending) call.terminate();
         SipIndicator.setRegistered(closing, false);
+        if (ended != null) {
+            retire(closing, ended);
+            return;
+        }
+        stopNow(closing);
+    }
+
+    /**
+     * Giữ Core chạy tới khi tổng đài xác nhận (Released kèm mã 200), tối đa RETIRE_MAX_MS.
+     * Giao diện đã đóng; chỉ Core ngầm còn gửi BYE/CANCEL/603. Micro và camera tắt ngay.
+     */
+    private void retire(Core closing, Call call) {
+        retiredCore = closing;
+        retiredCall = call;
+        retireStarted = SystemClock.elapsedRealtime();
+        closing.setMicEnabled(false);
+        closing.setVideoCaptureEnabled(false);
+        Call.State state = call.getState();
+        if (state == Call.State.Released) {
+            int code = retireCode(call);
+            finishRetire(ByeWait.onAlreadyReleased(code, retireIoError(call)), code);
+            return;
+        }
+        if (state == Call.State.Error) {
+            finishRetire(ByeWait.onEvent(ByeWait.Event.ERROR, 0, false), retireCode(call));
+            return;
+        }
+        closing.addListener(retireListener);
+        handler.postDelayed(retireTimeout, RETIRE_MAX_MS);
+    }
+
+    /** Mã SIP của lỗi cuối cùng của cuộc gọi; 0 nếu không có. */
+    private static int retireCode(Call call) {
+        ErrorInfo info = call.getErrorInfo();
+        return info == null ? 0 : info.getProtocolCode();
+    }
+
+    private static boolean retireIoError(Call call) {
+        ErrorInfo info = call.getErrorInfo();
+        return info != null && info.getReason() == Reason.IOError;
+    }
+
+    /** Kết thúc chờ: ghi log xác nhận hoặc không xác nhận, rồi dừng Core ngoài luồng sự kiện của Linphone. */
+    private void finishRetire(ByeWait.Step step, int code) {
+        Core closing = retiredCore;
+        if (closing == null) return;
+        handler.removeCallbacks(retireTimeout);
+        Log.i("CallGiaDinh", (step == ByeWait.Step.CONFIRMED ? "BYE_CONFIRMED" : "BYE_UNCONFIRMED") + " call="
+                + (wakeId == null ? "-" : wakeId) + " sip=" + code
+                + " elapsedMs=" + (SystemClock.elapsedRealtime() - retireStarted));
+        retiredCore = null;
+        retiredCall = null;
+        // stopAsync không được gọi từ trong sự kiện của Linphone, nên đẩy sang luồng chính.
+        handler.post(() -> {
+            stopNow(closing);
+            owner.onRetired(this);
+        });
+    }
+
+    /** Dừng Core bất đồng bộ; sau 4 giây ép dừng hẳn nếu chưa xong. */
+    private void stopNow(Core closing) {
         closing.stopAsync();
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             if (closing.getGlobalState() != GlobalState.Off) closing.stop();
         }, 4_000);
+    }
+
+    /** Còn Core đang chờ tổng đài xác nhận kết thúc: dịch vụ nền phải còn sống. */
+    boolean retiring() {
+        return retiredCore != null;
     }
 
     private void saveHistory(String outcome) {
@@ -783,6 +1190,9 @@ final class CallSession {
     void release() {
         closed = true;
         if (cancellations != null) cancellations.unregisterOnSharedPreferenceChangeListener(cancelListener);
+        videoStop();
+        remoteView = null;
+        previewView = null;
         stopRingback();
         audioRoute.close();
         saveHistory(isOutgoing() ? (connectedAt != 0 ? CallOutcome.CONNECTED : CallOutcome.NOT_CONNECTED)

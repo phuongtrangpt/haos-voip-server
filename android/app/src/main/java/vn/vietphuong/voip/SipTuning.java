@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import org.linphone.core.Core;
+import org.linphone.core.Factory;
 import org.linphone.core.PayloadType;
 
 /**
@@ -20,7 +21,40 @@ final class SipTuning {
     private static final String OPUS_FMTP =
             "useinbandfec=1;usedtx=1;maxaveragebitrate=24000;stereo=0;sprop-stereo=0";
 
+    /** Video: VP8 trước, H.264 sau; mọi codec video khác bị tắt. */
+    private static final List<String> VIDEO_CODECS = Arrays.asList("vp8", "h264");
+
     private SipTuning() {
+    }
+
+    /**
+     * Khai báo codec và giới hạn video. Không mở camera ở đây: camera chỉ mở khi cuộc gọi có hình
+     * và người dùng đã bấm bật.
+     */
+    static void applyVideo(Core core) {
+        PayloadType[] available = core.getVideoPayloadTypes();
+        if (available == null || available.length == 0) return;
+        List<PayloadType> ordered = new ArrayList<>();
+        for (String codec : VIDEO_CODECS) {
+            for (PayloadType payload : available) {
+                if (!codec.equalsIgnoreCase(payload.getMimeType())) continue;
+                if (payload.enable(true) != 0) Log.w("CallGiaDinh", "Không bật được codec video " + codec);
+                ordered.add(payload);
+            }
+        }
+        // SDK không có codec video nào thì giữ mặc định: cuộc gọi vẫn chỉ là thoại.
+        if (ordered.isEmpty()) return;
+        for (PayloadType payload : available) {
+            if (VIDEO_CODECS.contains(payload.getMimeType().toLowerCase(java.util.Locale.ROOT))) continue;
+            payload.enable(false);
+            ordered.add(payload);
+        }
+        core.setVideoPayloadTypes(ordered.toArray(new PayloadType[0]));
+        core.setPreferredVideoDefinition(Factory.instance().createVideoDefinition(VideoPlan.WIDTH, VideoPlan.HEIGHT));
+        core.setPreferredFramerate(VideoPlan.FPS);
+        core.setUploadBandwidth(VideoPlan.BITRATE_KBPS);
+        core.setDownloadBandwidth(VideoPlan.BITRATE_KBPS);
+        core.setVideoAdaptiveJittcompEnabled(true);
     }
 
     static void apply(Core core) {
