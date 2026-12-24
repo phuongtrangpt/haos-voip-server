@@ -13,6 +13,7 @@ Cập nhật theo thứ tự **tổng đài → ứng dụng**.
 - Ứng dụng (sau bản 1173): video chỉ dùng H.264, giữ tốc độ gửi đúng mức. Cần cập nhật mọi máy: gọi video giữa bản cũ và bản mới có thể không có hình.
 - Ứng dụng (sau bản 1173): máy gửi nhận được yêu cầu chất lượng của máy nhận.
 - Ứng dụng (sau bản 1173): máy gọi hiện "Đang kết nối tới máy kia…" cho tới khi tổng đài báo máy kia đổ chuông, và nói rõ khi máy kia chưa hề đổ chuông. Chỉ đúng khi tổng đài cũng đã bỏ chuông báo sớm.
+- Ứng dụng (sau bản 1175): sửa lỗi ứng dụng bị sập khi đang gọi mà máy kia bật camera.
 - Tổng đài 0.2.4: sửa lỗi máy chỉ xem hình bị đen khi ở mạng khác (sau NAT). Tổng đài học địa chỉ thật từ gói STUN của ứng dụng; dùng mô-đun RTP của Asterisk 22.9.0 dựng lại với một bản vá nhỏ. Cập nhật add-on lần này lâu hơn vì phải biên dịch.
 - Tổng đài 0.2.4: máy gọi chỉ nghe chuông khi máy kia thật sự đổ chuông. Trước đây chuông phát ngay cả khi không đánh thức được máy kia.
 - Tổng đài: cho phép video VP8 và H.264, chỉ chuyển tiếp chứ không chuyển mã.

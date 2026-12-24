@@ -525,9 +525,9 @@ final class CallSession {
                         call.decline(Reason.Declined);
                         return;
                     }
-                    CallParams remote = call.getRemoteParams();
-                    if (active != null || remote == null || wakeId == null
-                            || !wakeId.equals(remote.getCustomHeader("X-VoIP-Call"))) {
+                    // Đọc header ngay, không giữ CallParams của bên kia (xem RemoteVideo).
+                    String callHeader = remoteHeader(call, "X-VoIP-Call");
+                    if (active != null || callHeader == null || wakeId == null || !wakeId.equals(callHeader)) {
                         call.decline(Reason.Declined);
                         return;
                     }
@@ -900,11 +900,23 @@ final class CallSession {
         return current != null && current.isVideoEnabled();
     }
 
-    /** Bên kia gửi hình theo offer của họ (SendRecv hoặc SendOnly). */
-    private static boolean sendsVideo(CallParams params) {
-        if (params == null || !params.isVideoEnabled()) return false;
+    /**
+     * Đọc phần video của bên kia thành ảnh chụp, MỘT lần. CallParams của getRemoteParams() bị Linphone giải phóng
+     * ở lần gọi kế tiếp, nên không được giữ đối tượng này qua bất kỳ lệnh gọi Linphone nào khác.
+     */
+    static RemoteVideo remoteVideoOf(Call call) {
+        if (call == null) return RemoteVideo.NONE;
+        CallParams params = call.getRemoteParams();
+        if (params == null) return RemoteVideo.NONE;
+        boolean enabled = params.isVideoEnabled();
         MediaDirection direction = params.getVideoDirection();
-        return direction == MediaDirection.SendRecv || direction == MediaDirection.SendOnly;
+        return RemoteVideo.of(true, enabled, direction == null ? null : direction.name());
+    }
+
+    /** Đọc một header SIP của INVITE bên kia ngay tại chỗ; null nếu không có. */
+    private static String remoteHeader(Call call, String name) {
+        CallParams params = call == null ? null : call.getRemoteParams();
+        return params == null ? null : params.getCustomHeader(name);
     }
 
     /** Camera thật của máy, bỏ nguồn ảnh tĩnh của Linphone. */
@@ -948,7 +960,7 @@ final class CallSession {
             pendingVideo = true;
             return;
         }
-        boolean receiving = sendsVideo(active.getRemoteParams());
+        boolean receiving = remoteVideoOf(active).sends();
         VideoPlan.Mode desired = VideoPlan.mode(send, receiving);
         VideoPlan.Mode current = VideoPlan.current(videoNegotiated(), localSends(), localReceives());
         pendingVideo = false;
@@ -990,9 +1002,9 @@ final class CallSession {
                 ? "-" : current.getUsedVideoPayloadType().getMimeType();
         float rx = current == null ? 0 : current.getReceivedFramerate();
         float tx = current == null ? 0 : current.getSentFramerate();
+        RemoteVideo remote = remoteVideoOf(active);
         Log.i("CallGiaDinh", "VIDEO_STATE call=" + (wakeId == null ? "-" : wakeId) + " why=" + why
-                + " local=" + localDirection() + " remote=" + (active.getRemoteParams() == null ? "-"
-                : active.getRemoteParams().getVideoDirection())
+                + " local=" + localDirection() + " remote=" + (remote.present ? remote.direction : "-")
                 + " want=" + wantCamera + " camera=" + cameraOn() + " negotiated=" + videoNegotiated()
                 + " codec=" + codec + " rxFps=" + rx + " txFps=" + tx);
     }
@@ -1002,8 +1014,9 @@ final class CallSession {
      * Cuộc thoại thuần để Linphone tự trả lời như trước.
      */
     private void onRemoteVideoOffer(Call call) {
-        CallParams remote = call.getRemoteParams();
-        if (!talking || ending || completed || remote == null || !remote.isVideoEnabled()) return;
+        // Đọc offer một lần thành ảnh chụp; không giữ CallParams của bên kia qua các lệnh gọi Linphone sau đó.
+        RemoteVideo remote = remoteVideoOf(call);
+        if (!talking || ending || completed || !remote.offersVideo()) return;
         if (call.deferUpdate() != 0) return;
         CallParams reply = core.createCallParams(call);
         if (reply == null) {
@@ -1017,7 +1030,7 @@ final class CallSession {
         if (wantCamera && !localSends()) prepareSendLevel(unmeteredNow);
         else applyCoreLevel(qualityLevel, unmeteredNow);
         // Camera theo ý người dùng (wantCamera), không theo cờ của Linphone; bên kia thêm video không tự bật camera.
-        fillVideoParams(reply, wantCamera, sendsVideo(remote));
+        fillVideoParams(reply, wantCamera, remote.sends());
         syncCamera();
         boolean accepted = call.acceptUpdate(reply) == 0;
         trace(accepted ? "VIDEO_OFFER_ACCEPTED" : "VIDEO_OFFER_FAILED");
@@ -1049,7 +1062,7 @@ final class CallSession {
                 wantCamera = false;
             }
             // Còn lại: ý muốn đang chờ re-INVITE chưa gửi, giữ nguyên để applyVideo xử lý.
-        } else if (videoRequested && !sendsVideo(active.getRemoteParams())) {
+        } else if (videoRequested && !remoteVideoOf(active).sends()) {
             // Video vẫn đàm phán được nhưng bên kia không gửi hình về: không khẳng định gì về việc họ có xem hình hay không.
             showTransient(MSG_NO_REMOTE_VIDEO);
         }
@@ -1192,7 +1205,7 @@ final class CallSession {
 
     /** Bên kia đang gửi hình cho mình (hướng từ xa là sendrecv hoặc sendonly). */
     private boolean remoteSendsVideo() {
-        return active != null && videoNegotiated() && sendsVideo(active.getRemoteParams());
+        return active != null && videoNegotiated() && remoteVideoOf(active).sends();
     }
 
     /** Trần của bên kia còn hạn: 45 giây khi có hình, 150 giây khi chỉ thoại. */
@@ -1260,7 +1273,7 @@ final class CallSession {
         CallParams params = core.createCallParams(active);
         if (params == null) return false;
         // Hướng nhận lấy theo lúc gửi: bên kia có thể vừa bật camera giữa chừng và không được mất hình.
-        boolean receiving = changeReceives || sendsVideo(active.getRemoteParams());
+        boolean receiving = changeReceives || remoteVideoOf(active).sends();
         fillVideoParams(params, send && wantCamera, receiving);
         syncCamera();
         bindPreview(send && wantCamera);
@@ -1320,7 +1333,10 @@ final class CallSession {
         if (active == null || (capSentAt >= 0 && now - capSentAt < 2_000)) return;
         capSentAt = now;
         try {
-            Address remote = active.getRemoteAddress();
+            // Chụp URI của bên kia ngay, rồi tạo Address mới: không giữ Address của cuộc gọi qua các lệnh gọi Linphone khác.
+            Address remoteNow = active.getRemoteAddress();
+            String remoteUri = remoteNow == null ? null : remoteNow.asStringUriOnly();
+            Address remote = remoteUri == null ? null : Factory.instance().createAddress(remoteUri);
             Account account = core.getDefaultAccount();
             Address local = account == null ? null : account.getParams().getIdentityAddress();
             if (remote == null || local == null) return;
@@ -1571,7 +1587,7 @@ final class CallSession {
             CallParams params = core.createCallParams(active);
             if (params != null) {
                 // Giữ đúng ý người dùng (wantCamera), không theo cờ của Linphone: không tự bật camera.
-                fillVideoParams(params, wantCamera, sendsVideo(active.getRemoteParams()));
+                fillVideoParams(params, wantCamera, remoteVideoOf(active).sends());
                 syncCamera();
                 active.update(params);
             }
