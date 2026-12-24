@@ -331,7 +331,11 @@ final class CallSession {
         }
         if (outgoing != null) core.setRingback(null);
         else {
-            core.getConfig().setBool("sound", "use_native_ringing", false);
+            // Tắt native ringing KHÔNG làm SDK im: khi INVITE tới, Linphone vẫn tự phát nhạc chuông mặc định
+            // của nó (setRing(null) không ngăn được), trên Redmi luồng này ra loa trong, chồng lên chuông thông báo.
+            // disable_ringing=1 mới chặn nó, nên giữ native ringing bật và đặt disable_ringing=1.
+            core.setNativeRingingEnabled(true);
+            core.getConfig().setInt("sound", "disable_ringing", 1);
             core.setRing(null);
             core.setRingDuringIncomingEarlyMedia(false);
         }
@@ -389,6 +393,7 @@ final class CallSession {
                     historyNumber = address == null ? "" : caller;
                     active = call;
                     trace("SIP_INVITE_RECEIVED");
+                    logRingState();
                     if (caller != null && caller.matches("[1-9][0-9]{2,5}")) {
                         showPeer(caller);
                         owner.onSessionChanged();
@@ -557,6 +562,18 @@ final class CallSession {
         if (sipDiagnostics == null) return;
         sipDiagnostics.finish(reason);
         sipDiagnostics = null;
+    }
+
+    /** Ghi chế độ chuông để chẩn đoán trên máy thật (Redmi): chế độ loa, chế độ âm thanh, âm lượng chuông. */
+    private void logRingState() {
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        Log.i("CallGiaDinh", "RING_STATE call=" + (wakeId == null ? "-" : wakeId)
+                + " ringerMode=" + audio.getRingerMode()
+                + " audioMode=" + audio.getMode()
+                + " ringVolume=" + audio.getStreamVolume(AudioManager.STREAM_RING)
+                + "/" + audio.getStreamMaxVolume(AudioManager.STREAM_RING)
+                + " nativeRinging=" + core.isNativeRingingEnabled()
+                + " callRingingDisabled=" + core.callRingingDisabled());
     }
 
     private void trace(String phase) {
@@ -756,6 +773,8 @@ final class CallSession {
     void close() {
         if (closed) return;
         closed = true;
+        // Đóng màn hình (kể cả khi bị chặn và người dùng đã xem lý do): gỡ thông báo để chuông lặp không kéo dài.
+        if (wakeId != null) CallAlerts.cancel(context, wakeId);
         release();
         owner.onSessionClosed(this);
     }

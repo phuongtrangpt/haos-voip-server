@@ -78,7 +78,11 @@ final class CallAlerts {
         boolean fullscreen = Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent();
         // Luôn đặt: CallStyle không có fullScreenIntent bị từ chối; khi thiếu quyền Android chỉ hiện thông báo nổi.
         builder.setFullScreenIntent(screen, true);
-        manager.notify(call, 1, builder.build());
+        Notification notification = builder.build();
+        // Lặp chuông và rung tới khi thông báo bị hủy (nghe, từ chối, hủy, hết giờ). Âm thanh do hệ thống
+        // phát qua luồng chuông, nên vẫn tôn trọng chế độ im lặng và Không làm phiền.
+        notification.flags |= Notification.FLAG_INSISTENT;
+        manager.notify(call, 1, notification);
         Log.i("CallGiaDinh", "NOTIFICATION_POSTED call=" + call + " fullscreenAllowed=" + fullscreen);
     }
 

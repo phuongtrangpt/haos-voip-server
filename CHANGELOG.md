@@ -9,6 +9,7 @@
 - Ứng dụng: đèn "Sẵn sàng nhận cuộc gọi" đổi sang xanh lá.
 - Ứng dụng: cuộc gọi không ai nghe báo "Không ai nghe máy" thay vì "Máy lẻ đang bận".
 - Ứng dụng: thông báo cuộc gọi đến, gọi nhỡ, tin nhắn và lịch sử hiện tên trong danh bạ thay vì số máy lẻ.
+- Ứng dụng: chuông cuộc gọi đến lặp ở loa ngoài tới khi nghe, từ chối hoặc cuộc gọi kết thúc; không còn tiếng chuông thứ hai ở loa trong (gặp trên Redmi).
 
 ## 0.2.0 (chưa phát hành)
 
