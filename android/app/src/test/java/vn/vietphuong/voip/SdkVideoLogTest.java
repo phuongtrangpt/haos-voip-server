@@ -9,6 +9,9 @@ import org.junit.Test;
 public class SdkVideoLogTest {
     @Test
     public void nhanDungCacDongKhungKhoa() {
+        assertEquals("RENDER_UNCHANGED", SdkVideoLog.classify("Stream updated, no need to restart based on media description changes."));
+        assertEquals("SDP_CHANGED", SdkVideoLog.classify("Result stream description has changed: payloads"));
+        assertEquals("SDP_CHANGED", SdkVideoLog.classify("Local stream description has changed: direction"));
         assertEquals("FIR_RX", SdkVideoLog.classify("Got RTCP FIR on video stream [1f] SSRC [3a] count 2, seq 4"));
         assertEquals("FIR_IGNORED", SdkVideoLog.classify("Ignoring RTCP FIR on SSRC [3a]. SSRC of video sender is [3b]"));
         assertEquals("PLI_RX", SdkVideoLog.classify("Got RTCP PLI on video stream [1f] SSRC [3a] count 1"));

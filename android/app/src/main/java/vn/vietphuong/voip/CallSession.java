@@ -603,6 +603,12 @@ final class CallSession {
         if (state == Call.State.Connected || state == Call.State.StreamsRunning) {
             handler.removeCallbacks(connectCheck);
         }
+        // Chỉ ghi trong lúc đổi mức hoặc re-INVITE video đang bay: đối chiếu thời điểm từng trạng thái SIP/luồng.
+        if (levelChange.active() || videoUpdating) {
+            long since = levelChange.active() ? SystemClock.elapsedRealtime() - levelChange.stageStartedAt() : -1;
+            Log.i("CallGiaDinh", "CALL_STATE call=" + (wakeId == null ? "-" : wakeId) + " state=" + state.name()
+                    + " stage=" + levelChange.stage().name() + " elapsedMs=" + since);
+        }
         if (state == Call.State.OutgoingRinging && !ending && !earlyMedia && !answered) {
             ringing = true;
             handler.removeCallbacks(slowHint);
@@ -852,6 +858,16 @@ final class CallSession {
     private boolean oneStepBroken;
     /** Số lần SDK báo khởi động lại do đổi kiểu hiển thị, chụp khi bắt đầu cách một bước. */
     private int restartsAtBegin;
+    /** Thời điểm bắt đầu chờ re-INVITE đang Updating trong lúc đổi mức (-1 nếu không chờ). */
+    private long updatingSince = -1;
+    /** Đã ghi log kẹt Updating cho lần chờ hiện tại (tránh ghi lặp). */
+    private boolean updatingStuckLogged;
+    /** Đã ghi log kẹt Updating trong cách một bước (tránh ghi lặp). */
+    private boolean oneStepStuckLogged;
+    /** Ngưỡng (ms) ghi log khi re-INVITE kẹt ở Updating; chỉ ghi, không đổi hành vi trừ khi đang chờ. */
+    private static final long UPDATING_STUCK_MS = 3_000;
+    /** Nhịp thử lại khi re-INVITE trước còn đang Updating (không gửi lệnh mới chồng lên). */
+    private static final long UPDATING_POLL_MS = 500;
     /** Luồng sắp khởi động lại do chính máy đổi mức: khung khóa đầu dùng mốc ngắn. */
     private boolean selfRestart;
     /** Thời điểm luồng vừa khởi động lại do đổi mức (-1 nếu chưa có); trong khoảng grace không tính đứng hình. */
@@ -1637,6 +1653,7 @@ final class CallSession {
         VideoQuality.Level origin = qualityLevel;
         selfRestart = true;
         VideoQuality.LevelChange.Action first;
+        oneStepStuckLogged = false;
         if (oneStepBroken) {
             first = levelChange.begin(origin, next, now);
         } else {
@@ -1698,6 +1715,16 @@ final class CallSession {
         VideoQuality.OneStep verdict = VideoQuality.oneStepVerdict(elapsed, SdkVideoLog.listenerActive(),
                 restartSeen, sizeOk, running);
         if (verdict == VideoQuality.OneStep.WAIT) return false;
+        // Re-INVITE còn đang Updating: chưa kết luận, chờ SDK xong (nhịp oneStepPoll vẫn chạy), không dự phòng chồng lên.
+        if (verdict == VideoQuality.OneStep.FALLBACK && active != null
+                && active.getState() == Call.State.Updating) {
+            if (!oneStepStuckLogged) {
+                oneStepStuckLogged = true;
+                Log.w("CallGiaDinh", "VIDEO_LEVEL_WAIT call=" + (wakeId == null ? "-" : wakeId)
+                        + " state=Updating stage=ONESTEP elapsedMs=" + elapsed);
+            }
+            return false;
+        }
         String id = wakeId == null ? "-" : wakeId;
         String size = tx[0] + "x" + tx[1];
         CallParams current = active == null ? null : active.getCurrentParams();
@@ -1714,7 +1741,9 @@ final class CallSession {
         oneStepBroken = true;
         Log.i("CallGiaDinh", "VIDEO_LEVEL_ONESTEP call=" + id + " result=fallback elapsedMs=" + elapsed
                 + " size=" + size + " fps=" + fps + " restart=" + restartSeen + " target=" + target.name());
-        scheduleLevelAction(levelChange.abandonOneStep(now), networkUnmetered());
+        // Dự phòng không phải là thất bại của một lệnh: chỉ cần khoảng cách giữa hai re-INVITE (LEVEL_STEP_GAP_MS),
+        // không dùng độ trễ ngẫu nhiên 3–4 giây của thử lại.
+        scheduleLevelActionAfter(levelChange.abandonOneStep(now), networkUnmetered(), VideoRecovery.LEVEL_STEP_GAP_MS);
         return false;
     }
 
@@ -1728,6 +1757,15 @@ final class CallSession {
      * tiếp theo từ máy trạng thái và thử lại sau độ trễ ngẫu nhiên (không gọi liền trong vòng lặp).
      */
     private void executeLevelAction(VideoQuality.LevelChange.Action action, boolean unmetered) {
+        // Re-INVITE trước còn đang Updating: không gửi lệnh mới chồng lên, chờ SDK xong rồi mới thử lại.
+        if (active != null && active.getState() == Call.State.Updating
+                && (action == VideoQuality.LevelChange.Action.SEND_RECV_ONLY
+                || action == VideoQuality.LevelChange.Action.APPLY_AND_SEND)) {
+            deferForUpdating(action);
+            return;
+        }
+        updatingSince = -1;
+        updatingStuckLogged = false;
         if (action == VideoQuality.LevelChange.Action.SEND_RECV_ONLY) {
             if (!sendStep(false, unmetered)) failLevelStep(unmetered);
         } else if (action == VideoQuality.LevelChange.Action.APPLY_AND_SEND) {
@@ -1739,6 +1777,26 @@ final class CallSession {
         }
     }
 
+    /**
+     * Re-INVITE trước đang Updating: ghi log một lần nếu kẹt quá {@link #UPDATING_STUCK_MS}, rồi thử lại sau
+     * {@link #UPDATING_POLL_MS}. Không gửi gì mới; Linphone sẽ kết thúc giao dịch (quá hạn SIP) bằng Error, lúc đó máy
+     * trạng thái tự xử lý qua failLevelStep.
+     */
+    private void deferForUpdating(VideoQuality.LevelChange.Action action) {
+        long now = SystemClock.elapsedRealtime();
+        if (updatingSince < 0) updatingSince = now;
+        long waited = now - updatingSince;
+        if (waited >= UPDATING_STUCK_MS && !updatingStuckLogged) {
+            updatingStuckLogged = true;
+            Log.w("CallGiaDinh", "VIDEO_LEVEL_WAIT call=" + (wakeId == null ? "-" : wakeId)
+                    + " state=Updating waitedMs=" + waited + " action=" + action.name());
+        }
+        pendingAction = action;
+        levelRetryPending = true;
+        handler.removeCallbacks(levelRetry);
+        handler.postDelayed(levelRetry, UPDATING_POLL_MS);
+    }
+
     /** Một bước lỗi hoặc quá hạn: lấy bước kế tiếp và lên lịch thử lại sau 0,5–1,5 giây. */
     private void failLevelStep(boolean unmetered) {
         if (!levelChange.active()) return;
@@ -1747,6 +1805,11 @@ final class CallSession {
 
     /** Lên lịch bước kế tiếp đã được máy trạng thái chọn (thử lại sau độ trễ ngẫu nhiên), hoặc kết thúc ngay. */
     private void scheduleLevelAction(VideoQuality.LevelChange.Action next, boolean unmetered) {
+        scheduleLevelActionAfter(next, unmetered, VideoQuality.retryDelayMs(RETRY_RANDOM.nextInt()));
+    }
+
+    /** Như {@link #scheduleLevelAction} nhưng với độ trễ cho trước (ms). */
+    private void scheduleLevelActionAfter(VideoQuality.LevelChange.Action next, boolean unmetered, long delayMs) {
         if (next == VideoQuality.LevelChange.Action.DONE || next == VideoQuality.LevelChange.Action.GIVE_UP) {
             finishLevelChange(next, unmetered);
             return;
@@ -1755,7 +1818,7 @@ final class CallSession {
         pendingAction = next;
         levelRetryPending = true;
         handler.removeCallbacks(levelRetry);
-        handler.postDelayed(levelRetry, VideoQuality.retryDelayMs(RETRY_RANDOM.nextInt()));
+        handler.postDelayed(levelRetry, delayMs);
     }
 
     /** Huỷ đổi mức giữa chừng và bỏ lịch thử lại đang chờ. */
@@ -1815,7 +1878,13 @@ final class CallSession {
             restartsAtBegin = SdkVideoLog.displayRestarts();
         }
         // Chỉ đổi preview/camera khi update() đã được chấp nhận. Bị từ chối thì giữ nguyên hình đang gửi.
-        if (active.update(params) != 0) return false;
+        int rc = active.update(params);
+        if (rc != 0) {
+            // Ghi mã trả về khác 0 của update() để phân biệt: lệnh bị từ chối ngay, hay đã gửi nhưng không có phản hồi.
+            Log.w("CallGiaDinh", "VIDEO_LEVEL_UPDATE_REJECTED call=" + (wakeId == null ? "-" : wakeId)
+                    + " send=" + send + " rc=" + rc);
+            return false;
+        }
         bindPreview(send && wantCamera);
         videoUpdating = true;
         return true;

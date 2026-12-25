@@ -76,7 +76,6 @@ final class SdkVideoLog {
         };
     }
 
-    /** Số lần SDK đã báo khởi động lại luồng do đổi kiểu hiển thị. Dùng để so trước/sau một re-INVITE. */
     /** Thời điểm (elapsedRealtime) SDK gửi yêu cầu khung khóa gần nhất, -1 nếu chưa có. */
     static long lastVfuAt() {
         return lastVfuAt;
@@ -86,6 +85,7 @@ final class SdkVideoLog {
         return vfuSent.get();
     }
 
+    /** Số lần SDK đã báo khởi động lại luồng do đổi kiểu hiển thị. Dùng để so trước/sau một re-INVITE. */
     static int displayRestarts() {
         return displayRestarts.get();
     }
@@ -135,6 +135,9 @@ final class SdkVideoLog {
         if (message == null) return null;
         String lower = message.toLowerCase(Locale.ROOT);
         if (message.contains("Display mode changed")) return DISPLAY_RESTART;
+        // Quyết định khi re-INVITE về luồng: giữ nguyên (không khởi động lại) hay đổi mô tả SDP (có khởi động lại).
+        if (message.contains("Stream updated, no need to restart")) return "RENDER_UNCHANGED";
+        if (message.contains("stream description has changed")) return "SDP_CHANGED";
         if (message.contains("Got RTCP FIR")) return "FIR_RX";
         if (message.contains("Ignoring RTCP FIR")) return "FIR_IGNORED";
         if (message.contains("Got RTCP PLI")) return "PLI_RX";

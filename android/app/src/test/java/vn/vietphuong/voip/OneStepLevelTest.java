@@ -194,4 +194,10 @@ public class OneStepLevelTest {
         assertEquals(SdkVideoLog.DISPLAY_RESTART,
                 SdkVideoLog.classify("Display mode changed.. Stopping current stream (0x1)"));
     }
+    @Test
+    public void duPhongCachMotBuocChiCachMotKhoangNgan() {
+        // Dự phòng sau một bước không phải thất bại của lệnh: khoảng cách phải nhỏ hơn độ trễ thử lại ngẫu nhiên.
+        assertTrue(VideoRecovery.LEVEL_STEP_GAP_MS < VideoQuality.retryDelayMs(0));
+    }
+
 }
