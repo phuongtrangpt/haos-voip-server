@@ -6,7 +6,7 @@ Ghi ngày 25/12/2026, khi đóng đợt gọi video. Đọc tệp này trước 
 
 | Phần | Phiên bản | Ghi chú |
 |---|---|---|
-| Tổng đài `voip_server` | 0.2.4 | Asterisk 22.9.0 với `res_rtp_asterisk.so` dựng lại từ bản vá |
+| Tổng đài `voip_server` | 0.2.5 | Asterisk 22.9.0 với `res_rtp_asterisk.so` dựng lại từ bản vá |
 | Danh bạ `family_directory` | 0.3.0 | Không đổi trong đợt này |
 | Ứng dụng Android | 0.2.0 (1176) | Linphone SDK 5.4.100, Android 12 trở lên |
 
@@ -62,6 +62,7 @@ Trình tự bình thường ở máy nhận: `PUSH_RECEIVED` → `SIP_REGISTERED
 - Đừng thêm lại `Ringing()` trong `push_route()`: máy gọi sẽ nghe chuông dù máy kia chưa thức dậy.
 - Chú thích trong tệp cấu hình sinh ra dùng `;`, không dùng `#`.
 - Tổng đài không chuyển RTCP phản hồi giữa hai máy, nên chất lượng video dựa vào tin "trần" do máy nhận gửi (PLAN mục "Chất lượng hình tự điều chỉnh").
+- Từ 0.2.5, bản vá cho học lại nguồn RTP khi không có RTP hợp lệ trong 2 giây. Bước này chạy trước khi giải mã SRTP, nên lúc một máy im tiếng quá 2 giây, gói giả gửi đúng cổng có thể làm gián đoạn luồng. Chế độ Internet: không nghe được, không chèn được vì có SRTP. Chế độ LAN không mã hóa: thiết bị trong LAN có thể chiếm luồng lúc đó. Chấp nhận có chủ ý; muốn siết thì chuyển bước học lại sau khi giải mã.
 - Hạn chế đã biết của bản vá: với máy chỉ xem hình, gói STUN giả gửi đúng cổng có thể làm luồng chuyển hướng. Nội dung vẫn được SRTP mã hóa khi dùng chế độ Internet.
 
 ## Mức chất lượng video
@@ -97,6 +98,7 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 ## Chưa kiểm chứng hoặc còn mở
 
 - Đổi mạng giữa cuộc gọi video: bản 1176 bị đứng hình khoảng 30 giây và camera bên kia tự tắt; bản sau 1176 đã sửa nhưng chưa thử lại trên máy thật.
+- Wi-Fi sang 4G giữa cuộc gọi với tổng đài 0.2.5: đạt trong kiểm thử tự động, chưa thử trên máy thật.
 - Mức data 4G thực tế sau khi tự hạ xuống 320x240.
 - Từ chối rồi gọi lại ngay.
 - Máy lẻ 106 (Redmi Note 8 Pro, MIUI) hay "Không khả dụng": Push được chấp nhận nhưng không thấy máy đăng ký. Nghi MIUI chặn chạy nền. Cần cầm máy để bật Tự khởi động, bỏ giới hạn pin rồi xem log.

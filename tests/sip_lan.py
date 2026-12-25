@@ -1228,6 +1228,249 @@ def verify_nat_stun(caller, callee):
     print("PASS: NAT: học địa chỉ từ STUN, khôi phục sau re-INVITE, STUN giả không cướp luồng đang chạy", flush=True)
 
 
+# Đổi nguồn RTP (v0.2.5, Wi-Fi <-> 4G): SDP giữ nguyên địa chỉ, nguồn RTP thật đổi cổng.
+# Asterisk phải học lại nguồn mới khi luồng cũ đã im quá 2 giây, và không được để gói giả cướp luồng đang chạy.
+RECOVER_LIMIT_S = 5
+
+
+def audio_sdp_on(phone, port, direction="sendrecv"):
+    """SDP audio PCMA với cổng tùy chọn (dùng khi cần giữ nguyên cổng nhưng đổi nguồn gửi)."""
+    lines = [
+        "v=0", f"o=- 1 {next(SDP_VERSION)} IN IP4 {CLIENT_IP}", "s=LAN test", f"c=IN IP4 {CLIENT_IP}", "t=0 0",
+        f"m=audio {port} RTP/AVP 8", "a=rtpmap:8 PCMA/8000", "a=ptime:20", f"a={direction}",
+    ]
+    return "\r\n".join([*lines, ""])
+
+
+def media_sock(phone, kind):
+    return phone.media if kind == "audio" else phone.video
+
+
+def media_offer(phone, sock, kind, pt):
+    if kind == "audio":
+        return audio_sdp_on(phone, sock.getsockname()[1])
+    return codec_video_sdp(phone, sock.getsockname()[1], "sendrecv", [(pt, "VP8/90000", None)])
+
+
+def media_endpoint(sdp, kind):
+    """Cổng tổng đài dành cho chân có SDP này (address, port)."""
+    return media_peer(sdp) if kind == "audio" else video_peer(sdp)[0]
+
+
+def media_pt(sdp, kind):
+    return 8 if kind == "audio" else video_pt(sdp, "VP8")
+
+
+def pump(sock, target, pt, mark, stop, size, step):
+    """Gửi RTP giả đều đặn tới target cho tới khi stop được đặt; marker byte nhận dạng nguồn gửi."""
+    seq = 0
+    while not stop.is_set():
+        seq += 1
+        sock.sendto(struct.pack("!BBHII", 0x80, pt, seq & 0xFFFF, (seq * step) & 0xFFFFFFFF, 0x500 + mark)
+                    + bytes([0x40 + mark]) * size, target)
+        stop.wait(0.02)
+
+
+def collect(sock, seconds, start):
+    """Đếm gói RTP theo marker: {marker: [thời điểm tương đối]}; mọi PT đều được ghi, lọc ở chỗ gọi."""
+    got = {}
+    sock.settimeout(0.05)
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            data = sock.recvfrom(2048)[0]
+        except socket.timeout:
+            continue
+        if len(data) > 12 and data[0] & 0xC0 == 0x80:
+            got.setdefault(data[12] - 0x40, []).append((data[1] & 0x7F, time.monotonic() - start))
+    sock.settimeout(8)
+    return got
+
+
+def run_flow(sender_sock, target, pt, mark, receiver_sock, pt_recv, seconds, kind, extra=None):
+    """Bơm RTP từ sender_sock và đếm gói đúng PT/marker ở receiver_sock. Trả về danh sách thời điểm nhận."""
+    stop = threading.Event()
+    step = 160 if kind == "audio" else 3000
+    size = 160 if kind == "audio" else 600
+    start = time.monotonic()
+    worker = threading.Thread(target=pump, args=(sender_sock, target, pt, mark, stop, size, step), daemon=True)
+    worker.start()
+    try:
+        got = collect(receiver_sock, seconds, start)
+    finally:
+        stop.set()
+        worker.join()
+    if extra:
+        extra(got)
+    return [t for pt_seen, t in got.get(mark, []) if pt_seen == pt_recv]
+
+
+def reinvite_media(call, kind, offer, forward=False):
+    """Re-INVITE của A. forward=True (lần thương lượng đầu của video): chuyển tiếp cho B.
+    Còn lại, khi SDP không đổi, tổng đài tự trả lời 200 (đã biết) và không chuyển cho B;
+    lấy SDP từ 200 OK đó. Trả về (SDP bên nhận thấy hoặc None, SDP A nhận)."""
+    if kind == "video" and forward:
+        return dialog_reinvite(call, "A", offer, lambda o: media_offer(call.callee, call.callee.video, kind,
+                                                                       media_pt(o, kind)))
+    cseq = invite_in_dialog(call.caller, call.a_contact, call.caller.identity, call.a_to, call.call_id,
+                            call.cseq["A"] + 1, offer)
+    call.cseq["A"] = cseq
+    status, headers, answer, _ = call.caller.response(call.call_id, f"{cseq} INVITE")
+    assert status.startswith("SIP/2.0 200"), status
+    remote = re.search(r"<([^>]+)>", header(headers, "contact"))[1]
+    send_in_dialog(call.caller, "ACK", remote, call.caller.identity, header(headers, "to"), call.call_id, cseq, [], "")
+    return None, answer
+
+
+def verify_source_change(caller, callee, kind):
+    """Wi-Fi -> 4G: A đổi cổng nguồn RTP, re-INVITE giữ nguyên SDP. Kiểm: phục hồi, đổi qua lại, chống gói giả."""
+    call = establish(caller, callee)
+    first = media_sock(caller, kind)
+    second = udp_socket()  # nguồn mới của A (cổng khác, IP cùng máy kiểm thử)
+    if kind == "video":
+        for phone in (caller, callee):
+            phone.video.close()
+            phone.video = udp_socket()
+        first = caller.video
+    pt_a = 8 if kind == "audio" else 96
+    seen, answer = reinvite_media(call, kind, media_offer(caller, first, kind, pt_a), forward=True)
+    target = media_endpoint(answer, kind)
+    pt_recv = media_pt(seen, kind) if seen else 8
+    got = run_flow(first, target, pt_a, 1, media_sock(callee, kind), pt_recv, 1.5, kind)
+    print(f"  [{kind}] nguồn cũ đang chạy: {len(got)}/{int(1.5 * 50)} gói tới B", flush=True)
+    assert len(got) >= 30, f"{kind}: luồng nền không chạy ({len(got)} gói)"
+
+    # 1. Đổi nguồn sang socket mới, SDP vẫn cổng cũ: phải phục hồi trong RECOVER_LIMIT_S giây.
+    time.sleep(2.5)  # luồng cũ im hơn 2 giây (đúng tình huống Wi-Fi tắt)
+    reinvite_media(call, kind, media_offer(caller, first, kind, pt_a))
+    got = run_flow(second, target, pt_a, 2, media_sock(callee, kind), pt_recv, 12, kind)
+    recovered = got[0] if got else None
+    print(f"  [{kind}] đổi nguồn (SDP giữ nguyên): phục hồi sau {recovered:.2f} giây, {len(got)} gói" if got
+          else f"  [{kind}] đổi nguồn (SDP giữ nguyên): KHÔNG phục hồi trong 12 giây (0 gói)", flush=True)
+    assert got and recovered < RECOVER_LIMIT_S, f"{kind}: sau đổi nguồn không có hai chiều (0 gói trong 12 giây)"
+
+    # 2. Đổi ngược về nguồn cũ (Wi-Fi trở lại).
+    time.sleep(2.5)
+    reinvite_media(call, kind, media_offer(caller, first, kind, pt_a))
+    got = run_flow(first, target, pt_a, 3, media_sock(callee, kind), pt_recv, 12, kind)
+    assert got and got[0] < RECOVER_LIMIT_S, f"{kind}: đổi ngược về nguồn cũ không phục hồi"
+    print(f"  [{kind}] đổi ngược: phục hồi sau {got[0]:.2f} giây", flush=True)
+
+    # 3. Đang chạy từ nguồn thật, gói giả từ socket khác không được cướp luồng.
+    attacker = udp_socket()
+    real_stop = threading.Event()
+    real = threading.Thread(target=pump, args=(first, target, pt_a, 4, real_stop, 160 if kind == "audio" else 600,
+                                               160 if kind == "audio" else 3000), daemon=True)
+    real.start()
+    time.sleep(0.3)
+    attack_stop = threading.Event()
+    attack = threading.Thread(target=pump, args=(attacker, target, pt_a, 5, attack_stop,
+                                                 160 if kind == "audio" else 600, 160 if kind == "audio" else 3000),
+                              daemon=True)
+    attack.start()
+    seen_marks = collect(media_sock(callee, kind), 3, time.monotonic())
+    attack_stop.set(); real_stop.set(); attack.join(); real.join()
+    real_n = len([1 for pt_seen, _ in seen_marks.get(4, []) if pt_seen == pt_recv])
+    fake_n = len([1 for pt_seen, _ in seen_marks.get(5, []) if pt_seen == pt_recv])
+    print(f"  [{kind}] gói giả chen vào khi luồng đang chạy: B nhận thật {real_n}, giả {fake_n}", flush=True)
+    assert fake_n == 0, f"{kind}: gói giả cướp luồng đang chạy ({fake_n} gói)"
+    assert real_n >= 60, f"{kind}: luồng thật bị gián đoạn ({real_n} gói)"
+    end_call(call)
+    attacker.close()
+    print(f"PASS: {kind}: đổi nguồn giữ SDP phục hồi, đổi ngược phục hồi, gói giả không cướp luồng đang chạy",
+          flush=True)
+
+
+def paired_udp():
+    """Socket RTP (cổng p) và RTCP (cổng p+1) theo quy ước RFC 3550; tổng đài dùng p+1 khi không có rtcp-mux."""
+    while True:
+        rtp = udp_socket()
+        rtcp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            rtcp.bind((CLIENT_IP, rtp.getsockname()[1] + 1))
+        except OSError:
+            rtp.close()
+            rtcp.close()
+            continue
+        rtcp.settimeout(8)
+        return rtp, rtcp
+
+
+def rtcp_pli(sender_ssrc, media_ssrc):
+    """RTCP PSFB PLI (PT 206, FMT 1): yêu cầu khung khóa."""
+    return struct.pack("!BBHII", 0x81, 206, 2, sender_ssrc, media_ssrc)
+
+
+def rtcp_fir(sender_ssrc, target_ssrc, seq):
+    """RTCP FIR (PT 206, FMT 4, RFC 5104): yêu cầu khung khóa, có một mục FCI."""
+    return struct.pack("!BBHIIII", 0x84, 206, 4, sender_ssrc, 0, target_ssrc, seq << 24)
+
+
+def collect_rtcp(sock, seconds):
+    """Đếm gói RTCP nhận được trong seconds giây: danh sách (PT, FMT) của mỗi gói."""
+    got = []
+    sock.settimeout(0.05)
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            data = sock.recvfrom(2048)[0]
+        except socket.timeout:
+            continue
+        if len(data) >= 4 and data[0] >> 6 == 2:
+            got.append((data[1], data[0] & 0x1F))
+    sock.settimeout(8)
+    return got
+
+
+KEYFRAME_SECONDS = 2
+PSFB_PT, FMT_PLI, FMT_FIR = 206, 1, 4
+
+
+def verify_keyframe_request(caller, callee):
+    """Yêu cầu khung khóa qua tổng đài (H.264, không SRTP): SIP INFO picture_fast_update, RTCP PLI và FIR.
+
+    Đo: tổng đài trả mã gì cho INFO; máy kia có nhận INFO hay RTCP FIR; PLI/FIR từ một máy có tới máy kia không.
+    """
+    call = establish(caller, callee)
+    caller.video, caller_rtcp = paired_udp()
+    callee.video, callee_rtcp = paired_udp()
+    offer = codec_video_sdp(caller, caller.video.getsockname()[1], "sendrecv", [(101, "H264/90000", H264_FMTP)])
+    seen, answer = dialog_reinvite(call, "A", offer, h264_answer(callee, "sendrecv"))
+    to_a, to_b = video_peer(answer)[0], video_peer(seen)[0]   # cổng RTP tổng đài dành cho A và B
+    pt_a, pt_b = video_pt(answer, "H264"), video_pt(seen, "H264")
+    # Hai chiều phải có hình trước: tổng đài chỉ gửi RTCP tới một máy khi đã học SSRC của máy đó từ RTP
+    # (res_rtp_asterisk.c, rtp_write_rtcp_fir bỏ qua khi themssrc chưa hợp lệ). SSRC: A = 0x101, B = 0x102.
+    good_a = measure_video(caller, callee, to_a, pt_a, pt_b, 1)
+    good_b = measure_video(callee, caller, to_b, pt_b, pt_a, 2)
+    print(f"  [khung khóa] H.264 có hình trước khi yêu cầu: A->B {good_a}/40, B->A {good_b}/40", flush=True)
+    assert good_a >= MIN_VIDEO_PACKETS and good_b >= MIN_VIDEO_PACKETS, "chưa có hình hai chiều trước khi đo"
+    ssrc_a, ssrc_b = 0x101, 0x102
+
+    # 1. SIP INFO picture_fast_update từ A (máy nhận hình của B).
+    body = ('<?xml version="1.0" encoding="utf-8" ?><media_control><vc_primitive><to_encoder>'
+            '<picture_fast_update/></to_encoder></vc_primitive></media_control>')
+    cseq = call.cseq["A"] + 1
+    call.cseq["A"] = cseq
+    send_in_dialog(caller, "INFO", call.a_contact, caller.identity, call.a_to, call.call_id, cseq,
+                   ["Content-Type: application/media_control+xml"], body)
+    status, _, _, _ = caller.response(call.call_id, f"{cseq} INFO")
+    info_at_b = wait_for(callee, lambda first, _: first.startswith("INFO "), 1)
+    rtcp_at_b = collect_rtcp(callee_rtcp, KEYFRAME_SECONDS)
+    print(f"  [INFO A] tổng đài trả: {status}; B nhận INFO: {info_at_b is not None}; "
+          f"RTCP tới B: {sorted(set(rtcp_at_b))}", flush=True)
+
+    # 2. RTCP PLI từ B gửi tới cổng RTCP của tổng đài dành cho B (tổng đài phải chuyển cho A).
+    callee_rtcp.sendto(rtcp_pli(ssrc_b, ssrc_a), (to_b[0], to_b[1] + 1))
+    rtcp_at_a = collect_rtcp(caller_rtcp, KEYFRAME_SECONDS)
+    print(f"  [PLI B] RTCP tới A: {sorted(set(rtcp_at_a))}", flush=True)
+
+    # 3. RTCP FIR từ B, cùng đường tới A.
+    callee_rtcp.sendto(rtcp_fir(ssrc_b, ssrc_a, 1), (to_b[0], to_b[1] + 1))
+    rtcp_at_a = collect_rtcp(caller_rtcp, KEYFRAME_SECONDS)
+    print(f"  [FIR B] RTCP tới A: {sorted(set(rtcp_at_a))}", flush=True)
+    end_call(call)
+
+
 def verify_message(caller, callee):
     """Tin trong hội thoại sau khi đã nâng video; bên nhận từ chối 415 thì cuộc gọi vẫn sống."""
     call = establish(caller, callee)
@@ -1310,6 +1553,9 @@ def main():
         verify_message(caller, callee)
         verify_h264(caller, callee)
         verify_nat_stun(caller, callee)
+        verify_source_change(caller, callee, "audio")
+        verify_source_change(caller, callee, "video")
+        verify_keyframe_request(caller, callee)
         legacy_offer_probe(caller, callee)
     hassio_check.wait_states(n101="idle", n102="idle")
     call(callee, caller, decline=True)

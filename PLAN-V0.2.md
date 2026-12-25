@@ -439,4 +439,6 @@ Người dùng xác nhận đạt với tổng đài 0.2.4 và ứng dụng 1176
 - Đang dở, **chưa commit, chưa rà**: bản vá, `tests/sip_lan.py`, phiên bản 0.2.5. Kiểm thử thoại báo phục hồi 0,10 giây và chặn được nguồn giả; kiểm thử video còn hỏng vì SIP timeout ở re-INVITE đổi nguồn (re-INVITE có SDP không đổi được tổng đài tự trả lời, không tới máy B).
 - Đã xong, **chưa commit**: `voip_server/fetch-verified.sh`, Dockerfile và `test_config.py` (tải mã nguồn tự thử lại khi GitHub trả 503; CI ARM đã hỏng hai lần vì lỗi này).
 
-Làm tiếp: sửa kiểm thử video, chạy lại kiểm thử NAT STUN, unittest, `test-container.sh` (mặc định, PUSH, STALE), rà diff, commit và đẩy. Sau khi người dùng cập nhật add-on thì thử lại Wi-Fi → 4G trên máy thật.
+**Cập nhật 25/12 tối:** kiểm thử đổi nguồn thoại và video đều đạt (phục hồi 0,10 giây); bỏ khối học lại thì kiểm thử thoại hỏng đúng chỗ. Lỗi SIP timeout cũ không tái hiện. Hai lần thiếu gói ngẫu nhiên được đo lặp lại: 42/42 lượt video và 28/28 lượt thoại đạt. Còn lại: thử trên máy thật.
+
+Kế hoạch lúc tạm dừng: sửa kiểm thử video, chạy lại kiểm thử NAT STUN, unittest, `test-container.sh` (mặc định, PUSH, STALE), rà diff, commit và đẩy. Sau khi người dùng cập nhật add-on thì thử lại Wi-Fi → 4G trên máy thật.

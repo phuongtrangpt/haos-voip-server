@@ -5,14 +5,20 @@ ARG BUILD_FROM=alpine:3.24
 FROM ${BUILD_FROM} AS opus
 RUN apk add --no-cache asterisk-dev gcc musl-dev opus-dev util-linux-dev
 WORKDIR /src
+# Tải có thử lại và kiểm SHA-256 ghim (xem fetch-verified.sh); nguồn dự phòng là tarball đúng tag/commit.
+COPY --chmod=755 fetch-verified.sh /usr/local/bin/fetch-verified
+RUN sed -i 's/\r$//' /usr/local/bin/fetch-verified
 RUN set -eu; \
     ast=https://raw.githubusercontent.com/asterisk/asterisk/22.9.0; \
     traud=https://raw.githubusercontent.com/traud/asterisk-opus/a959f072d3f364be983dd27e6e250b038aaef747/codecs; \
-    wget -q "$ast/res/res_format_attr_opus.c" "$traud/codec_opus_open_source.c" "$traud/ex_opus.h"; \
-    printf '%s  %s\n' \
-        1a9b13f3c181e9409faa21592cf9be5858a9aee1cd3369c448ae9aff8cce24f3 res_format_attr_opus.c \
-        b35e8917fb42cb371e8ef37a45a46aca3988130ebc38b7b8c0ff533d65756bba codec_opus_open_source.c \
-        4cfd088a445233ae0c9b7d823d7918dd2561cbaf7e2f458d5f4c552fe8f504f3 ex_opus.h | sha256sum -c -; \
+    fa=https://codeload.github.com/asterisk/asterisk/tar.gz/refs/tags/22.9.0; \
+    fb=https://codeload.github.com/traud/asterisk-opus/tar.gz/a959f072d3f364be983dd27e6e250b038aaef747; \
+    fetch-verified res_format_attr_opus.c 1a9b13f3c181e9409faa21592cf9be5858a9aee1cd3369c448ae9aff8cce24f3 \
+        "$ast/res/res_format_attr_opus.c" "$fa#asterisk-22.9.0/res/res_format_attr_opus.c"; \
+    fetch-verified codec_opus_open_source.c b35e8917fb42cb371e8ef37a45a46aca3988130ebc38b7b8c0ff533d65756bba \
+        "$traud/codec_opus_open_source.c" "$fb#asterisk-opus-a959f072d3f364be983dd27e6e250b038aaef747/codecs/codec_opus_open_source.c"; \
+    fetch-verified ex_opus.h 4cfd088a445233ae0c9b7d823d7918dd2561cbaf7e2f458d5f4c552fe8f504f3 \
+        "$traud/ex_opus.h" "$fb#asterisk-opus-a959f072d3f364be983dd27e6e250b038aaef747/codecs/ex_opus.h"; \
     sed -i -e 's/\.maxbitrate = CODEC_OPUS_DEFAULT_BITRATE,/.maxbitrate = 24000,/' \
         -e 's/\.fec = CODEC_OPUS_DEFAULT_FEC,/.fec = 1,/' \
         -e 's/\.dtx = CODEC_OPUS_DEFAULT_DTX,/.dtx = 1,/' res_format_attr_opus.c; \
@@ -36,13 +42,17 @@ FROM ${BUILD_FROM} AS rtp
 RUN apk add --no-cache asterisk~22.9.0 asterisk-dev~22.9.0 pjproject-dev openssl-dev gcc musl-dev patch binutils
 WORKDIR /src
 COPY patches/res_rtp_stun_nat.patch /src/
+# Phụ thuộc vào tầng opus để buộc BuildKit đợi: hai tầng không cùng gửi yêu cầu tới GitHub.
+COPY --from=opus /src/codec_opus_open_source.so /tmp/thu-tu-sau-tang-opus
+COPY --chmod=755 fetch-verified.sh /usr/local/bin/fetch-verified
+RUN sed -i 's/\r$//' /usr/local/bin/fetch-verified
 RUN set -eu; \
     apk list -I asterisk asterisk-dev | grep -Eq '^asterisk-22\.9\.0-r[0-9]+ ' \
         && apk list -I asterisk-dev | grep -Eq '^asterisk-dev-22\.9\.0-r[0-9]+ ' \
         || { echo "Gói asterisk/asterisk-dev không phải 22.9.0: $(apk list -I asterisk asterisk-dev)" >&2; exit 1; }; \
     ast=https://raw.githubusercontent.com/asterisk/asterisk/22.9.0; \
-    wget -q "$ast/res/res_rtp_asterisk.c"; \
-    printf '%s  %s\n' c6326f68f80d3f66f22635ceb85da4b6ba4f13f41f4eff4647b541e7f3b7b461 res_rtp_asterisk.c | sha256sum -c -; \
+    fetch-verified res_rtp_asterisk.c c6326f68f80d3f66f22635ceb85da4b6ba4f13f41f4eff4647b541e7f3b7b461 \
+        "$ast/res/res_rtp_asterisk.c" "https://codeload.github.com/asterisk/asterisk/tar.gz/refs/tags/22.9.0#asterisk-22.9.0/res/res_rtp_asterisk.c"; \
     patch -p1 --forward --fuzz=0 res_rtp_asterisk.c < res_rtp_stun_nat.patch; \
     if gcc -dM -E -x c /dev/null | grep -q '#define __BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__'; then \
         endian='-DPJ_IS_LITTLE_ENDIAN=1 -DPJ_IS_BIG_ENDIAN=0'; else endian='-DPJ_IS_LITTLE_ENDIAN=0 -DPJ_IS_BIG_ENDIAN=1'; fi; \
@@ -62,7 +72,8 @@ RUN apk add --no-cache asterisk asterisk-srtp asterisk-opus python3 py3-google-a
     && ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime
 COPY --from=opus /src/res_format_attr_opus.so /src/codec_opus_open_source.so /usr/lib/asterisk/modules/
 COPY --from=rtp /src/res_rtp_asterisk.so /usr/lib/asterisk/modules/res_rtp_asterisk.so
-RUN grep -q 'RTP NAT STUN' /usr/lib/asterisk/modules/res_rtp_asterisk.so
+RUN grep -q 'RTP NAT STUN' /usr/lib/asterisk/modules/res_rtp_asterisk.so \
+ && grep -q 'RTP NAT relearn' /usr/lib/asterisk/modules/res_rtp_asterisk.so
 RUN test -f /usr/lib/asterisk/modules/chan_pjsip.so \
     && test -f /usr/lib/asterisk/modules/res_pjsip_registrar.so \
     && test -f /usr/lib/asterisk/modules/res_srtp.so \

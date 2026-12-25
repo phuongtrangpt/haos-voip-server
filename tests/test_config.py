@@ -127,6 +127,28 @@ class ConfigurationTest(unittest.TestCase):
         for name, content in voip.render(self.options).items():
             self.assertNotIn("\n#", "\n" + content, name)
 
+    def test_downloads_retry_verify_and_fall_back_in_both_stages(self):
+        # Hai tầng tải (opus, rtp) đều qua fetch-verified.sh: thử lại, kiểm SHA-256 ghim, có nguồn dự phòng.
+        dockerfile = (ROOT / "voip_server/Dockerfile").read_text(encoding="utf-8")
+        script = (ROOT / "voip_server/fetch-verified.sh").read_text(encoding="utf-8")
+        self.assertNotIn("wget -q \"$ast", dockerfile)
+        self.assertEqual(dockerfile.count("fetch-verified res_"), 2)
+        self.assertEqual(dockerfile.count("fetch-verified ex_opus.h") + dockerfile.count("fetch-verified codec_opus"), 2)
+        for pin in ("1a9b13f3c181e9409faa21592cf9be5858a9aee1cd3369c448ae9aff8cce24f3",
+                    "b35e8917fb42cb371e8ef37a45a46aca3988130ebc38b7b8c0ff533d65756bba",
+                    "4cfd088a445233ae0c9b7d823d7918dd2561cbaf7e2f458d5f4c552fe8f504f3",
+                    "c6326f68f80d3f66f22635ceb85da4b6ba4f13f41f4eff4647b541e7f3b7b461"):
+            self.assertIn(pin, dockerfile)
+        self.assertIn("codeload.github.com/asterisk/asterisk/tar.gz/refs/tags/22.9.0#", dockerfile)
+        self.assertIn("codeload.github.com/traud/asterisk-opus/tar.gz/a959f072d3f364be983dd27e6e250b038aaef747", dockerfile)
+        self.assertIn("COPY --from=opus /src/codec_opus_open_source.so", dockerfile)  # rtp đợi opus, không dồn yêu cầu
+        self.assertIn("attempts=6", script)
+        self.assertIn("wget -q -T 10", script)
+        self.assertIn('printf \'%s  %s\\n\' "$sha" "$part" | sha256sum -c -', script)
+        self.assertIn('rm -f "$part" "$archive"', script)
+        self.assertIn("exit 1", script)
+        self.assertNotIn("|| true", script)
+
     def test_nat_stun_module_is_pinned_patched_and_version_guarded(self):
         # Bản vá NAT STUN: mã nguồn 22.9.0 ghim SHA-256, bản vá fuzz 0, gói phải đúng 22.9.0, chép vào image cuối.
         dockerfile = (ROOT / "voip_server/Dockerfile").read_text(encoding="utf-8")

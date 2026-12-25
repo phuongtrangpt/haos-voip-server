@@ -16,7 +16,7 @@
  	rtp->rxoctetcount += (res - hdrlen);
  	if (rtp->rxcount == 1) {
  		rtp->seedrxseqno = seqno;
-@@ -8242,6 +8244,34 @@
+@@ -8242,6 +8244,50 @@
  #endif
  
  /*! \pre instance is locked */
@@ -48,10 +48,26 @@
 +	return 1;
 +}
 +
++/*!
++ * \brief Cho phép học lại nguồn RTP khi luồng đã đóng (bản vá 0.2.5, chuyển Wi-Fi <-> 4G).
++ *
++ * Bản gốc chỉ học lại khi SDP đổi địa chỉ, nên re-INVITE giữ nguyên SDP khiến nguồn mới bị bỏ mãi.
++ * Bản vá đưa luồng về giai đoạn LEARN (vẫn phải qua thử thách số thứ tự) khi không có RTP đã xác
++ * thực trong 2 giây. Địa chỉ đang khóa không bị xóa: gói từ nó vẫn được nhận trong LEARN, nên im lặng
++ * hợp lệ (DTX, tắt mic, giữ máy) không làm mất địa chỉ đúng.
++ */
++static int strict_relearn_allowed(const struct ast_rtp *rtp)
++{
++	if (ast_tvzero(rtp->last_valid_rx)) {
++		return 1;
++	}
++	return ast_tvdiff_ms(ast_tvnow(), rtp->last_valid_rx) >= 2000;
++}
++
  static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtcp)
  {
  	struct ast_rtp *rtp = ast_rtp_instance_get_data(instance);
-@@ -8326,9 +8356,18 @@
+@@ -8326,9 +8372,18 @@
  			return &ast_null_frame;
  		}
  		if ((ast_stun_handle_packet(rtp->s, &addr_tmp, read_area, res, NULL, NULL) == AST_STUN_ACCEPT) &&
@@ -71,3 +87,19 @@
  		}
  		return &ast_null_frame;
  	}
+@@ -8362,6 +8417,15 @@
+ 		child = NULL;
+ 	}
+ 
++	/* Bản vá 0.2.5: luồng đã đóng, gói từ nguồn khác và không có RTP đã xác thực trong 2 giây thì học lại */
++	if (rtp->strict_rtp_state == STRICT_RTP_CLOSED
++		&& ast_sockaddr_cmp(&rtp->strict_rtp_address, &addr)
++		&& strict_relearn_allowed(rtp)) {
++		ast_debug_rtp(1, "(%p) RTP %p -- RTP NAT relearn: no authenticated RTP for 2 seconds, qualifying %s\n",
++			instance, rtp, ast_sockaddr_stringify(&addr));
++		rtp_learning_start(rtp);
++	}
++
+ 	/* If strict RTP protection is enabled see if we need to learn the remote address or if we need to drop the packet */
+ 	switch (rtp->strict_rtp_state) {
+ 	case STRICT_RTP_LEARN:

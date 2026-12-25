@@ -1,5 +1,11 @@
 # Lịch sử thay đổi
 
+## VoIP Server 0.2.5: đổi mạng giữa cuộc gọi
+
+- Sửa lỗi mất tiếng và hình cả hai chiều khi đang gọi mà điện thoại chuyển từ Wi-Fi sang 4G. Tổng đài nhận lại luồng từ địa chỉ mới khi địa chỉ cũ đã im 2 giây. Trong kiểm thử tự động, tiếng và hình trở lại sau khoảng 0,1 giây; chưa thử trên điện thoại thật.
+- Việc biên dịch add-on tự thử lại khi GitHub tạm lỗi, vẫn kiểm tra SHA-256 của mã nguồn.
+- Cập nhật add-on lần này lâu hơn bình thường vì phải biên dịch.
+
 ## VoIP Server 0.2.4 và Android 1176: gọi video
 
 Cập nhật theo thứ tự **tổng đài → ứng dụng**.
