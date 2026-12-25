@@ -8,9 +8,9 @@ Ghi ngày 25/12/2026, khi đóng đợt gọi video. Đọc tệp này trước 
 |---|---|---|
 | Tổng đài `voip_server` | 0.2.7 | Asterisk 22.9.0 với `res_rtp_asterisk.so` dựng lại từ bản vá |
 | Danh bạ `family_directory` | 0.3.0 | Không đổi trong đợt này |
-| Ứng dụng Android | 0.2.0 (1176) | Linphone SDK 5.4.100, Android 12 trở lên |
+| Ứng dụng Android | 0.2.0 (1193) | Linphone SDK 5.4.100, Android 12 trở lên |
 
-Mọi máy nên cùng dùng 1176 trở lên. Bản 1175 có lỗi sập. Bản cũ dùng VP8, bản mới chỉ H.264, nên gọi video lẫn hai loại có thể không có hình.
+Mọi máy nên cùng dùng 1193 trở lên. Bản 1175 và 1179 có lỗi sập. Bản cũ dùng VP8, bản mới chỉ H.264, nên gọi video lẫn hai loại có thể không có hình.
 
 ## Gặp lỗi thì xem ở đâu
 
@@ -112,7 +112,9 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 - Cách đọc log để tìm chỗ mất gói: dòng `VIDEO_NET` (mỗi 5 giây) có `lossMine` là mất gói máy này đo trên luồng nhận, `lossChain` là mất gói tổng đài báo về luồng máy này gửi (chặng máy tới tổng đài). Dòng `SDK_VIDEO` cho biết yêu cầu khung khóa có tới bộ mã hóa không (`FIR_RX`, `ENC_REQ`, `ENC_IFRAME`).
 - Android 10 và 11: Bluetooth hỏng thì về loa ngay, không thử lại nhiều lần như Android 12 trở lên.
 - Lịch sử cuộc gọi: cuộc bị máy gọi hủy trong lúc chờ đánh thức có lúc ghi "Chưa kết nối", có lúc "Không trả lời". Chưa xác định nguyên nhân.
-- Đổi mạng giữa cuộc gọi video: bản 1176 bị đứng hình khoảng 30 giây và camera bên kia tự tắt; bản sau 1176 đã sửa nhưng chưa thử lại trên máy thật.
+- Đổi mạng giữa cuộc gọi: đã thử Wi-Fi → 4G → Wi-Fi hai lượt trên máy thật (1192), nối lại sau 4,5–6 giây. Linphone tự gửi re-INVITE sau khi đăng ký Ok; ứng dụng không được gửi re-INVITE trước lúc đó, nếu không cuộc gọi kẹt ở Updating (lỗi của 1191). Xem log `NET_SWITCH`, `NET_RECOVER`, `NET_RECOVERED`, `NET_RECOVER_GIVEUP`. Chưa gặp trường hợp phải bỏ cuộc trên máy thật.
+- `update()` trả `-1` (log `VIDEO_LEVEL_UPDATE_REJECTED`, `VIDEO_UPDATE_REJECTED`): Linphone từ chối ngay, nhiều khả năng vì còn re-INVITE bị 491 đang chờ gửi lại. Ứng dụng thử lại sau 0,7 giây; phần thử lại chưa gặp dịp chạy trên máy thật.
+- Ca `sip_lan.py` "A tắt gửi (recvonly)" từng hỏng một lần trên CI (23/40 gói), chạy lại thì đạt. Chưa rõ nguyên nhân.
 - Wi-Fi sang 4G giữa cuộc gọi với tổng đài 0.2.5 trở lên: đạt trong kiểm thử tự động, chưa thử trên máy thật.
 - Yêu cầu khung khóa với cuộc gọi mã hóa SRTP, với máy sau NAT chỉ gửi STUN, và trên điện thoại thật: chưa đo.
 - Mức data 4G thực tế sau khi tự hạ xuống 320x240.

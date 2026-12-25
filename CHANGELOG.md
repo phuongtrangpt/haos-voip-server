@@ -7,9 +7,12 @@
 - Tăng bộ đệm nhận của luồng tiếng và hình lên 2 MB. Trước đây một khung hình lớn ở 720p làm tràn bộ đệm mặc định, hệ điều hành bỏ gói và hình đứng. Thử phát dồn 300–1000 gói: bản 0.2.6 mất 25–48%, bản này không mất gói nào.
 - Log add-on ghi một dòng `RTP: bộ đệm nhận UDP … thực nhận N byte` ở cuộc gọi đầu tiên.
 
-## Android (sau bản 1178): đứng hình, cửa sổ thu nhỏ và nguồn tiếng
+## Android 1193: đứng hình, đổi mạng, cửa sổ thu nhỏ và nguồn tiếng
 
-Đạt kiểm thử tự động; chưa thử trên điện thoại thật khi phát hành. Lỗi đứng hình sau khi đổi camera hoặc xoay máy **chưa chắc đã hết**: bản này giảm thời gian đứng và ghi số đo để tìm chỗ mất gói.
+Đã thử trên hai điện thoại thật: đổi camera 6 lần không văng và không treo; Wi-Fi → 4G → Wi-Fi giữa cuộc gọi video thì hình tự trở lại sau 4,5–6 giây; tắt màn hình 30 giây rồi máy kia cúp vẫn kết thúc đúng. Với tổng đài 0.2.6, hình 720p vẫn có thể đứng khoảng 10 giây ở đầu cuộc gọi rồi tự hạ mức; cần tổng đài 0.2.7 để hết hẳn nguyên nhân mất gói.
+
+- Đổi Wi-Fi hoặc chuyển qua lại 4G giữa cuộc gọi không còn làm cuộc gọi treo. Không nối lại được thì báo "Mất kết nối, hãy gọi lại" rồi kết thúc.
+- Lệnh bật camera hoặc đổi chất lượng bị từ chối thì tự thử lại, không mất ý muốn bật camera.
 
 - Hình nhận bị đứng sau khi luồng mới bắt đầu thì xin khung hình mới mỗi 2 giây, tối đa 5 lần. Trong lúc đứng, ứng dụng không hạ chất lượng dồn dập như trước.
 - Khung xem trước của mình theo đúng tỉ lệ hình đang gửi và không đè lên ảnh đại diện.
