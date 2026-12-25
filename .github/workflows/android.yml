@@ -125,7 +125,9 @@ jobs:
         with:
           name: Call-Gia-Dinh-signed-firebase
           path: release
-      - name: Publish the tested signed APK as the latest release
+      # Phát hành dạng bản thử (pre-release): ứng dụng chỉ mời cập nhật bản "latest", nên các máy chưa thấy bản này.
+      # Thử trên điện thoại thật xong thì mở cho mọi máy: gh release edit <tag> --prerelease=false --latest
+      - name: Publish the tested signed APK as a pre-release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -138,6 +140,6 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             tag="v$name-build.$code"
           fi
-          gh release create "$tag" "$apk" --target "$GITHUB_SHA" --latest \
+          gh release create "$tag" "$apk" --target "$GITHUB_SHA" --prerelease \
             --title "Call Gia đình Android $name ($code)" \
-            --notes "Bản dựng $code từ nhánh main. Cài đè được lên bản trước; xem CHANGELOG.md."
+            --notes "Bản dựng $code từ nhánh main, chờ thử trên điện thoại thật. Cài đè được lên bản trước; xem CHANGELOG.md."

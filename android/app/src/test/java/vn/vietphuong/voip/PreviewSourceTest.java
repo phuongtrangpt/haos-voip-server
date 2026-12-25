@@ -1,6 +1,8 @@
 package vn.vietphuong.voip;
 
 import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -29,5 +31,24 @@ public class PreviewSourceTest {
     @Test
     public void motChieuBangKhongLaChuaBiet() {
         assertArrayEquals(new int[]{0, 0}, PreviewFit.sourceSize(1280, 0, 0, 0, true));
+    }
+    @Test
+    public void chuaTaoCoreHoacTatCameraThiKhongDatTiLe() {
+        // Core chưa tạo (Log native chưa nạp) hoặc camera tắt: không được gọi setAspectRatio.
+        assertFalse(PreviewFit.shouldSetAspect(false, 720, 1280, 0, 0));
+        assertFalse(PreviewFit.shouldSetAspect(false, 720, 1280, 720, 1280));
+    }
+
+    @Test
+    public void kichThuocNguonKhongHopLeThiKhongDat() {
+        assertFalse(PreviewFit.shouldSetAspect(true, 0, 0, 0, 0));
+        assertFalse(PreviewFit.shouldSetAspect(true, 720, 0, 0, 0));
+    }
+
+    @Test
+    public void chiDatKhiKichThuocDoi() {
+        assertTrue(PreviewFit.shouldSetAspect(true, 720, 1280, 0, 0));
+        assertFalse(PreviewFit.shouldSetAspect(true, 720, 1280, 720, 1280));
+        assertTrue(PreviewFit.shouldSetAspect(true, 1280, 720, 720, 1280));
     }
 }

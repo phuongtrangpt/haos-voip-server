@@ -853,8 +853,19 @@ final class CallSession {
     /** Thời điểm (ms, elapsedRealtime) luồng về StreamsRunning gần nhất; -1 nếu chưa có. */
     private long streamsAt = -1;
 
+    /** Đã có Core và Call còn sống: mới được gọi API native của Linphone (tránh dùng sau khi giải phóng). */
+    private boolean nativeLive() {
+        return !closed && core != null && active != null;
+    }
+
+    /** Đặt tỉ lệ khung xem trước chỉ khi Core đã tạo xong và camera đang bật (tránh gọi Log native quá sớm). */
+    boolean previewAspectReady() {
+        return nativeLive() && cameraOn();
+    }
+
     /** Gửi yêu cầu khung khóa (INFO picture_fast_update khi không có AVPF) và ghi log để đối chiếu. */
     private void requestKeyframe(String kind, int n, float rxFps, float lossVideo) {
+        if (!nativeLive()) return;
         Log.i("CallGiaDinh", "VIDEO_KEYFRAME kind=" + kind + " call=" + (wakeId == null ? "-" : wakeId)
                 + " n=" + n + " rxFps=" + rxFps + " lossVideo=" + lossVideo);
         try {
@@ -922,7 +933,7 @@ final class CallSession {
      * Dùng cho tỉ lệ khung PiP.
      */
     int[] remoteVideoSize() {
-        if (active == null || !videoNegotiated()) return null;
+        if (!nativeLive() || !videoNegotiated()) return null;
         CallParams current = active.getCurrentParams();
         org.linphone.core.VideoDefinition d = current == null ? null : current.getReceivedVideoDefinition();
         if (d == null || d.getWidth() <= 0 || d.getHeight() <= 0) return null;
@@ -934,7 +945,7 @@ final class CallSession {
      * trước: SDK không luôn gọi setAspectRatio nên app tự đặt tỉ lệ theo số này.
      */
     int[] sentVideoSize() {
-        CallParams current = active == null ? null : active.getCurrentParams();
+        CallParams current = nativeLive() ? active.getCurrentParams() : null;
         org.linphone.core.VideoDefinition d = current == null ? null : current.getSentVideoDefinition();
         if (d == null) return new int[]{0, 0};
         return new int[]{d.getWidth(), d.getHeight()};

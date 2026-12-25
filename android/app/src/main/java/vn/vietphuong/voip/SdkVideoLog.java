@@ -38,9 +38,20 @@ final class SdkVideoLog {
     static synchronized void install(Factory factory) {
         if (installed || factory == null) return;
         installed = true;
-        factory.enableLogcatLogs(false);
-        service = factory.getLoggingService();
-        service.addListener(new LoggingServiceListenerStub() {
+        try {
+            factory.enableLogcatLogs(false);
+            service = factory.getLoggingService();
+            service.addListener(newListener());
+        } catch (RuntimeException | LinkageError e) {
+            // Thư viện native chưa sẵn sàng: bỏ qua, không làm hỏng cuộc gọi.
+            service = null;
+            installed = false;
+            Log.w(TAG, "SDK_VIDEO_UNAVAILABLE " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static LoggingServiceListenerStub newListener() {
+        return new LoggingServiceListenerStub() {
             @Override
             public void onLogMessageWritten(LoggingService logService, String domain, LogLevel level, String message) {
                 String tag = classify(message);
@@ -48,27 +59,40 @@ final class SdkVideoLog {
                 String detail = safeDetail(message);
                 Log.i(TAG, "SDK_VIDEO " + tag + " level=" + level + (detail == null ? "" : " msg=" + detail));
             }
-        });
+        };
     }
 
     /** Bật mức Message cho cuộc gọi có hình. Gọi cặp với {@link #release()}. */
     static synchronized void hold() {
         if (service == null) return;
-        if (holds++ == 0) savedMask = service.getLogLevelMask();
-        service.setLogLevel(LogLevel.Message);
+        try {
+            if (holds++ == 0) savedMask = service.getLogLevelMask();
+            service.setLogLevel(LogLevel.Message);
+        } catch (RuntimeException | LinkageError e) {
+            holds = Math.max(0, holds - 1);
+        }
     }
 
     /** Trả lại mức cũ khi không còn cuộc gọi có hình nào giữ. */
     static synchronized void release() {
         if (service == null || holds == 0) return;
-        if (--holds == 0) service.setLogLevelMask(savedMask);
+        try {
+            if (--holds == 0) service.setLogLevelMask(savedMask);
+        } catch (RuntimeException | LinkageError e) {
+            holds = 0;
+        }
     }
 
     /**
      * Gọi sau khi SipRegistrationDiagnostics khôi phục mức cũ: nếu còn cuộc gọi có hình thì giữ lại mức Message.
      */
     static synchronized void keepLevel(LoggingService logService) {
-        if (holds > 0 && logService != null) logService.setLogLevel(LogLevel.Message);
+        if (holds == 0 || logService == null) return;
+        try {
+            logService.setLogLevel(LogLevel.Message);
+        } catch (RuntimeException | LinkageError e) {
+            Log.w(TAG, "SDK_VIDEO_UNAVAILABLE " + e.getClass().getSimpleName());
+        }
     }
 
     /**

@@ -86,6 +86,8 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
     private int[] pipRatio;
     /** Tỉ lệ của lần có hình gần nhất (chỉ ghi khi kích thước hình đã biết); thoại không để lại tỉ lệ ở đây. */
     private int[] pipVideoRatio;
+    /** Phiên đã đặt previewSrcW/H; đổi phiên thì đặt lại tỉ lệ khung xem trước. */
+    private CallSession previewSession;
     /** Chu kỳ kiểm tra tỉ lệ PiP (ms). */
     private static final long PIP_WATCH_MS = 1000;
     private final Runnable pipWatch = this::watchPipRatio;
@@ -508,7 +510,16 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         int[] sent = session == null ? new int[]{0, 0} : session.sentVideoSize();
         int[] level = session == null ? new int[]{0, 0} : session.levelSize();
         int[] src = PreviewFit.sourceSize(sent[0], sent[1], level[0], level[1], windowLandscape);
-        if (src[0] > 0 && src[1] > 0 && (src[0] != previewSrcW || src[1] != previewSrcH)) {
+        // Chỉ đặt tỉ lệ khi Core đã tạo xong và camera đang bật: PreviewTextureView.setAspectRatio gọi Log native của
+        // Linphone, gọi sớm sẽ UnsatisfiedLinkError. Chưa đặt được thì không ghi previewSrc, lần render sau sẽ đặt lại.
+        if (session != previewSession) {
+            // Core hoặc phiên đổi: tỉ lệ đã đặt cho phiên cũ không còn áp dụng.
+            previewSession = session;
+            previewSrcW = 0;
+            previewSrcH = 0;
+        }
+        boolean aspectReady = session != null && session.previewAspectReady();
+        if (PreviewFit.shouldSetAspect(aspectReady, src[0], src[1], previewSrcW, previewSrcH)) {
             previewSrcW = src[0];
             previewSrcH = src[1];
             videoPreview.setAspectRatio(src[0], src[1]);

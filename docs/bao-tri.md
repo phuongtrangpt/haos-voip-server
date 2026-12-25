@@ -97,6 +97,13 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 - Máy đang gửi hình không còn sập khi máy kia bật camera.
 - Máy kia không tới được thì máy gọi không báo đổ chuông giả: đã xem log một cuộc 102 gọi 101 lúc 101 mất Internet.
 
+## Phát hành ứng dụng
+
+- Đẩy `android/**` lên `main` thì GitHub build, kiểm thử, ký và tạo bản thử (pre-release). Ứng dụng chỉ đọc bản "latest" nên các máy chưa được mời cập nhật.
+- Tải APK của bản thử, cài lên điện thoại thật, gọi thử. Đạt thì mở cho mọi máy: `gh release edit <tag> --prerelease=false --latest`.
+- Thu hồi bản lỗi: `gh release edit <tag lỗi> --prerelease --latest=false`, rồi `gh release edit <tag tốt> --latest`. Máy đã cài bản lỗi không tự lùi được, phải chờ bản có số cao hơn.
+- Không gọi lớp của Linphone (kể cả `CaptureTextureView.setAspectRatio`) trước khi Core được tạo: thư viện native chưa nạp sẽ làm ứng dụng văng (`UnsatisfiedLinkError`, bản 1179).
+
 ## Chưa kiểm chứng hoặc còn mở
 
 - Bản sau 1178, cần thử trên máy thật: khung xem trước, cửa sổ thu nhỏ khi bên kia xoay máy (cả hai chiều, và sau khi tắt rồi mở màn hình), chữ trên nút nguồn tiếng, tắt màn hình khi đang gọi rồi cúp máy từ bên kia.

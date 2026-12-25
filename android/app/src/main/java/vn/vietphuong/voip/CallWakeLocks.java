@@ -58,18 +58,30 @@ final class CallWakeLocks {
                 handler.postDelayed(renew, CallLockRules.CPU_RENEW_MS);
             } else if (!cpuWanted && cpuHeld) {
                 handler.removeCallbacks(renew);
-                cpu.release();
+                try {
+                    cpu.release();
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "WAKE_CPU_RELEASE_FAILED " + e.getClass().getSimpleName());
+                }
                 cpuHeld = false;
                 Log.i(TAG, "WAKE_CPU released");
             }
         }
         if (wifi != null) {
             if (wifiWanted && !wifiHeld) {
-                wifi.acquire();
-                wifiHeld = true;
-                Log.i(TAG, "WAKE_WIFI acquired");
+                try {
+                    wifi.acquire();
+                    wifiHeld = true;
+                    Log.i(TAG, "WAKE_WIFI acquired");
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "WAKE_WIFI_FAILED " + e.getClass().getSimpleName());
+                }
             } else if (!wifiWanted && wifiHeld) {
-                wifi.release();
+                try {
+                    wifi.release();
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "WAKE_WIFI_RELEASE_FAILED " + e.getClass().getSimpleName());
+                }
                 wifiHeld = false;
                 Log.i(TAG, "WAKE_WIFI released");
             }

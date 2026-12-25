@@ -55,4 +55,13 @@ final class PreviewFit {
         }
         return new int[]{0, 0};
     }
+
+    /**
+     * Có nên gọi PreviewTextureView.setAspectRatio lúc này: Core đã tạo xong, camera đang bật, kích thước nguồn hợp lệ
+     * và khác lần đặt trước. Thiếu điều kiện nào thì không gọi (setAspectRatio chạm Log native của Linphone).
+     */
+    static boolean shouldSetAspect(boolean previewReady, int srcW, int srcH, int appliedW, int appliedH) {
+        if (!previewReady || srcW <= 0 || srcH <= 0) return false;
+        return srcW != appliedW || srcH != appliedH;
+    }
 }

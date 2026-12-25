@@ -10,6 +10,8 @@
 - Nút nguồn tiếng ghi đúng nguồn đang dùng: Bluetooth, Tai nghe, Loa ngoài hoặc Loa trong.
 - Các nút khi gọi video được căn giữa và cùng một kiểu màu. Biểu tượng mic thể hiện đúng trạng thái.
 - Giữ điện thoại thức trong lúc gọi, kể cả khi tắt màn hình.
+- **Không dùng bản 1179**: bản này văng ngay khi mở màn hình cuộc gọi, đã thu hồi sau khoảng 5 phút. Bản kế tiếp sửa lỗi này.
+- Kiểm thử tự động nay mở màn hình cuộc gọi, xoay máy, ra nền rồi quay lại. Bản mới được phát hành dạng bản thử và chỉ mời các máy cập nhật sau khi đã thử trên điện thoại thật.
 
 ## Android (sau bản 1177): màn hình gọi video và tai nghe
 
