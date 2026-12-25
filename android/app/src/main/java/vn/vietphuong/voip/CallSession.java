@@ -190,9 +190,13 @@ final class CallSession {
     private SharedPreferences cancellations;
     private ConnectivityManager.NetworkCallback networkCallback;
     private Network lastNetwork;
-    private final Runnable reconnect = this::refreshAfterNetworkChange;
-    /** Gộp các thay đổi mạng liên tiếp trước khi đăng ký lại. */
-    private static final long NETWORK_SETTLE_MS = 500;
+    /** Nối lại SIP sau đổi mạng: một bên làm chủ (SDK tự re-INVITE sau Ok), ứng dụng chỉ đăng ký lại có giới hạn. */
+    private final NetRecovery netRecover = new NetRecovery();
+    /** Thời điểm đổi mạng gần nhất (elapsedRealtime), dùng cho log NET_RECOVER. */
+    private long netSwitchedAt = -1;
+    /** Nhịp kiểm tra nối lại sau đổi mạng; chỉ chạy khi {@link NetRecovery#active()}. */
+    private final Runnable netRecoverTick = this::onNetRecoverTick;
+    private static final long NET_RECOVER_TICK_MS = 500;
     private static final long MEDIA_STALL_MS = 6_000;
     private static final long MEDIA_RECOVERY_GAP_MS = 20_000;
     private long mediaPackets;
@@ -505,6 +509,9 @@ final class CallSession {
                         || state == RegistrationState.Failed || state == RegistrationState.Cleared) {
                     sipRegistered = state == RegistrationState.Ok;
                     netDisturbedAt = SystemClock.elapsedRealtime();
+                    netRecover.onRegistration(netDisturbedAt, state == RegistrationState.Ok ? NetRecovery.Reg.OK
+                            : state == RegistrationState.Progress ? NetRecovery.Reg.PROGRESS
+                            : state == RegistrationState.Failed ? NetRecovery.Reg.FAILED : NetRecovery.Reg.CLEARED);
                 }
                 if (ending || completed) return;
                 if (state == RegistrationState.Progress) trace("SIP_REGISTER_PROGRESS");
@@ -856,6 +863,10 @@ final class CallSession {
     private String displayInStream = DISPLAY_A;
     /** Cách một bước đã bị bỏ trong cuộc gọi này (re-INVITE được nhận nhưng luồng không khởi động lại). */
     private boolean oneStepBroken;
+    /** Cuộc gọi kết thúc do mất kết nối không nối lại được (xem endForLostConnection). */
+    private boolean lostConnection;
+    /** Đóng màn hình theo hạn; dùng chung để không đặt hai lịch đóng. */
+    private final Runnable holdClose = this::close;
     /** Số lần SDK báo khởi động lại do đổi kiểu hiển thị, chụp khi bắt đầu cách một bước. */
     private int restartsAtBegin;
     /** Thời điểm bắt đầu chờ re-INVITE đang Updating trong lúc đổi mức (-1 nếu không chờ). */
@@ -2246,15 +2257,9 @@ final class CallSession {
                     network = label;
                     owner.onSessionChanged();
                 }
-                if (!switched) return;
-                // Đổi mạng sẽ có re-INVITE: mốc ổn định mới để không đổi mức ngay sau đó.
-                renegotiatedAt = SystemClock.elapsedRealtime();
-                if (tls) {
-                    handler.removeCallbacks(reconnect);
-                    handler.postDelayed(reconnect, NETWORK_SETTLE_MS);
-                } else if (NetworkStatus.cellularOnly(capabilities) && !completed && !ending) {
-                    // Không gửi SIP/RTP thuần qua di động; chờ Wi-Fi nhà trở lại.
-                    show("Đã rời Wi-Fi nhà. Kết nối lại Wi-Fi để tiếp tục.");
+                if (switched) onNetSwitched(capabilities);
+                if (capabilities != null && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    netRecover.onValidated();
                 }
             }
 
@@ -2262,19 +2267,87 @@ final class CallSession {
                 if (core == null) return;
                 networkLabel = "Mất mạng";
                 network = networkLabel;
+                // Mất mạng giữa lúc đổi mức hoặc re-INVITE video: hủy đổi mức gọn, không để videoUpdating kẹt.
+                // Ý muốn bật camera (wantCamera) được giữ; sau khi nối lại, applyVideo áp dụng theo ý đó.
+                if (levelChange.active() || videoUpdating) {
+                    Log.i("CallGiaDinh", "NET_RECOVER step=cancel_level call=" + (wakeId == null ? "-" : wakeId)
+                            + " stage=" + levelChange.stage().name() + " video=" + videoUpdating);
+                    cancelLevelChange();
+                }
                 owner.onSessionChanged();
             }
         };
         context.getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networkCallback, handler);
     }
 
-    /** Wi-Fi ↔ di động hoặc mất luồng thoại: đăng ký lại và thương lượng lại media. */
+    /** Đổi mạng: ghi nhận, báo giao diện, và bắt đầu vòng nối lại (xem {@link NetRecovery}). */
+    private void onNetSwitched(NetworkCapabilities capabilities) {
+        long now = SystemClock.elapsedRealtime();
+        // Đổi mạng sẽ có re-INVITE: mốc ổn định mới để không đổi mức ngay sau đó.
+        renegotiatedAt = now;
+        netSwitchedAt = now;
+        boolean cellular = NetworkStatus.cellularOnly(capabilities);
+        Log.i("CallGiaDinh", "NET_SWITCH call=" + (wakeId == null ? "-" : wakeId) + " mode=" + (tls ? "TLS" : "LAN")
+                + " cellular=" + cellular);
+        netRecover.onSwitch(now);
+        if (!tls && cellular && !completed && !ending) {
+            // Không gửi SIP/RTP thuần qua di động; chờ Wi-Fi nhà trở lại (vòng nối lại sẽ không đăng ký trong lúc này).
+            show("Đã rời Wi-Fi nhà. Kết nối lại Wi-Fi để tiếp tục.");
+        }
+        handler.removeCallbacks(netRecoverTick);
+        handler.post(netRecoverTick);
+    }
+
+    /**
+     * Nhịp nối lại sau đổi mạng. Đăng ký lại tối đa vài lần; khi SDK nối lại xong thì áp dụng lại hình theo ý người
+     * dùng một lần; quá hạn thì kết thúc có thông báo, không treo.
+     */
+    private void onNetRecoverTick() {
+        if (!live() || netSwitchedAt < 0) return;
+        long now = SystemClock.elapsedRealtime();
+        Call.State state = active == null ? null : active.getState();
+        boolean updating = state == Call.State.Updating;
+        boolean streaming = state == Call.State.StreamsRunning;
+        boolean allowed = tls || !NetworkStatus.cellularOnly(NetworkStatus.current(context));
+        NetRecovery.Step step = netRecover.next(now, allowed, updating, streaming, talking && !held && active != null);
+        long since = now - netSwitchedAt;
+        String id = wakeId == null ? "-" : wakeId;
+        String st = state == null ? "none" : state.name();
+        switch (step) {
+            case REGISTER:
+                core.refreshRegisters();
+                Log.i("CallGiaDinh", "NET_RECOVER step=register call=" + id + " state=" + st
+                        + " registered=" + sipRegistered + " elapsedMs=" + since + " n=" + netRecover.registers());
+                break;
+            case REAPPLY:
+                // SDK đã nối lại hộp thoại: áp dụng lại hình theo ý người dùng (wantCamera), một lần.
+                Log.i("CallGiaDinh", "NET_RECOVERED call=" + id + " elapsedMs=" + since);
+                renegotiatedAt = now;
+                if (!videoUpdating) applyVideo(wantCamera);
+                break;
+            case STUCK:
+                Log.w("CallGiaDinh", "NET_RECOVER step=stuck call=" + id + " state=" + st
+                        + " registered=" + sipRegistered + " elapsedMs=" + since);
+                break;
+            case GIVE_UP:
+                Log.w("CallGiaDinh", "NET_RECOVER_GIVEUP call=" + id + " state=" + st
+                        + " registered=" + sipRegistered + " elapsedMs=" + since);
+                if (talking) endForLostConnection();
+                break;
+            default:
+                break;
+        }
+        if (netRecover.active()) handler.postDelayed(netRecoverTick, NET_RECOVER_TICK_MS);
+    }
+
+    /** Media đứng (không có gói): đăng ký lại MỘT lần và thương lượng lại media nếu đang StreamsRunning. */
     private void refreshAfterNetworkChange() {
         if (!live()) return;
         core.refreshRegisters();
         if (active == null || !talking || held) return;
         renegotiatedAt = SystemClock.elapsedRealtime();
-        if (active.getState() == Call.State.StreamsRunning) {
+        // Chỉ gửi re-INVITE khi đã đăng ký Ok: không gửi trước khi SIP nối lại được trên mạng hiện tại.
+        if (active.getState() == Call.State.StreamsRunning && sipRegistered) {
             CallParams params = core.createCallParams(active);
             if (params != null) {
                 // Giữ đúng ý người dùng (wantCamera), không theo cờ của Linphone: không tự bật camera.
@@ -2282,21 +2355,48 @@ final class CallSession {
                 syncCamera();
                 active.update(params);
             }
-        } else if (active.getState() == Call.State.Updating) {
-            // Đang thương lượng dở trên địa chỉ cũ: thử lại khi xong.
-            handler.removeCallbacks(reconnect);
-            handler.postDelayed(reconnect, 2_000);
         }
+        // Đang Updating: không đăng ký lại lặp lại; SDK tự xử lý khi re-INVITE xong (không có vòng 2 giây nữa).
     }
 
     private void unwatchNetwork() {
         if (networkCallback == null) return;
         context.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);
         networkCallback = null;
-        handler.removeCallbacks(reconnect);
+        handler.removeCallbacks(netRecoverTick);
+    }
+
+    /**
+     * Kết thúc vì mất kết nối không nối lại được: dừng âm thanh/hình ngay, giữ câu {@link LostEnd#TEXT} rồi đóng sau
+     * {@link LostEnd#HOLD_MS}. Lịch sử theo việc đã nối hay chưa (không ghi là người dùng bấm kết thúc).
+     */
+    private void endForLostConnection() {
+        if (closed || lostConnection) return;
+        lostConnection = true;
+        if (wakeId != null) CallAlerts.cancel(context, wakeId);
+        if (!completed && core != null) {
+            ending = true;
+            awaitingAnswer = false;
+            stopCallDisplay();
+            if (active != null) {
+                localEndCall = active;
+                // Kết nối đã chết nên terminate() có thể không đưa về End; màn hình vẫn đóng theo hạn bên dưới.
+                active.terminate();
+            }
+        }
+        show(LostEnd.TEXT);
+        handler.removeCallbacks(holdClose);
+        handler.postDelayed(holdClose, LostEnd.closeDelayMs(true, 0));
+        Log.w("CallGiaDinh", "NET_RECOVER_HOLD call=" + (wakeId == null ? "-" : wakeId)
+                + " holdMs=" + LostEnd.HOLD_MS);
     }
 
     void end() {
+        // Người dùng bấm trong lúc giữ câu mất kết nối: đóng luôn.
+        if (LostEnd.closeNowOnEnd(lostConnection)) {
+            close();
+            return;
+        }
         if (ending) return;
         if (completed || core == null) {
             close();
@@ -2332,9 +2432,13 @@ final class CallSession {
         status = CallOutcome.BUSY.equals(outcome) ? "Máy lẻ đang bận."
                 : endText != null ? endText
                 : "Cuộc gọi đã kết thúc.";
-        if (!ending) {
+        status = LostEnd.status(lostConnection, status);
+        if (lostConnection) {
+            // Đã đặt lịch đóng theo HOLD_MS trong endForLostConnection: không đặt lịch khác, không ghi đè câu.
             showClose = true;
-            handler.postDelayed(this::close, 1_200);
+        } else if (!ending) {
+            showClose = true;
+            handler.postDelayed(holdClose, LostEnd.closeDelayMs(false, 1_200));
         }
         owner.onSessionChanged();
     }
@@ -2351,7 +2455,8 @@ final class CallSession {
                 + " reason=" + (reason == null ? "-" : reason.name())
                 + " protocolCode=" + code
                 + " phrase=" + (phrase == null ? "-" : phrase)
-                + " byMe=" + ending
+                + " byMe=" + LostEnd.byMe(ending, lostConnection)
+                + " lost=" + lostConnection
                 + " stage=" + levelChange.stage().name()
                 + " oneStepBroken=" + oneStepBroken);
     }
