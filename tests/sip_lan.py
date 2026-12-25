@@ -495,13 +495,7 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
         assert early is None, "có 180 trước khi máy nhận đăng ký (chuông giả)"
         if never_register:
             await_timeout_without_ringback(caller, call_id, uri, branch)
-            # Tệp cancel còn nội dung của lần gọi trước: chờ đến khi đúng mã của cuộc gọi này.
-            cancelled = push_file.with_name("cancel")
-            deadline = time.monotonic() + 8
-            while time.monotonic() < deadline and (not cancelled.exists()
-                                                   or cancelled.read_text().strip() != expected_wake_id):
-                time.sleep(0.05)
-            assert cancelled.read_text().strip() == expected_wake_id
+            wait_cancel(push_file, expected_wake_id, 8)
             hassio_check.wait_states(n101="idle", n102="unavailable")
             return
         if cancel_before_answer:
@@ -509,13 +503,7 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
             status, headers, _, _ = caller.response(call_id, "2 INVITE")
             assert status.startswith("SIP/2.0 487"), status
             caller.request("ACK", uri, header(headers, "to"), call_id, 2, branch=branch)
-            # Tệp cancel còn nội dung của lần gọi trước: chờ đến khi đúng mã của cuộc gọi này.
-            cancelled = push_file.with_name("cancel")
-            deadline = time.monotonic() + 8
-            while time.monotonic() < deadline and (not cancelled.exists()
-                                                   or cancelled.read_text().strip() != expected_wake_id):
-                time.sleep(0.05)
-            assert cancelled.read_text().strip() == expected_wake_id
+            wait_cancel(push_file, expected_wake_id, 8)
             hassio_check.wait_states(n101="idle", n102="unavailable")
             return
         callee.register()
@@ -566,12 +554,26 @@ def call(caller, callee, push_file=None, decline=False, cancel_before_answer=Fal
     headers.extend(f"{title}: {header(bye, name)}" for name, title in names.items())
     send(callee.signaling, endpoint, "SIP/2.0 200 OK", headers)
     if push_file is not None:
-        # Wait for the current call's hangup handler rather than reuse the line during teardown.
-        cancelled = push_file.with_name("cancel")
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and cancelled.read_text().strip() != expected_wake_id:
-            time.sleep(0.05)
-        assert cancelled.read_text().strip() == expected_wake_id
+        # Chờ trình xử lý kết thúc của cuộc gọi này, không tái dùng đường dây khi đang dọn dẹp.
+        wait_cancel(push_file, expected_wake_id, 8)
+
+
+def wait_cancel(push_file, expected_wake_id, seconds):
+    """Chờ tệp cancel chứa đúng mã của cuộc gọi này trong seconds giây.
+
+    Tệp có thể chưa tồn tại (chưa có lần hủy nào) hoặc còn nội dung của lần gọi trước; cả hai đều được chờ tiếp.
+    Hết giờ thì khẳng định với thông báo rõ.
+    """
+    cancelled = push_file.with_name("cancel")
+    deadline = time.monotonic() + seconds
+    current = None
+    while time.monotonic() < deadline:
+        if cancelled.exists():
+            current = cancelled.read_text().strip()
+            if current == expected_wake_id:
+                return
+        time.sleep(0.05)
+    raise AssertionError(f"tệp cancel không có mã {expected_wake_id} sau {seconds} giây (đọc được: {current!r})")
 
 
 def await_timeout_without_ringback(caller, call_id, uri, branch):
@@ -1396,18 +1398,26 @@ def paired_udp():
         return rtp, rtcp
 
 
+def rtcp_rr(sender_ssrc):
+    """RR rỗng (PT 201) đứng đầu gói ghép. Asterisk chỉ nhận RTCP ghép bắt đầu bằng SR hoặc RR (RFC 3550)."""
+    return struct.pack("!BBHI", 0x80, 201, 1, sender_ssrc)
+
+
 def rtcp_pli(sender_ssrc, media_ssrc):
-    """RTCP PSFB PLI (PT 206, FMT 1): yêu cầu khung khóa."""
-    return struct.pack("!BBHII", 0x81, 206, 2, sender_ssrc, media_ssrc)
+    """RTCP PSFB PLI (PT 206, FMT 1) trong gói ghép: yêu cầu khung khóa."""
+    return rtcp_rr(sender_ssrc) + struct.pack("!BBHII", 0x81, 206, 2, sender_ssrc, media_ssrc)
 
 
 def rtcp_fir(sender_ssrc, target_ssrc, seq):
-    """RTCP FIR (PT 206, FMT 4, RFC 5104): yêu cầu khung khóa, có một mục FCI."""
-    return struct.pack("!BBHIIII", 0x84, 206, 4, sender_ssrc, 0, target_ssrc, seq << 24)
+    """RTCP FIR (PT 206, FMT 4, RFC 5104) trong gói ghép, một mục FCI mang SSRC đích."""
+    return rtcp_rr(sender_ssrc) + struct.pack("!BBHIIII", 0x84, 206, 4, sender_ssrc, 0, target_ssrc, seq << 24)
 
 
 def collect_rtcp(sock, seconds):
-    """Đếm gói RTCP nhận được trong seconds giây: danh sách (PT, FMT) của mỗi gói."""
+    """Đếm mọi bản ghi RTCP trong seconds giây, kể cả trong gói ghép.
+
+    Trả về danh sách (PT, FMT, SSRC trong FCI của FIR hoặc None) theo thứ tự nhận.
+    """
     got = []
     sock.settimeout(0.05)
     end = time.monotonic() + seconds
@@ -1416,20 +1426,33 @@ def collect_rtcp(sock, seconds):
             data = sock.recvfrom(2048)[0]
         except socket.timeout:
             continue
-        if len(data) >= 4 and data[0] >> 6 == 2:
-            got.append((data[1], data[0] & 0x1F))
+        pos = 0
+        while pos + 4 <= len(data) and data[pos] >> 6 == 2:
+            length = (struct.unpack("!H", data[pos + 2:pos + 4])[0] + 1) * 4
+            pt, fmt = data[pos + 1], data[pos] & 0x1F
+            fci = None
+            if pt == 206 and fmt == 4 and pos + 16 <= len(data):
+                fci = struct.unpack("!I", data[pos + 12:pos + 16])[0]
+            got.append((pt, fmt, fci))
+            pos += length
     sock.settimeout(8)
     return got
 
 
-KEYFRAME_SECONDS = 2
-PSFB_PT, FMT_PLI, FMT_FIR = 206, 1, 4
+KEYFRAME_SECONDS = 1.5   # > 1 giây: giới hạn FIR của tổng đài là một lần mỗi giây cho mỗi luồng
+SSRC_A, SSRC_B = 0x101, 0x102
+
+
+def fir_for(got, ssrc):
+    """Số FIR có SSRC đích đúng ssrc."""
+    return sum(1 for pt, fmt, fci in got if (pt, fmt) == (206, 4) and fci == ssrc)
 
 
 def verify_keyframe_request(caller, callee):
-    """Yêu cầu khung khóa qua tổng đài (H.264, không SRTP): SIP INFO picture_fast_update, RTCP PLI và FIR.
+    """Yêu cầu khung khóa qua tổng đài (H.264, RTP/AVP không SRTP).
 
-    Đo: tổng đài trả mã gì cho INFO; máy kia có nhận INFO hay RTCP FIR; PLI/FIR từ một máy có tới máy kia không.
+    Khẳng định: SIP INFO picture_fast_update từ A làm B nhận FIR có SSRC của B; PLI và FIR từ B
+    làm A nhận FIR có SSRC của A; một loạt PLI dồn dập chỉ sinh một FIR mỗi giây.
     """
     call = establish(caller, callee)
     caller.video, caller_rtcp = paired_udp()
@@ -1438,15 +1461,13 @@ def verify_keyframe_request(caller, callee):
     seen, answer = dialog_reinvite(call, "A", offer, h264_answer(callee, "sendrecv"))
     to_a, to_b = video_peer(answer)[0], video_peer(seen)[0]   # cổng RTP tổng đài dành cho A và B
     pt_a, pt_b = video_pt(answer, "H264"), video_pt(seen, "H264")
-    # Hai chiều phải có hình trước: tổng đài chỉ gửi RTCP tới một máy khi đã học SSRC của máy đó từ RTP
-    # (res_rtp_asterisk.c, rtp_write_rtcp_fir bỏ qua khi themssrc chưa hợp lệ). SSRC: A = 0x101, B = 0x102.
+    # Hai chiều có hình trước; RTP của mỗi máy là nguồn để tổng đài học SSRC (themssrc) của máy đó.
     good_a = measure_video(caller, callee, to_a, pt_a, pt_b, 1)
     good_b = measure_video(callee, caller, to_b, pt_b, pt_a, 2)
     print(f"  [khung khóa] H.264 có hình trước khi yêu cầu: A->B {good_a}/40, B->A {good_b}/40", flush=True)
     assert good_a >= MIN_VIDEO_PACKETS and good_b >= MIN_VIDEO_PACKETS, "chưa có hình hai chiều trước khi đo"
-    ssrc_a, ssrc_b = 0x101, 0x102
 
-    # 1. SIP INFO picture_fast_update từ A (máy nhận hình của B).
+    # 1. SIP INFO picture_fast_update từ A: tổng đài trả 200, không chuyển INFO, gửi FIR cho B.
     body = ('<?xml version="1.0" encoding="utf-8" ?><media_control><vc_primitive><to_encoder>'
             '<picture_fast_update/></to_encoder></vc_primitive></media_control>')
     cseq = call.cseq["A"] + 1
@@ -1454,21 +1475,35 @@ def verify_keyframe_request(caller, callee):
     send_in_dialog(caller, "INFO", call.a_contact, caller.identity, call.a_to, call.call_id, cseq,
                    ["Content-Type: application/media_control+xml"], body)
     status, _, _, _ = caller.response(call.call_id, f"{cseq} INFO")
-    info_at_b = wait_for(callee, lambda first, _: first.startswith("INFO "), 1)
-    rtcp_at_b = collect_rtcp(callee_rtcp, KEYFRAME_SECONDS)
-    print(f"  [INFO A] tổng đài trả: {status}; B nhận INFO: {info_at_b is not None}; "
-          f"RTCP tới B: {sorted(set(rtcp_at_b))}", flush=True)
+    assert status.startswith("SIP/2.0 200"), f"INFO: tổng đài trả {status}"
+    assert wait_for(callee, lambda first, _: first.startswith("INFO "), 1) is None, "tổng đài chuyển INFO cho B"
+    got = collect_rtcp(callee_rtcp, KEYFRAME_SECONDS)
+    assert fir_for(got, SSRC_B) >= 1, f"INFO A: B không nhận FIR với SSRC {SSRC_B:#x}: {got}"
+    print(f"  [INFO A] tổng đài 200 OK; B nhận FIR đúng SSRC: {fir_for(got, SSRC_B)} lần", flush=True)
 
-    # 2. RTCP PLI từ B gửi tới cổng RTCP của tổng đài dành cho B (tổng đài phải chuyển cho A).
-    callee_rtcp.sendto(rtcp_pli(ssrc_b, ssrc_a), (to_b[0], to_b[1] + 1))
-    rtcp_at_a = collect_rtcp(caller_rtcp, KEYFRAME_SECONDS)
-    print(f"  [PLI B] RTCP tới A: {sorted(set(rtcp_at_a))}", flush=True)
+    # 2. PLI từ B (gửi tới cổng RTCP của tổng đài dành cho B) -> A nhận FIR có SSRC của A.
+    callee_rtcp.sendto(rtcp_pli(SSRC_B, SSRC_A), (to_b[0], to_b[1] + 1))
+    got = collect_rtcp(caller_rtcp, KEYFRAME_SECONDS)
+    assert fir_for(got, SSRC_A) >= 1, f"PLI B: A không nhận FIR với SSRC {SSRC_A:#x}: {got}"
+    print(f"  [PLI B] A nhận FIR đúng SSRC: {fir_for(got, SSRC_A)} lần", flush=True)
 
-    # 3. RTCP FIR từ B, cùng đường tới A.
-    callee_rtcp.sendto(rtcp_fir(ssrc_b, ssrc_a, 1), (to_b[0], to_b[1] + 1))
-    rtcp_at_a = collect_rtcp(caller_rtcp, KEYFRAME_SECONDS)
-    print(f"  [FIR B] RTCP tới A: {sorted(set(rtcp_at_a))}", flush=True)
+    # 3. FIR từ B -> A.
+    callee_rtcp.sendto(rtcp_fir(SSRC_B, SSRC_A, 1), (to_b[0], to_b[1] + 1))
+    got = collect_rtcp(caller_rtcp, KEYFRAME_SECONDS)
+    assert fir_for(got, SSRC_A) >= 1, f"FIR B: A không nhận FIR với SSRC {SSRC_A:#x}: {got}"
+    print(f"  [FIR B] A nhận FIR đúng SSRC: {fir_for(got, SSRC_A)} lần", flush=True)
+
+    # 4. Loạt PLI dồn dập (5 gói trong 0,25 giây) chỉ được sinh ra một FIR.
+    for _ in range(5):
+        callee_rtcp.sendto(rtcp_pli(SSRC_B, SSRC_A), (to_b[0], to_b[1] + 1))
+        time.sleep(0.05)
+    got = collect_rtcp(caller_rtcp, KEYFRAME_SECONDS)
+    burst = fir_for(got, SSRC_A)
+    print(f"  [PLI dồn dập] 5 PLI -> {burst} FIR tới A (tối đa 1 mỗi giây)", flush=True)
+    assert burst == 1, f"PLI dồn dập sinh {burst} FIR, phải là 1"
     end_call(call)
+    print("PASS: khung khóa: INFO, PLI, FIR đi được qua tổng đài đúng SSRC; PLI dồn dập bị giới hạn 1 FIR/giây",
+          flush=True)
 
 
 def verify_message(caller, callee):

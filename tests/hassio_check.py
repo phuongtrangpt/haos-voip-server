@@ -119,16 +119,23 @@ def edit_extensions_during_call():
     assert "104" not in states()
 
 
+# Nhãn kết quả cuộc gọi trên web quản trị (khớp RESULTS trong voip_server/admin.py).
+RESULT_LABELS = {"Đã nghe", "Không trả lời", "Máy bận", "Chưa kết nối", "Nghẽn"}
+
+
 def check_history():
     status, page = fetch(f"{WEB}/history")
     assert status == 200
     rows = re.findall(r"<tr><td>[^<]*</td><td>([^<]*)</td><td>([^<]*)</td><td>([^<]*)</td>", page)
-    assert ("101", "102", "Đã nghe") in rows, rows
-    assert ("101", "102", "Chưa kết nối") in rows, rows
-    assert ("102", "101", "Đã nghe") in rows, rows
-    assert ("103", "102", "Máy bận") in rows, rows
-    assert all(re.fullmatch(r"10[123]", dst) for _, dst, _ in rows), rows
-    # Hủy, máy bận, hai cuộc đã nghe, một cuộc bị từ chối, và cuộc gọi máy nhận không đăng ký (480).
-    assert sum(1 for row in rows if row == ("101", "102", "Chưa kết nối")) == 2, rows
+    # Danh sách mới nhất trước. Dòng 5 là cuộc bị máy gọi hủy lúc chờ đánh thức: Asterisk có thể ghi
+    # "Không trả lời" hoặc "Chưa kết nối" tùy đường hủy, nên chỉ dòng này được chấp nhận cả hai.
     assert len(rows) == 6, rows
+    assert rows[0][:2] == ("102", "101") and rows[0][2] in RESULT_LABELS, rows
+    assert rows[1] == ("102", "101", "Đã nghe"), rows
+    assert rows[2] == ("101", "102", "Đã nghe"), rows
+    assert rows[3] == ("103", "102", "Máy bận"), rows
+    assert rows[4][:2] == ("101", "102") and rows[4][2] in ("Không trả lời", "Chưa kết nối"), rows
+    # Máy 102 chưa đăng ký: cuộc gọi này phải là "Chưa kết nối", không được ghi "Không trả lời".
+    assert rows[5] == ("101", "102", "Chưa kết nối"), rows
+    assert all(re.fullmatch(r"10[123]", dst) for _, dst, _ in rows), rows
     assert re.search(r"<tr><td>20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9:]{8}</td>", page), "Thiếu thời gian"

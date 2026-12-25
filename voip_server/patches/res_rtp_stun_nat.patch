@@ -1,14 +1,31 @@
 --- a/res_rtp_asterisk.c
 +++ b/res_rtp_asterisk.c
-@@ -407,6 +407,7 @@
+@@ -407,6 +407,8 @@
  	unsigned short seedrxseqno;     /*!< What sequence number did they start with?*/
  	unsigned int rxcount;           /*!< How many packets have we received? */
  	unsigned int rxoctetcount;      /*!< How many octets have we received? should be rxcount *160*/
 +	struct timeval last_valid_rx;   /*!< Thời điểm nhận RTP hợp lệ gần nhất (bản vá NAT STUN) */
++	struct timeval last_fir;        /*!< Thời điểm gửi RTCP FIR gần nhất (bản vá 0.2.6: tối đa 1 lần mỗi giây) */
  	unsigned int txcount;           /*!< How many packets have we sent? */
  	unsigned int txoctetcount;      /*!< How many octets have we sent? (txcount*160)*/
  	unsigned int cycles;            /*!< Shifted count of sequence number cycles */
-@@ -7915,6 +7916,7 @@
+@@ -5476,6 +5478,15 @@
+ 		return;
+ 	}
+ 
++	/*
++	 * Bản vá 0.2.6: yêu cầu khung khóa (PLI, FIR, INFO picture_fast_update) có thể dồn dập khi
++	 * mạng xấu. Chỉ gửi tối đa một FIR mỗi giây cho mỗi luồng để không làm tăng băng thông.
++	 */
++	if (!ast_tvzero(rtp->last_fir) && ast_tvdiff_ms(ast_tvnow(), rtp->last_fir) < 1000) {
++		return;
++	}
++	rtp->last_fir = ast_tvnow();
++
+ 	/* Prepare RTCP FIR (PT=206, FMT=4) */
+ 	rtp->rtcp->firseq++;
+ 	if(rtp->rtcp->firseq == 256) {
+@@ -7915,6 +7926,7 @@
  	}
  
  	rtp->rxcount++;
@@ -16,7 +33,7 @@
  	rtp->rxoctetcount += (res - hdrlen);
  	if (rtp->rxcount == 1) {
  		rtp->seedrxseqno = seqno;
-@@ -8242,6 +8244,50 @@
+@@ -8242,6 +8254,50 @@
  #endif
  
  /*! \pre instance is locked */
@@ -67,7 +84,7 @@
  static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtcp)
  {
  	struct ast_rtp *rtp = ast_rtp_instance_get_data(instance);
-@@ -8326,9 +8372,18 @@
+@@ -8326,9 +8382,18 @@
  			return &ast_null_frame;
  		}
  		if ((ast_stun_handle_packet(rtp->s, &addr_tmp, read_area, res, NULL, NULL) == AST_STUN_ACCEPT) &&
@@ -87,7 +104,7 @@
  		}
  		return &ast_null_frame;
  	}
-@@ -8362,6 +8417,15 @@
+@@ -8362,6 +8427,15 @@
  		child = NULL;
  	}
  

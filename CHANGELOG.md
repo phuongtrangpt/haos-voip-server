@@ -1,5 +1,12 @@
 # Lịch sử thay đổi
 
+## VoIP Server 0.2.6: giới hạn yêu cầu khung hình
+
+Gồm cả thay đổi của 0.2.5; có thể cập nhật thẳng từ 0.2.4 lên 0.2.6.
+
+- Khi mạng xấu, máy nhận có thể xin khung hình mới dồn dập. Tổng đài nay chuyển tối đa một yêu cầu mỗi giây cho mỗi máy, để không làm tăng thêm băng thông.
+- Kiểm thử tự động xác nhận yêu cầu khung hình đi qua tổng đài đúng máy ở cả hai chiều khi không mã hóa. Chưa đo với cuộc gọi mã hóa qua Internet và trên điện thoại thật.
+
 ## VoIP Server 0.2.5: đổi mạng giữa cuộc gọi
 
 - Sửa lỗi mất tiếng và hình cả hai chiều khi đang gọi mà điện thoại chuyển từ Wi-Fi sang 4G. Tổng đài nhận lại luồng từ địa chỉ mới khi địa chỉ cũ đã im 2 giây. Trong kiểm thử tự động, tiếng và hình trở lại sau khoảng 0,1 giây; chưa thử trên điện thoại thật.

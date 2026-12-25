@@ -419,7 +419,7 @@ Hợp đồng giữa hai máy: SIP MESSAGE **trong hội thoại** của cuộc 
 
 - Mức: 320x240/200 kbps, 640x480/600 kbps (di động 400), 1280x720/1800 kbps. 720p chỉ khi cả hai đầu dùng Wi-Fi/Ethernet không tính phí.
 - Đo trên Asterisk 22 thật: tin đi nguyên vẹn hai chiều, không cần đổi cấu hình; gửi ngoài hội thoại bị từ chối 415 nên không thành tin chat (`tests/sip_lan.py`).
-- Đo trên máy giả lập: tổng đài không chuyển RTCP phản hồi (REMB, TMMBR, PLI, FIR, NACK) giữa hai máy, nên máy gửi không tự biết hình tới nơi ra sao.
+- Đo trên máy giả lập: tổng đài không chuyển RTCP phản hồi (REMB, TMMBR, NACK) giữa hai máy, nên máy gửi không tự biết hình tới nơi ra sao. Đính chính 25/12: PLI và FIR **có** được chuyển thành FIR; lần đo đầu gửi RTCP trần, thiếu RR đứng đầu nên bị Asterisk bỏ.
 - Linphone chỉ đọc kích thước, khung hình và bitrate khi luồng khởi động, nên đổi mức giữa cuộc gọi cần hai re-INVITE (`recvonly` rồi trở lại gửi).
 - Linphone tự từ chối 415 mọi Content-Type chưa khai báo, nên Core của cuộc gọi phải gọi `addContentTypeSupport` (thiếu ở bản 1172).
 - Gốc lỗi đen hình khi chỉ một máy gửi (các bản 1172 đến 1174): máy chỉ nhận ở sau NAT không gửi RTP video, chỉ gửi STUN; Asterisk chỉ học địa chỉ từ RTP nên gửi hình tới IP nội bộ trong SDP. Hai máy cùng gửi thì có hình. Sửa ở tổng đài, không sửa được bằng cách đổi codec.
@@ -440,5 +440,7 @@ Người dùng xác nhận đạt với tổng đài 0.2.4 và ứng dụng 1176
 - Đã xong, **chưa commit**: `voip_server/fetch-verified.sh`, Dockerfile và `test_config.py` (tải mã nguồn tự thử lại khi GitHub trả 503; CI ARM đã hỏng hai lần vì lỗi này).
 
 **Cập nhật 25/12 tối:** kiểm thử đổi nguồn thoại và video đều đạt (phục hồi 0,10 giây); bỏ khối học lại thì kiểm thử thoại hỏng đúng chỗ. Lỗi SIP timeout cũ không tái hiện. Hai lần thiếu gói ngẫu nhiên được đo lặp lại: 42/42 lượt video và 28/28 lượt thoại đạt. Còn lại: thử trên máy thật.
+
+**Tổng đài 0.2.6:** giới hạn một FIR mỗi giây cho mỗi luồng; kiểm thử khung khóa nay có khẳng định (INFO, PLI, FIR, dồn dập). Người dùng sẽ cập nhật add-on thẳng lên 0.2.6.
 
 Kế hoạch lúc tạm dừng: sửa kiểm thử video, chạy lại kiểm thử NAT STUN, unittest, `test-container.sh` (mặc định, PUSH, STALE), rà diff, commit và đẩy. Sau khi người dùng cập nhật add-on thì thử lại Wi-Fi → 4G trên máy thật.
