@@ -313,4 +313,69 @@ public class VideoRecoveryTest {
         assertFalse(g.ignoreLoss(18_000, 2f, 0));
         assertFalse(g.ignoreLoss(21_000, 2f, 0));
     }
+
+    @Test
+    public void mayNhanDeNghiNhanHinhKhiDuLieuVanToi() {
+        VideoRecovery.ReceiveReoffer r = new VideoRecovery.ReceiveReoffer();
+        assertFalse(r.update(0, 800f, false, false));     // nhịp 1: chưa đủ
+        assertTrue(r.update(3_000, 800f, false, false));  // nhịp 2 liên tiếp: đề nghị
+        assertEquals(1, r.sent());
+    }
+
+    @Test
+    public void khongDeNghiKhiDuLieuDungHan() {
+        VideoRecovery.ReceiveReoffer r = new VideoRecovery.ReceiveReoffer();
+        assertFalse(r.update(0, 800f, false, false));
+        assertFalse(r.update(3_000, 10f, false, false));  // bên kia tắt camera: dữ liệu dừng, đếm lại
+        assertFalse(r.update(6_000, 800f, false, false));
+        assertEquals(0, r.sent());
+    }
+
+    @Test
+    public void khongDeNghiKhiBan() {
+        VideoRecovery.ReceiveReoffer r = new VideoRecovery.ReceiveReoffer();
+        assertFalse(r.update(0, 800f, false, true));
+        assertFalse(r.update(3_000, 800f, false, true));
+        assertFalse(r.update(6_000, 800f, false, false));  // sau khi bận xong mới đếm lại từ đầu
+    }
+
+    @Test
+    public void toiDaBaLanCachBonGiay() {
+        VideoRecovery.ReceiveReoffer r = new VideoRecovery.ReceiveReoffer();
+        assertFalse(r.update(0, 800f, false, false));
+        assertTrue(r.update(3_000, 800f, false, false));   // lần 1
+        assertFalse(r.update(6_000, 800f, false, false));  // nhịp 1 sau lần 1
+        assertTrue(r.update(9_000, 800f, false, false));   // lần 2 (cách 6 giây)
+        assertFalse(r.update(12_000, 800f, false, false));
+        assertTrue(r.update(15_000, 800f, false, false));  // lần 3
+        assertFalse(r.update(18_000, 800f, false, false));
+        assertFalse(r.update(21_000, 800f, false, false)); // đã đủ 3 lần: không đề nghị nữa
+        assertEquals(3, r.sent());
+    }
+
+    @Test
+    public void nhanDuocHinhThiDatLaiSoLan() {
+        VideoRecovery.ReceiveReoffer r = new VideoRecovery.ReceiveReoffer();
+        assertFalse(r.update(0, 800f, false, false));
+        assertTrue(r.update(3_000, 800f, false, false));
+        assertFalse(r.update(6_000, 800f, true, false));    // chiều nhận đã bật: đặt lại
+        assertEquals(0, r.sent());
+    }
+
+    @Test
+    public void khungHinhThapKhiMangSachKhongHaMucTuHigh() {
+        // Phòng tối, 10 khung/giây, mất gói chuỗi tổng đài 0: không dùng fps để hạ mức.
+        assertEquals(-1f, VideoRecovery.guardFpsFor(10f, 60_000, true, 0f), 0f);
+        // Mạng có mất gói: giữ quy tắc cũ.
+        assertEquals(10f, VideoRecovery.guardFpsFor(10f, 60_000, true, 3.6f), 0f);
+        // Không phải HIGH: giữ quy tắc cũ.
+        assertEquals(10f, VideoRecovery.guardFpsFor(10f, 60_000, false, 0f), 0f);
+        // Chưa có số đo mất gói: giữ quy tắc cũ.
+        assertEquals(10f, VideoRecovery.guardFpsFor(10f, 60_000, true, -1f), 0f);
+    }
+
+    @Test
+    public void khoangChoGiuaHaiLenhDoiMuc() {
+        assertTrue(VideoRecovery.LEVEL_STEP_GAP_MS >= 600 && VideoRecovery.LEVEL_STEP_GAP_MS <= 800);
+    }
 }

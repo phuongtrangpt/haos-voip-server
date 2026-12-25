@@ -829,6 +829,12 @@ final class CallSession {
     private boolean levelRetryPending;
     private VideoQuality.LevelChange.Action pendingAction = VideoQuality.LevelChange.Action.NONE;
     private static final java.util.Random RETRY_RANDOM = new java.util.Random();
+    /** Lệnh thứ hai (gửi trở lại) của đổi mức, chạy sau khoảng chờ LEVEL_STEP_GAP_MS. */
+    private final Runnable levelStepGap = () -> {
+        if (levelChange.active()) executeLevelAction(VideoQuality.LevelChange.Action.APPLY_AND_SEND, networkUnmetered());
+    };
+    /** Máy nhận tự đề nghị nhận hình khi chiều nhận tắt mà dữ liệu hình vẫn tới (VideoRecovery.ReceiveReoffer). */
+    private final VideoRecovery.ReceiveReoffer receiveReoffer = new VideoRecovery.ReceiveReoffer();
     private final Runnable levelRetry = () -> {
         levelRetryPending = false;
         if (!talking || ending || completed || active == null || !levelChange.active()) return;
@@ -1185,6 +1191,27 @@ final class CallSession {
         owner.onSessionChanged();
     }
 
+    /**
+     * Đề nghị lại re-INVITE để nhận hình khi chiều nhận đang tắt nhưng dữ liệu hình vẫn tới. Camera chỉ bật theo ý người
+     * dùng (wantCamera quyết định chiều gửi); không đổi chiều gửi của máy kia do máy này tự quyết.
+     */
+    private void reofferReceive(int n, float downKbps) {
+        if (core == null || active == null || !talking || ending || completed) return;
+        Log.i("CallGiaDinh", "VIDEO_RX_REOFFER call=" + (wakeId == null ? "-" : wakeId) + " n=" + n
+                + " reason=recv_off_data_flowing down=" + downKbps + " send=" + wantCamera);
+        CallParams params = core.createCallParams(active);
+        if (params == null) return;
+        fillVideoParams(params, wantCamera, true);
+        syncCamera();
+        if (active.update(params) != 0) {
+            Log.w("CallGiaDinh", "VIDEO_RX_REOFFER action=rejected");
+            return;
+        }
+        videoUpdating = true;
+        videoRequested = false;
+        owner.onSessionChanged();
+    }
+
     /** Sau mỗi lần cuộc gọi về StreamsRunning: đồng bộ trạng thái video và xử lý việc đang chờ. */
     private void afterVideoUpdate() {
         if (!talking || ending || completed || active == null) return;
@@ -1193,7 +1220,14 @@ final class CallSession {
             // quay về StreamsRunning với hướng cũ, khi đó phải coi là lỗi.
             boolean ok = levelChange.stage() == VideoQuality.LevelChange.Stage.RECV_ONLY
                     ? !localSends() : (localSends() || !wantCamera);
-            driveLevelChange(levelChange.onStreamsRunning(SystemClock.elapsedRealtime(), ok), networkUnmetered());
+            VideoQuality.LevelChange.Action next = levelChange.onStreamsRunning(SystemClock.elapsedRealtime(), ok);
+            if (next == VideoQuality.LevelChange.Action.APPLY_AND_SEND) {
+                // Re-INVITE đầu đã xong: chờ một khoảng rồi mới gửi lệnh thứ hai, để hai lệnh không chồng nhau.
+                handler.removeCallbacks(levelStepGap);
+                handler.postDelayed(levelStepGap, VideoRecovery.LEVEL_STEP_GAP_MS);
+            } else {
+                driveLevelChange(next, networkUnmetered());
+            }
             if (levelChange.active() || levelRetryPending) return;
         }
         trackRemoteVideo();
@@ -1359,6 +1393,12 @@ final class CallSession {
         // Yêu cầu chỉ có tác dụng khi cuộc gọi ở StreamsRunning (SDK bỏ qua lúc đang đổi trạng thái), nên không tính
         // vào lượt khi chưa ở trạng thái đó.
         boolean running = active.getState() == Call.State.StreamsRunning;
+        // Máy nhận tự phát hiện: chiều nhận đang tắt nhưng hình vẫn tới thì đề nghị nhận lại (tối đa 3 lần).
+        float downNow = video == null ? -1f : video.getDownloadBandwidth();
+        boolean busyNow = held || videoUpdating || levelChange.active();
+        if (receiveReoffer.update(now, downNow, localReceives(), busyNow)) {
+            reofferReceive(receiveReoffer.sent(), downNow);
+        }
         if (receivingVideo && !videoUpdating && !levelChange.active()) {
             CallParams rxParams = active.getCurrentParams();
             float rxFps = rxParams == null ? -1f : rxParams.getReceivedFramerate();
@@ -1397,7 +1437,9 @@ final class CallSession {
         VideoQuality.Level cap = mobileCapWatch.update(unmetered, upKbps);
         if (videoUpdating || !wantCamera || !localSends() || !withVideo) return;
         // Fps guard chỉ đánh giá sau khi luồng đã ổn định (guardFps trả -1 trong thời gian khởi động).
-        float guardFps = VideoRecovery.guardFps(txFps, now - renegotiatedAt);
+        float chainLoss = video == null ? -1f : video.getReceiverLossRate();
+        float guardFps = VideoRecovery.guardFpsFor(txFps, now - renegotiatedAt,
+                qualityLevel == VideoQuality.Level.HIGH, chainLoss);
         VideoQuality.Decision decision = quality.update(now, new VideoQuality.Sample(
                 guardFps, unmetered, highAllowed, remoteCapFresh(now)));
         VideoQuality.Level target = VideoRecovery.targetLevel(decision.changed, decision.level, qualityLevel, cap, unmetered);
@@ -1480,6 +1522,7 @@ final class CallSession {
     /** Huỷ đổi mức giữa chừng và bỏ lịch thử lại đang chờ. */
     private void cancelLevelChange() {
         levelChange.cancel();
+        handler.removeCallbacks(levelStepGap);
         handler.removeCallbacks(levelRetry);
         levelRetryPending = false;
         videoUpdating = false;

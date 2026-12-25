@@ -315,4 +315,67 @@ final class VideoRecovery {
             return sent;
         }
     }
+
+    /** Khoảng chờ giữa re-INVITE đầu (recvonly) và re-INVITE gửi trở lại khi đổi mức, để không chồng lệnh. */
+    static final long LEVEL_STEP_GAP_MS = 700;
+
+    /** Mất gói chuỗi tổng đài dưới mức này (%) được coi là mạng sạch: khung hình thấp lúc đó không do mạng. */
+    static final float CLEAN_LOSS_PCT = 1f;
+
+    /**
+     * FPS đưa vào bộ kiểm soát. Ở mức CAO với mạng sạch (mất gói chuỗi tổng đài dưới CLEAN_LOSS_PCT), khung hình thấp
+     * là do camera (ví dụ thiếu sáng, phơi sáng dài), không phải do mạng hay máy yếu: không hạ mức vì fps.
+     * chainLossPct -1 nghĩa là chưa có số đo: giữ quy tắc cũ.
+     */
+    static float guardFpsFor(float txFps, long sinceRenegotiatedMs, boolean atHigh, float chainLossPct) {
+        if (atHigh && chainLossPct >= 0 && chainLossPct < CLEAN_LOSS_PCT) return -1f;
+        return guardFps(txFps, sinceRenegotiatedMs);
+    }
+
+    /**
+     * Máy nhận tự phát hiện: chiều nhận đang tắt nhưng vẫn có dữ liệu hình tới (downKbps trên MIN_KBPS) liên tiếp
+     * CONSECUTIVE nhịp đo. Khi đó đề nghị lại re-INVITE để nhận hình. Tối đa MAX lần, cách nhau GAP_MS. Dữ liệu dừng hẳn
+     * (bên kia thật sự tắt camera) thì đếm lại từ đầu, không đề nghị.
+     */
+    static final class ReceiveReoffer {
+        static final float MIN_KBPS = 50f;
+        static final int CONSECUTIVE = 2;
+        static final long GAP_MS = 4_000;
+        static final int MAX = 3;
+
+        private int streak;
+        private int sent;
+        private long lastAt = -1;
+
+        /** Đếm số lần đề nghị đã gửi trong cuộc gọi này. */
+        int sent() {
+            return sent;
+        }
+
+        /**
+         * @param downKbps tốc độ nhận hình đo được; -1 nếu chưa có số liệu
+         * @param localReceives chiều nhận của máy này đang bật
+         * @param busy đang đổi mức, đang re-INVITE hoặc đang giữ máy
+         * @return true nếu nên gửi re-INVITE đề nghị nhận hình lúc này
+         */
+        boolean update(long now, float downKbps, boolean localReceives, boolean busy) {
+            if (localReceives) {
+                streak = 0;
+                sent = 0;
+                lastAt = -1;
+                return false;
+            }
+            if (busy || downKbps <= MIN_KBPS) {
+                streak = 0;
+                return false;
+            }
+            streak++;
+            if (streak < CONSECUTIVE || sent >= MAX) return false;
+            if (lastAt >= 0 && now - lastAt < GAP_MS) return false;
+            lastAt = now;
+            sent++;
+            streak = 0;
+            return true;
+        }
+    }
 }

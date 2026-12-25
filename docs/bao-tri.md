@@ -108,6 +108,7 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 
 - Bản sau 1178, cần thử trên máy thật: khung xem trước, cửa sổ thu nhỏ khi bên kia xoay máy (cả hai chiều, và sau khi tắt rồi mở màn hình), chữ trên nút nguồn tiếng, tắt màn hình khi đang gọi rồi cúp máy từ bên kia.
 - Đứng hình sau khi máy gửi đổi camera hoặc xoay (đo trên bản 1178, tổng đài 0.2.6, có mã hóa): camera và luồng gửi vẫn chạy, nhưng máy nhận mất 3–8% gói hình, không dựng được khung khóa và có lần đứng khoảng 33 giây. Tiếng không mất gói. Nguyên nhân mất gói chưa xác định; kiểm thử không mã hóa trong container không mất gói nào.
+- Đứng hình KHÔNG mất gói (bản 1184, tổng đài 0.2.6): khi đổi mức, máy gửi phát hai re-INVITE cách khoảng 0,25 giây (`recvonly` rồi `sendrecv`) nhưng máy kia chỉ nhận lệnh đầu, nên ở `SendOnly` và bỏ hình tới hết cuộc. Dấu hiệu: `VIDEO_NET` có `rx=0x0`, `downKbps` vẫn cao, `lossMine=0`. Ứng dụng sau bản 1187 giãn hai lệnh 0,7 giây và tự đề nghị nhận lại (`VIDEO_RX_REOFFER`); cần đo lại trên máy thật.
 - Cách đọc log để tìm chỗ mất gói: dòng `VIDEO_NET` (mỗi 5 giây) có `lossMine` là mất gói máy này đo trên luồng nhận, `lossChain` là mất gói tổng đài báo về luồng máy này gửi (chặng máy tới tổng đài). Dòng `SDK_VIDEO` cho biết yêu cầu khung khóa có tới bộ mã hóa không (`FIR_RX`, `ENC_REQ`, `ENC_IFRAME`).
 - Android 10 và 11: Bluetooth hỏng thì về loa ngay, không thử lại nhiều lần như Android 12 trở lên.
 - Lịch sử cuộc gọi: cuộc bị máy gọi hủy trong lúc chờ đánh thức có lúc ghi "Chưa kết nối", có lúc "Không trả lời". Chưa xác định nguyên nhân.
