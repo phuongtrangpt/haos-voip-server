@@ -116,7 +116,7 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 - **Cần sửa tiếp: mất mạng hẳn giữa cuộc gọi** (đo 26/12/2026, ứng dụng 1193, tổng đài 0.2.7; 101 tắt cả Wi-Fi lẫn 4G lúc 06:48:22).
   - Tổng đài kết thúc máy 102 sau khoảng 2 giây (06:48:24, `CALL_ENDED protocolCode=16 byMe=false`), dù `rtp_timeout=60`. Chưa rõ nguyên nhân; xem log add-on VoIP Server quanh giờ này. Hệ quả: mất mạng vài giây cũng rớt cuộc gọi.
   - Máy 101 có mạng lại lúc 06:48:29 nhưng giữ màn hình cuộc gọi tới 06:48:52 mới nhận `481 Call/Transaction Does Not Exist`. `NET_RECOVERED` ghi lúc 06:48:33 là sai: ứng dụng coi StreamsRunning là đã nối lại mà không kiểm tra có gói tiếng về hay không.
-  - Đề xuất: chỉ báo đã nối lại khi có tiếng về; cuộc gọi không còn trên tổng đài thì báo ngay "Mất kết nối, hãy gọi lại". Người dùng chưa chọn giữ kết thúc nhanh hay chờ 15–20 giây.
+  - Đề xuất: chỉ báo đã nối lại khi có tiếng về; cuộc gọi không còn trên tổng đài thì báo ngay "Mất kết nối, hãy gọi lại". Đã chốt cách xử lý: mất mạng thì hiện "Đang kết nối lại…" khoảng 15 giây; có mạng lại trong lúc đó thì nói tiếp, quá 15 giây thì kết thúc. Muốn vậy tổng đài phải giữ máy kia ít nhất 15 giây, và `NetRecovery` (đang chờ 30–40 giây) phải rút xuống theo mốc này.
 - `update()` trả `-1` (log `VIDEO_LEVEL_UPDATE_REJECTED`, `VIDEO_UPDATE_REJECTED`): Linphone từ chối ngay, nhiều khả năng vì còn re-INVITE bị 491 đang chờ gửi lại. Ứng dụng thử lại sau 0,7 giây; phần thử lại chưa gặp dịp chạy trên máy thật.
 - Ca `sip_lan.py` "A tắt gửi (recvonly)" từng hỏng một lần trên CI (23/40 gói), chạy lại thì đạt. Chưa rõ nguyên nhân.
 - Wi-Fi sang 4G giữa cuộc gọi với tổng đài 0.2.5 trở lên: đạt trong kiểm thử tự động, chưa thử trên máy thật.
