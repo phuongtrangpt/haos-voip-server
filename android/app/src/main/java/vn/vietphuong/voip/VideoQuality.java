@@ -4,9 +4,11 @@ package vn.vietphuong.voip;
  * Quy tắc chất lượng video, tách khỏi Linphone để kiểm thử đơn vị.
  *
  * Sự thật từ mã Linphone 5.4.100 (đã xác minh): cấu hình (kích thước, fps, bitrate) chỉ được đọc khi luồng
- * khởi động; re-INVITE không đổi SDP thì luồng không khởi động lại; đổi hướng luôn dừng và khởi động lại luồng.
- * Vì vậy đổi mức phải đi qua hai re-INVITE (xem {@link LevelChange}). Bitrate video là upload_bw của Core trừ
- * phần âm thanh, nên upload = bitrate mức + 100 kbps.
+ * khởi động lại; re-INVITE không đổi SDP thì luồng không khởi động lại (fmtp không được so sánh); đổi hướng luôn
+ * dừng và khởi động lại luồng. Cách một bước (xem {@link LevelChange}): đổi kiểu hiển thị chính
+ * (main_display_mode) để buộc khởi động lại luồng ngay trong một re-INVITE giữ nguyên hướng; nếu không kiểm chứng
+ * được thì quay về hai re-INVITE. Bitrate video là upload_bw của Core trừ phần âm thanh, nên upload = bitrate mức
+ * + 100 kbps.
  *
  * Chiều GỬI ({@link VideoQuality}): mức = min(khả năng gửi, trần máy nhận đã báo). Lên chậm (20 giây), hạ ngay.
  * Chiều NHẬN ({@link ReceiveCap}): máy này tự tính trần theo RTCP do chính nó gửi (getSenderLossRate và
@@ -333,17 +335,65 @@ final class VideoQuality {
         }
     }
 
+    /** Kết quả kiểm chứng cách đổi mức một bước. */
+    enum OneStep { WAIT, OK, FALLBACK }
+
+    /** Thời hạn kiểm chứng cách một bước; quá hạn mà chưa khớp thì dùng cách hai bước. */
+    static final long ONE_STEP_CHECK_MS = 3_000;
+    /** Nhịp kiểm tra bằng chứng khởi động lại trong thời gian kiểm chứng. */
+    static final long ONE_STEP_POLL_MS = 500;
+    /** Thời hạn riêng cho bước gửi trở lại (SEND_BACK) của cách hai bước. */
+    static final long SEND_BACK_TIMEOUT_MS = 3_000;
+    /** Số lần thử lại cách một bước khi re-INVITE bị từ chối (491, 488 hoặc update lỗi), trước khi sang hai bước. */
+    static final int MAX_ONE_STEP_REJECTS = 2;
+
     /**
-     * Máy trạng thái đổi mức bằng hai re-INVITE: (1) recvonly để luồng dừng; (2) đặt cấu hình mức mới rồi
-     * sendrecv/sendonly để luồng khởi động lại với mức mới. Lỗi hoặc quá hạn được thử lại tối đa
-     * {@link #MAX_TRIES} lần; nếu vẫn lỗi ở bước (2) thì khôi phục mức cũ, và nếu cả việc khôi phục cũng lỗi
-     * thì bỏ cuộc (GIVE_UP) để bên gọi đồng bộ lại camera.
+     * Quyết định sau mỗi nhịp kiểm chứng cách một bước.
+     * Có listener log của SDK: thành công khi thấy dòng "Display mode changed" (luồng đã khởi động lại với cấu hình
+     * mới), kích thước không cần khớp (camera có thể không hỗ trợ đúng kích thước mức đích). Không có listener:
+     * thành công khi kích thước khớp (sai số chiều xoay) và luồng đang StreamsRunning. Quá hạn thì FALLBACK.
+     * Fps không dùng trong quyết định, vì camera trong phòng tối tự hạ fps.
+     */
+    static OneStep oneStepVerdict(long elapsedMs, boolean listener, boolean restartSeen,
+                                  boolean sizeMatches, boolean streamsRunning) {
+        boolean confirmed = listener ? restartSeen : (sizeMatches && streamsRunning);
+        if (confirmed) return OneStep.OK;
+        if (elapsedMs >= ONE_STEP_CHECK_MS) return OneStep.FALLBACK;
+        return OneStep.WAIT;
+    }
+
+    /** Kích thước gửi có khớp mức đích không, không phân biệt chiều ngang và dọc (720x1280 khớp 1280x720). */
+    static boolean sameSize(int w, int h, Level target) {
+        return (w == target.width && h == target.height) || (w == target.height && h == target.width);
+    }
+
+    /**
+     * Kiểu hiển thị cấu hình cho lần đổi mức kế tiếp. Chỉ lật khi kiểu đang cấu hình đã được luồng dùng
+     * (streamMode trùng configured); nếu lần lật trước chưa được dùng thì giữ nguyên, vì luồng sẽ khởi động lại
+     * khi re-INVITE kế tiếp.
+     */
+    static String nextDisplayMode(String configured, String streamMode, String a, String b) {
+        if (!configured.equals(streamMode)) return configured;
+        return a.equals(configured) ? b : a;
+    }
+
+    /**
+     * Máy trạng thái đổi mức.
+     *
+     * Cách MỘT BƯỚC (ONESTEP): một re-INVITE giữ nguyên hướng, đã đổi kiểu hiển thị chính để luồng khởi động lại.
+     * Thành công khi kích thước và fps đang gửi khớp mức đích trong {@link #ONE_STEP_CHECK_MS}; nếu không thì
+     * chuyển sang cách hai bước và ghi nhớ trong cuộc gọi.
+     *
+     * Cách HAI BƯỚC: (1) recvonly để luồng dừng; (2) đặt cấu hình mức mới rồi sendrecv/sendonly để luồng khởi động
+     * lại với mức mới. Lỗi hoặc quá hạn được thử lại tối đa {@link #MAX_TRIES} lần; nếu vẫn lỗi ở bước (2) thì
+     * khôi phục mức cũ, và nếu cả việc khôi phục cũng lỗi thì bỏ cuộc (GIVE_UP) để bên gọi đồng bộ lại camera.
+     * Bước gửi trở lại có thời hạn riêng {@link #SEND_BACK_TIMEOUT_MS}.
      */
     static final class LevelChange {
         static final int MAX_TRIES = 3;
         static final long TIMEOUT_MS = 10_000;
 
-        enum Stage { IDLE, RECV_ONLY, SEND_BACK }
+        enum Stage { IDLE, ONESTEP, RECV_ONLY, SEND_BACK }
 
         enum Action { NONE, SEND_RECV_ONLY, APPLY_AND_SEND, DONE, GIVE_UP }
 
@@ -353,6 +403,7 @@ final class VideoQuality {
         private Level result = Level.MID;
         private boolean restoring;
         private int tries;
+        private int oneStepRejects;
         private long stageAt;
 
         boolean active() {
@@ -372,11 +423,66 @@ final class VideoQuality {
             return restoring ? origin : target;
         }
 
+        /** Bắt đầu cách hai bước. */
         Action begin(Level from, Level to, long nowMs) {
-            stage = Stage.RECV_ONLY;
             origin = from;
             target = to;
             result = from;
+            restoring = false;
+            return beginTwoStep(nowMs);
+        }
+
+        /**
+         * Bắt đầu cách một bước: trả về APPLY_AND_SEND để bên gọi đặt cấu hình mức đích rồi gửi một re-INVITE
+         * giữ nguyên hướng. Kết quả kiểm chứng do bên gọi quyết định qua {@link #oneStepSucceeded} và
+         * {@link #onFailure}.
+         */
+        Action beginOneStep(Level from, Level to, long nowMs) {
+            stage = Stage.ONESTEP;
+            origin = from;
+            target = to;
+            result = from;
+            restoring = false;
+            tries = 0;
+            oneStepRejects = 0;
+            stageAt = nowMs;
+            return Action.APPLY_AND_SEND;
+        }
+
+        /**
+         * Cách một bước bị từ chối (491, 488 hoặc update lỗi): đây KHÔNG phải bằng chứng cách một bước vô dụng.
+         * Thử lại cùng cách một bước tối đa {@link #MAX_ONE_STEP_REJECTS} lần, sau đó mới sang cách hai bước.
+         */
+        Action onOneStepRejected(long nowMs) {
+            if (stage != Stage.ONESTEP) return Action.NONE;
+            if (oneStepRejects < MAX_ONE_STEP_REJECTS) {
+                oneStepRejects++;
+                stageAt = nowMs;
+                return Action.APPLY_AND_SEND;
+            }
+            return beginTwoStep(nowMs);
+        }
+
+        /**
+         * Bỏ cách một bước vì re-INVITE được chấp nhận nhưng luồng không khởi động lại (không kiểm chứng được).
+         * Bên gọi phải ghi nhớ thất bại trong cuộc gọi. Chuyển sang cách hai bước ngay, không thử lại.
+         */
+        Action abandonOneStep(long nowMs) {
+            if (stage != Stage.ONESTEP) return Action.NONE;
+            return beginTwoStep(nowMs);
+        }
+
+        /** Kiểm chứng cách một bước thành công: về trạng thái nghỉ với mức đích. */
+        Action oneStepSucceeded() {
+            if (stage != Stage.ONESTEP) return Action.NONE;
+            stage = Stage.IDLE;
+            result = target;
+            return Action.DONE;
+        }
+
+        /** Chuyển sang cách hai bước (bước 1: recvonly). */
+        private Action beginTwoStep(long nowMs) {
+            stage = Stage.RECV_ONLY;
             restoring = false;
             tries = 0;
             stageAt = nowMs;
@@ -388,7 +494,7 @@ final class VideoQuality {
          * StreamsRunning với hướng cũ, nên không được coi là thành công.
          */
         Action onStreamsRunning(long nowMs, boolean ok) {
-            if (stage == Stage.IDLE) return Action.NONE;
+            if (stage == Stage.IDLE || stage == Stage.ONESTEP) return Action.NONE;
             if (!ok) return onFailure(nowMs);
             if (stage == Stage.RECV_ONLY) {
                 stage = Stage.SEND_BACK;
@@ -404,6 +510,8 @@ final class VideoQuality {
         /** Lỗi re-INVITE, lỗi cuộc gọi hoặc quá hạn. */
         Action onFailure(long nowMs) {
             if (stage == Stage.IDLE) return Action.NONE;
+            // Cách một bước bị lỗi/từ chối: thử lại theo giới hạn, không đặt là cách vô dụng.
+            if (stage == Stage.ONESTEP) return onOneStepRejected(nowMs);
             tries++;
             stageAt = nowMs;
             if (tries < MAX_TRIES) {
@@ -424,8 +532,16 @@ final class VideoQuality {
             return Action.GIVE_UP;
         }
 
+        /** Cách một bước không tính quá hạn ở đây: bên gọi kiểm chứng sau {@link #ONE_STEP_CHECK_MS}. */
         boolean timedOut(long nowMs) {
-            return stage != Stage.IDLE && nowMs - stageAt >= TIMEOUT_MS;
+            if (stage == Stage.IDLE || stage == Stage.ONESTEP) return false;
+            long limit = stage == Stage.SEND_BACK ? SEND_BACK_TIMEOUT_MS : TIMEOUT_MS;
+            return nowMs - stageAt >= limit;
+        }
+
+        /** Thời điểm bắt đầu bước hiện tại (dùng để kiểm chứng cách một bước). */
+        long stageStartedAt() {
+            return stageAt;
         }
 
         /** Hủy giữa chừng (giữ máy, kết thúc): trở về trạng thái nghỉ, mức giữ là mức gốc. */

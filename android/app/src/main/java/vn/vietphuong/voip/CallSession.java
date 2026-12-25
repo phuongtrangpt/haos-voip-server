@@ -472,6 +472,9 @@ final class CallSession {
         core.setVideoCaptureEnabled(false);
         // Tin báo trần video đi trong hội thoại của cuộc gọi; chỉ Core của cuộc gọi bật, chat gia đình dùng Core riêng.
         core.getConfig().setInt("sip", "chat_use_call_dialogs", 1);
+        // Đặt lại kiểu hiển thị chính về giá trị gốc: nếu lần trước bị dừng giữa chừng khi đang đổi mức, không để lại
+        // kiểu khác (xem flipDisplayMode). Ghi vào bộ nhớ của Core, không ghi file ở đây.
+        core.getConfig().setString("video", DISPLAY_KEY, DISPLAY_A);
         // Tin trần đi trong hội thoại với Content-Type tự định nghĩa: Core phải khai báo, nếu không Linphone trả 415.
         core.addContentTypeSupport(VideoCapMessage.CONTENT_TYPE);
         core.setVideoDisplayEnabled(true);
@@ -833,6 +836,33 @@ final class CallSession {
     private final Runnable levelStepGap = () -> {
         if (levelChange.active()) executeLevelAction(VideoQuality.LevelChange.Action.APPLY_AND_SEND, networkUnmetered());
     };
+    /** Khóa cấu hình Core đổi để buộc luồng khởi động lại trong cách một bước (xem flipDisplayMode). */
+    private static final String DISPLAY_KEY = "main_display_mode";
+    private static final String DISPLAY_A = "Hybrid";
+    private static final String DISPLAY_B = "BlackBars";
+    /** Kiểu hiển thị mà luồng đang dùng theo bằng chứng (đã khởi động lại với giá trị này). */
+    private String displayInStream = DISPLAY_A;
+    /** Cách một bước đã bị bỏ trong cuộc gọi này (re-INVITE được nhận nhưng luồng không khởi động lại). */
+    private boolean oneStepBroken;
+    /** Số lần SDK báo khởi động lại do đổi kiểu hiển thị, chụp khi bắt đầu cách một bước. */
+    private int restartsAtBegin;
+    /** Luồng sắp khởi động lại do chính máy đổi mức: khung khóa đầu dùng mốc ngắn. */
+    private boolean selfRestart;
+    /** Thời điểm luồng vừa khởi động lại do đổi mức (-1 nếu chưa có); trong khoảng grace không tính đứng hình. */
+    private long restartAt = -1;
+    /** Đã mở lượt khung khóa và mốc khởi động lại ngay tại StreamsRunning của đổi mức. */
+    private boolean levelRestartMarked;
+    /** Kiểm chứng cách một bước theo nhịp {@link VideoQuality#ONE_STEP_POLL_MS}. */
+    private final Runnable oneStepPoll = this::pollOneStep;
+
+    /** Một nhịp kiểm chứng; lên lịch nhịp kế tiếp khi cách một bước còn đang chờ. */
+    private void pollOneStep() {
+        if (levelChange.stage() != VideoQuality.LevelChange.Stage.ONESTEP) return;
+        if (checkOneStep(SystemClock.elapsedRealtime())) afterVideoUpdate();
+        if (levelChange.stage() == VideoQuality.LevelChange.Stage.ONESTEP) {
+            handler.postDelayed(oneStepPoll, VideoQuality.ONE_STEP_POLL_MS);
+        }
+    }
     /** Máy nhận tự đề nghị nhận hình khi chiều nhận tắt mà dữ liệu hình vẫn tới (VideoRecovery.ReceiveReoffer). */
     private final VideoRecovery.ReceiveReoffer receiveReoffer = new VideoRecovery.ReceiveReoffer();
     private final Runnable levelRetry = () -> {
@@ -996,8 +1026,11 @@ final class CallSession {
             }
         }
         wantCamera = on;
-        // Tắt thì dừng camera ngay, không chờ re-INVITE xong.
-        if (!on) syncCamera();
+        // Tắt thì dừng camera ngay, không chờ re-INVITE xong; đổi mức đang chạy thì hủy trước.
+        if (!on) {
+            abortLevelChangeForCameraOff();
+            syncCamera();
+        }
         applyVideo(on);
         owner.onSessionChanged();
     }
@@ -1215,6 +1248,19 @@ final class CallSession {
     /** Sau mỗi lần cuộc gọi về StreamsRunning: đồng bộ trạng thái video và xử lý việc đang chờ. */
     private void afterVideoUpdate() {
         if (!talking || ending || completed || active == null) return;
+        // StreamsRunning trong lúc đổi mức là lúc luồng vừa khởi động lại: mở khung khóa và mốc grace NGAY, không đợi
+        // kiểm chứng xong, để mốc 750 ms tính từ lúc luồng chạy lại (và FrozenGate/ReceiveReoffer bỏ qua khoảng này).
+        long nowRestart = SystemClock.elapsedRealtime();
+        if (levelChange.active()) {
+            restartAt = nowRestart;
+            streamsAt = nowRestart;
+            startupKeyframe.reset(VideoRecovery.StartupKeyframe.SELF_RESTART_DELAY_MS);
+            frozenGate.reset();
+            selfRestart = false;
+            levelRestartMarked = true;
+        }
+        // Cách một bước: kiểm chứng ngay tại StreamsRunning (nhịp oneStepPoll vẫn chạy).
+        if (levelChange.stage() == VideoQuality.LevelChange.Stage.ONESTEP) checkOneStep(nowRestart);
         if (levelChange.active()) {
             // Đang đổi mức: StreamsRunning chỉ là thành công khi hướng gửi đúng bước. Bị từ chối (491, 488) thì Linphone
             // quay về StreamsRunning với hướng cũ, khi đó phải coi là lỗi.
@@ -1255,8 +1301,14 @@ final class CallSession {
         videoSeen = negotiated;
         videoRequested = false;
         // Luồng vừa về StreamsRunning (lần đầu hoặc sau đổi mức): mở lượt xin khung khóa mới.
-        streamsAt = SystemClock.elapsedRealtime();
-        startupKeyframe.reset();
+        // Khi đổi mức, mốc khung khóa đã mở ở StreamsRunning của lần khởi động lại (xem đầu afterVideoUpdate).
+        if (!levelRestartMarked) {
+            streamsAt = SystemClock.elapsedRealtime();
+            startupKeyframe.reset(selfRestart ? VideoRecovery.StartupKeyframe.SELF_RESTART_DELAY_MS
+                    : VideoRecovery.StartupKeyframe.DELAY_MS);
+        }
+        levelRestartMarked = false;
+        selfRestart = false;
         frozenGate.reset();
         // Mỗi lần về StreamsRunning, camera khớp đúng ý người dùng (không mở camera ngoài ý muốn).
         syncCamera();
@@ -1342,6 +1394,9 @@ final class CallSession {
         boolean unmetered = networkUnmetered();
         boolean netChanged = lastUnmetered != null && lastUnmetered != unmetered;
         lastUnmetered = unmetered;
+        // Đang đổi mức hoặc vừa khởi động lại do đổi mức: khoảng này không phải đứng hình, không phải mất gói do mạng.
+        boolean restartGrace = levelChange.active()
+                || (restartAt >= 0 && now - restartAt < VideoRecovery.RESTART_GRACE_MS);
         CallStats audio = active.getAudioStats();
         CallStats video = videoNegotiated() ? active.getVideoStats() : null;
         boolean withVideo = videoNegotiated();
@@ -1354,7 +1409,9 @@ final class CallSession {
             // Hình đang đứng hoặc vừa hồi: không tính mất gói/jitter hình vào trần (xem VideoRecovery.FrozenGate).
             CallParams capParams = active.getCurrentParams();
             float rxNowFps = capParams == null ? -1f : capParams.getReceivedFramerate();
-            boolean ignoreVideo = frozenGate.ignoreLoss(now, rxNowFps, startupKeyframe.sent());
+            // Khoảng khởi động lại do đổi mức: không coi là đứng hình, bỏ qua mất gói (không phải mạng).
+            boolean ignoreVideo = restartGrace || frozenGate.ignoreLoss(now, restartGrace ? -1f : rxNowFps,
+                    startupKeyframe.sent());
             float lossVideo = video == null || ignoreVideo ? 0f : video.getSenderLossRate();
             float jitterAudio = audio.getSenderInterarrivalJitter() * 1000f;
             float jitterVideo = video == null || ignoreVideo ? 0f : video.getSenderInterarrivalJitter() * 1000f;
@@ -1395,7 +1452,7 @@ final class CallSession {
         boolean running = active.getState() == Call.State.StreamsRunning;
         // Máy nhận tự phát hiện: chiều nhận đang tắt nhưng hình vẫn tới thì đề nghị nhận lại (tối đa 3 lần).
         float downNow = video == null ? -1f : video.getDownloadBandwidth();
-        boolean busyNow = held || videoUpdating || levelChange.active();
+        boolean busyNow = held || videoUpdating || levelChange.active() || restartGrace;
         if (receiveReoffer.update(now, downNow, localReceives(), busyNow)) {
             reofferReceive(receiveReoffer.sent(), downNow);
         }
@@ -1475,12 +1532,96 @@ final class CallSession {
                 ? remoteCapLevel : null;
     }
 
-    /** Bắt đầu đổi mức: ghi nhận hướng nhận hiện tại rồi gửi re-INVITE đầu tiên (recvonly). */
+    /**
+     * Bắt đầu đổi mức. Thử cách MỘT BƯỚC trước (một re-INVITE giữ nguyên hướng, đổi kiểu hiển thị để luồng khởi động
+     * lại); nếu cuộc gọi này đã từng thất bại cách một bước thì dùng cách HAI BƯỚC luôn.
+     */
     private void beginLevelChange(VideoQuality.Level next, boolean unmetered, long now) {
         videoUpdating = true;
         changeReceives = localReceives();
         VideoQuality.Level origin = qualityLevel;
-        driveLevelChange(levelChange.begin(origin, next, now), unmetered);
+        selfRestart = true;
+        VideoQuality.LevelChange.Action first;
+        if (oneStepBroken) {
+            first = levelChange.begin(origin, next, now);
+        } else {
+            restartsAtBegin = SdkVideoLog.displayRestarts();
+            flipDisplayMode();
+            first = levelChange.beginOneStep(origin, next, now);
+            handler.removeCallbacks(oneStepPoll);
+            handler.postDelayed(oneStepPoll, VideoQuality.ONE_STEP_POLL_MS);
+        }
+        driveLevelChange(first, unmetered);
+    }
+
+    /**
+     * Đổi kiểu hiển thị chính (video/main_display_mode) giữa Hybrid và BlackBars. Khi kiểu đổi, Linphone dừng và khởi
+     * động lại luồng video trong re-INVITE kế tiếp (video-stream.cpp: displayModeChanged), nên cấu hình kích thước,
+     * fps và bitrate của mức mới được đọc lại. Chỉ lật khi kiểu đang cấu hình đã được luồng dùng ({@link
+     * VideoQuality#nextDisplayMode}); nếu lần lật trước chưa được dùng thì giữ nguyên giá trị đã lật.
+     * Chỉ ảnh hưởng cách hiển thị hình cục bộ, không đổi hình gửi đi.
+     */
+    private void flipDisplayMode() {
+        if (core == null) return;
+        String cfg = core.getConfig().getString("video", DISPLAY_KEY, DISPLAY_A);
+        String next = VideoQuality.nextDisplayMode(cfg, displayInStream, DISPLAY_A, DISPLAY_B);
+        if (!next.equals(cfg)) core.getConfig().setString("video", DISPLAY_KEY, next);
+        Log.i("CallGiaDinh", "VIDEO_LEVEL_DISPLAY call=" + (wakeId == null ? "-" : wakeId) + " mode=" + next
+                + " pending=" + !next.equals(displayInStream));
+    }
+
+    /** Kiểu hiển thị đang cấu hình trong Core (đọc trên luồng chính). */
+    private String currentDisplayMode() {
+        return core == null ? DISPLAY_A : core.getConfig().getString("video", DISPLAY_KEY, DISPLAY_A);
+    }
+
+    /**
+     * Trả kiểu hiển thị chính về giá trị gốc khi kết thúc cuộc gọi, để việc đổi mức không để lại cấu hình trong
+     * Core (Core ghi cấu hình ra file khi đồng bộ).
+     */
+    private void restoreDisplayMode() {
+        if (core == null) return;
+        try {
+            core.getConfig().setString("video", DISPLAY_KEY, DISPLAY_A);
+        } catch (RuntimeException e) {
+            Log.w("CallGiaDinh", "VIDEO_LEVEL_DISPLAY restore_failed " + e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Kiểm chứng cách một bước (gọi từ nhịp {@link #oneStepPoll} và sau mỗi StreamsRunning). Đúng kích thước và fps
+     * của mức đích thì thành công; quá hạn mà chưa khớp thì ghi nhớ thất bại và chuyển sang cách hai bước.
+     * @return true nếu vừa hoàn tất đổi mức (thành công)
+     */
+    private boolean checkOneStep(long now) {
+        if (levelChange.stage() != VideoQuality.LevelChange.Stage.ONESTEP) return false;
+        long elapsed = now - levelChange.stageStartedAt();
+        VideoQuality.Level target = levelChange.levelToApply();
+        int[] tx = sentVideoSize();
+        boolean sizeOk = VideoQuality.sameSize(tx[0], tx[1], target);
+        boolean restartSeen = SdkVideoLog.displayRestarts() != restartsAtBegin;
+        boolean running = active != null && active.getState() == Call.State.StreamsRunning;
+        VideoQuality.OneStep verdict = VideoQuality.oneStepVerdict(elapsed, SdkVideoLog.listenerActive(),
+                restartSeen, sizeOk, running);
+        if (verdict == VideoQuality.OneStep.WAIT) return false;
+        String id = wakeId == null ? "-" : wakeId;
+        String size = tx[0] + "x" + tx[1];
+        CallParams current = active == null ? null : active.getCurrentParams();
+        float fps = current == null ? -1f : current.getSentFramerate();
+        handler.removeCallbacks(oneStepPoll);
+        if (verdict == VideoQuality.OneStep.OK) {
+            levelChange.oneStepSucceeded();
+            Log.i("CallGiaDinh", "VIDEO_LEVEL_ONESTEP call=" + id + " result=ok elapsedMs=" + elapsed
+                    + " size=" + size + " fps=" + fps + " restart=" + restartSeen + " target=" + target.name());
+            finishLevelChange(VideoQuality.LevelChange.Action.DONE, networkUnmetered());
+            return true;
+        }
+        // Re-INVITE đã được chấp nhận (không bị từ chối ở onFailure) mà luồng không khởi động lại: bỏ cách một bước.
+        oneStepBroken = true;
+        Log.i("CallGiaDinh", "VIDEO_LEVEL_ONESTEP call=" + id + " result=fallback elapsedMs=" + elapsed
+                + " size=" + size + " fps=" + fps + " restart=" + restartSeen + " target=" + target.name());
+        scheduleLevelAction(levelChange.abandonOneStep(now), networkUnmetered());
+        return false;
     }
 
     /** Bước tiếp theo của máy trạng thái đổi mức. */
@@ -1507,7 +1648,11 @@ final class CallSession {
     /** Một bước lỗi hoặc quá hạn: lấy bước kế tiếp và lên lịch thử lại sau 0,5–1,5 giây. */
     private void failLevelStep(boolean unmetered) {
         if (!levelChange.active()) return;
-        VideoQuality.LevelChange.Action next = levelChange.onFailure(SystemClock.elapsedRealtime());
+        scheduleLevelAction(levelChange.onFailure(SystemClock.elapsedRealtime()), unmetered);
+    }
+
+    /** Lên lịch bước kế tiếp đã được máy trạng thái chọn (thử lại sau độ trễ ngẫu nhiên), hoặc kết thúc ngay. */
+    private void scheduleLevelAction(VideoQuality.LevelChange.Action next, boolean unmetered) {
         if (next == VideoQuality.LevelChange.Action.DONE || next == VideoQuality.LevelChange.Action.GIVE_UP) {
             finishLevelChange(next, unmetered);
             return;
@@ -1521,12 +1666,44 @@ final class CallSession {
 
     /** Huỷ đổi mức giữa chừng và bỏ lịch thử lại đang chờ. */
     private void cancelLevelChange() {
+        boolean wasChanging = levelChange.active();
         levelChange.cancel();
         handler.removeCallbacks(levelStepGap);
+        handler.removeCallbacks(oneStepPoll);
         handler.removeCallbacks(levelRetry);
         levelRetryPending = false;
         videoUpdating = false;
+        // Đổi mức giữa chừng đã đặt mức đích vào Core: trả về mức đang dùng (không gửi re-INVITE).
+        if (wasChanging) applyCoreLevel(qualityLevel, networkUnmetered());
     }
+
+    /**
+     * Người dùng tắt hình giữa lúc đổi mức: dừng máy trạng thái và các nhịp chờ, nhưng KHÔNG xóa videoUpdating, để re-INVITE
+     * đang bay hoàn tất trước; yêu cầu tắt hình đã nằm trong pendingVideo và được áp dụng ở {@link #afterVideoUpdate}.
+     */
+    private void abortLevelChangeForCameraOff() {
+        if (!levelChange.active()) return;
+        levelChange.cancel();
+        handler.removeCallbacks(levelStepGap);
+        handler.removeCallbacks(oneStepPoll);
+        handler.removeCallbacks(levelRetry);
+        levelRetryPending = false;
+        applyCoreLevel(qualityLevel, networkUnmetered());
+        // Lưới an toàn: nếu re-INVITE đang bay không bao giờ hoàn tất, không để videoUpdating kẹt.
+        handler.removeCallbacks(offWatchdog);
+        handler.postDelayed(offWatchdog, OFF_WATCHDOG_MS);
+        Log.i("CallGiaDinh", "VIDEO_LEVEL_ABORT call=" + (wakeId == null ? "-" : wakeId) + " reason=camera_off");
+    }
+
+    /** Sau khi tắt hình giữa đổi mức, nếu vẫn kẹt videoUpdating thì xóa và áp dụng yêu cầu tắt. */
+    private final Runnable offWatchdog = () -> {
+        if (!videoUpdating || active == null || closed) return;
+        if (active.getState() != Call.State.StreamsRunning) return;
+        Log.w("CallGiaDinh", "VIDEO_LEVEL_ABORT reason=stale_update");
+        videoUpdating = false;
+        applyVideo(wantCamera);
+    };
+    private static final long OFF_WATCHDOG_MS = 10_000;
 
     /** Một re-INVITE của máy trạng thái: send=false là recvonly (dừng gửi), send=true là trở lại gửi. */
     private boolean sendStep(boolean send, boolean unmetered) {
@@ -1548,9 +1725,12 @@ final class CallSession {
     /** Kết thúc đổi mức: DONE ghi mức mới; GIVE_UP giữ mức cũ và đồng bộ lại hướng video theo wantCamera. */
     private void finishLevelChange(VideoQuality.LevelChange.Action action, boolean unmetered) {
         handler.removeCallbacks(levelRetry);
+        handler.removeCallbacks(oneStepPoll);
         levelRetryPending = false;
         VideoQuality.Level result = levelChange.result();
         qualityLevel = result;
+        // Mỗi lần đổi mức xong, re-INVITE gửi lại đã đọc kiểu hiển thị hiện có vào luồng: ghi nhận để lần lật sau chính xác.
+        if (action == VideoQuality.LevelChange.Action.DONE) displayInStream = currentDisplayMode();
         quality.forceLevel(result);
         applyCoreLevel(result, unmetered);
         videoUpdating = false;
@@ -2118,6 +2298,9 @@ final class CallSession {
     /** Giải phóng tài nguyên; vẫn ghi lịch sử nếu chưa ghi. */
     void release() {
         closed = true;
+        cancelLevelChange();
+        handler.removeCallbacks(offWatchdog);
+        restoreDisplayMode();
         if (sdkLogHeld) {
             sdkLogHeld = false;
             SdkVideoLog.release();

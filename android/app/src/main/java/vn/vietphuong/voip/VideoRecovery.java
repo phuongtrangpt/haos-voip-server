@@ -284,12 +284,22 @@ final class VideoRecovery {
         static final int MAX = 5;
         static final float ZERO_FPS = 0.5f;
 
+        /** Mốc chờ sau khi luồng khởi động lại do chính máy gây ra (đổi mức): ngắn hơn, vì không phải mạng. */
+        static final long SELF_RESTART_DELAY_MS = 750;
+
         private long lastAt = -1;
         private int sent;
+        private long delayMs = DELAY_MS;
 
         void reset() {
+            reset(DELAY_MS);
+        }
+
+        /** Mở lượt mới với mốc chờ cho trước (0,5-1 giây khi luồng do đổi mức khởi động lại). */
+        void reset(long delay) {
             lastAt = -1;
             sent = 0;
+            delayMs = delay;
         }
 
         /**
@@ -303,7 +313,7 @@ final class VideoRecovery {
         boolean update(long now, long streamsAt, boolean running, boolean receivingVideo, float rxFps, float downKbps) {
             if (!running || !receivingVideo || streamsAt < 0) return false;
             if (downKbps <= 0 || rxFps < 0 || rxFps >= ZERO_FPS) return false;
-            if (now - streamsAt < DELAY_MS) return false;
+            if (now - streamsAt < delayMs) return false;
             if (sent >= MAX) return false;
             if (lastAt >= 0 && now - lastAt < GAP_MS) return false;
             lastAt = now;
@@ -315,6 +325,12 @@ final class VideoRecovery {
             return sent;
         }
     }
+
+    /**
+     * Khoảng sau khi luồng khởi động lại do đổi mức mà không coi là đứng hình, không tính mất gói và không kích hoạt
+     * đề nghị nhận hình (FrozenGate, ReceiveReoffer).
+     */
+    static final long RESTART_GRACE_MS = 3_000;
 
     /** Khoảng chờ giữa re-INVITE đầu (recvonly) và re-INVITE gửi trở lại khi đổi mức, để không chồng lệnh. */
     static final long LEVEL_STEP_GAP_MS = 700;
@@ -340,7 +356,7 @@ final class VideoRecovery {
     static final class ReceiveReoffer {
         static final float MIN_KBPS = 50f;
         static final int CONSECUTIVE = 2;
-        static final long GAP_MS = 4_000;
+        static final long GAP_MS = 3_000;
         static final int MAX = 3;
 
         private int streak;

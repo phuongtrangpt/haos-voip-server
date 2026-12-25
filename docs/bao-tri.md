@@ -48,7 +48,7 @@ Trình tự bình thường ở máy nhận: `PUSH_RECEIVED` → `SIP_REGISTERED
 - `getRemoteParams()` giải phóng đối tượng đã trả ở lần gọi trước. Chỉ đọc qua `RemoteVideo`; giữ lại đối tượng sẽ làm sập ứng dụng (bản 1175).
 - Đối tượng `Call` trong Java không có `equals`: so bằng `CallSession.sameCall()`.
 - `Call.isCameraEnabled()` mặc định là bật, không cho biết ý người dùng. Dùng `wantCamera`.
-- Kích thước, khung hình và bitrate chỉ được đọc khi luồng khởi động. Đổi mức giữa cuộc gọi cần hai re-INVITE, và phải đặt `setUploadBandwidth` trước khi bật.
+- Kích thước, khung hình và bitrate chỉ được đọc khi luồng khởi động. Đổi mức giữa cuộc gọi: đặt cấu hình mới, đổi `video/main_display_mode` (`Hybrid` ↔ `BlackBars`) rồi gửi một re-INVITE giữ nguyên chiều; SDK thấy kiểu hiển thị đổi thì khởi động lại luồng. Không được thì mới dùng hai re-INVITE. Phải đặt `setUploadBandwidth` trước khi gửi.
 - VP8 trên máy thật gửi 1400–2100 kbps dù đặt 600; H.264 giữ đúng mức hơn. Đó là lý do ứng dụng chỉ dùng H.264.
 - `getSentFramerate()` giữ giá trị cũ khi bộ mã hóa đã dừng. Muốn biết còn gửi hình không thì xem upload đo được (`VideoRecovery.SendWatch`).
 - `update()` trả lỗi ngay khi re-INVITE trước chưa xong, thường gặp sau khi đổi mạng. Chỉ ngắt preview sau khi `update()` được chấp nhận.
@@ -108,7 +108,7 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 
 - Bản sau 1178, cần thử trên máy thật: khung xem trước, cửa sổ thu nhỏ khi bên kia xoay máy (cả hai chiều, và sau khi tắt rồi mở màn hình), chữ trên nút nguồn tiếng, tắt màn hình khi đang gọi rồi cúp máy từ bên kia.
 - Đứng hình sau khi máy gửi đổi camera hoặc xoay (đo trên bản 1178, tổng đài 0.2.6, có mã hóa): camera và luồng gửi vẫn chạy, nhưng máy nhận mất 3–8% gói hình, không dựng được khung khóa và có lần đứng khoảng 33 giây. Tiếng không mất gói. Nguyên nhân mất gói chưa xác định; kiểm thử không mã hóa trong container không mất gói nào.
-- Đứng hình KHÔNG mất gói (bản 1184, tổng đài 0.2.6): khi đổi mức, máy gửi phát hai re-INVITE cách khoảng 0,25 giây (`recvonly` rồi `sendrecv`) nhưng máy kia chỉ nhận lệnh đầu, nên ở `SendOnly` và bỏ hình tới hết cuộc. Dấu hiệu: `VIDEO_NET` có `rx=0x0`, `downKbps` vẫn cao, `lossMine=0`. Ứng dụng sau bản 1187 giãn hai lệnh 0,7 giây và tự đề nghị nhận lại (`VIDEO_RX_REOFFER`); cần đo lại trên máy thật.
+- Đứng hình KHÔNG mất gói (bản 1184, tổng đài 0.2.6): khi đổi mức, máy gửi phát hai re-INVITE cách khoảng 0,25 giây (`recvonly` rồi `sendrecv`) nhưng máy kia chỉ nhận lệnh đầu, nên ở `SendOnly` và bỏ hình tới hết cuộc. Dấu hiệu: `VIDEO_NET` có `rx=0x0`, `downKbps` vẫn cao, `lossMine=0`. Ứng dụng sau bản 1187 giãn hai lệnh 0,7 giây và tự đề nghị nhận lại (`VIDEO_RX_REOFFER`). Thử với tổng đài có SRTP cho thấy giãn 0,7 giây không đủ, nên bản sau 1188 đổi mức bằng một re-INVITE (`VIDEO_LEVEL_ONESTEP`); trong container đạt 5/5 lần đổi khóa liên tiếp, hai chiều đủ gói. Cần đo lại trên máy thật.
 - Cách đọc log để tìm chỗ mất gói: dòng `VIDEO_NET` (mỗi 5 giây) có `lossMine` là mất gói máy này đo trên luồng nhận, `lossChain` là mất gói tổng đài báo về luồng máy này gửi (chặng máy tới tổng đài). Dòng `SDK_VIDEO` cho biết yêu cầu khung khóa có tới bộ mã hóa không (`FIR_RX`, `ENC_REQ`, `ENC_IFRAME`).
 - Android 10 và 11: Bluetooth hỏng thì về loa ngay, không thử lại nhiều lần như Android 12 trở lên.
 - Lịch sử cuộc gọi: cuộc bị máy gọi hủy trong lúc chờ đánh thức có lúc ghi "Chưa kết nối", có lúc "Không trả lời". Chưa xác định nguyên nhân.
@@ -121,3 +121,4 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 - Kẹt "Đang kết nối cuộc gọi…" từng gặp một lần ở 1174. Bản 1175 có cơ chế tự phục hồi, nhưng chưa tìm được nguyên nhân gốc.
 - Camera máy tính bảng ở 720p có lúc chỉ đạt khoảng 10 hình/giây; ngày khác đo được 17–20.
 - Kiểm thử tự động chưa có trường hợp NAT kèm SRTP.
+- Khi viết máy khách SRTP giả: số thứ tự RTP phải liên tục theo từng SSRC (nhảy ngẫu nhiên bị SRTP coi là phát lại và bỏ), và re-INVITE phải giữ số payload đã thương lượng. Sai một trong hai sẽ trông như tổng đài ngừng gửi hình.

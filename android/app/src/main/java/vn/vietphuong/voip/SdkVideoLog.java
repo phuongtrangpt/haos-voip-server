@@ -3,6 +3,7 @@ package vn.vietphuong.voip;
 import android.os.SystemClock;
 import android.util.Log;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import org.linphone.core.Factory;
 import org.linphone.core.LogLevel;
@@ -30,6 +31,10 @@ final class SdkVideoLog {
     private static int holds;
     private static int savedMask;
     private static final Budget budget = new Budget();
+    /** Nhãn của dòng SDK báo luồng video khởi động lại do đổi kiểu hiển thị (bằng chứng của cách đổi mức một bước). */
+    static final String DISPLAY_RESTART = "DISPLAY_RESTART";
+    /** Số lần SDK báo khởi động lại luồng do đổi kiểu hiển thị, đếm từ lúc tiến trình có listener. */
+    private static final AtomicInteger displayRestarts = new AtomicInteger();
 
     private SdkVideoLog() {
     }
@@ -55,11 +60,23 @@ final class SdkVideoLog {
             @Override
             public void onLogMessageWritten(LoggingService logService, String domain, LogLevel level, String message) {
                 String tag = classify(message);
+                // Đếm trước khi giới hạn số dòng: bằng chứng khởi động lại không được mất vì ngân sách log.
+                if (DISPLAY_RESTART.equals(tag)) displayRestarts.incrementAndGet();
                 if (tag == null || !budget.take(SystemClock.elapsedRealtime())) return;
                 String detail = safeDetail(message);
                 Log.i(TAG, "SDK_VIDEO " + tag + " level=" + level + (detail == null ? "" : " msg=" + detail));
             }
         };
+    }
+
+    /** Số lần SDK đã báo khởi động lại luồng do đổi kiểu hiển thị. Dùng để so trước/sau một re-INVITE. */
+    static int displayRestarts() {
+        return displayRestarts.get();
+    }
+
+    /** Có listener log của SDK không. Không có thì không có bằng chứng khởi động lại (xem VideoQuality). */
+    static synchronized boolean listenerActive() {
+        return installed && service != null;
     }
 
     /** Bật mức Message cho cuộc gọi có hình. Gọi cặp với {@link #release()}. */
@@ -101,6 +118,7 @@ final class SdkVideoLog {
     static String classify(String message) {
         if (message == null) return null;
         String lower = message.toLowerCase(Locale.ROOT);
+        if (message.contains("Display mode changed")) return DISPLAY_RESTART;
         if (message.contains("Got RTCP FIR")) return "FIR_RX";
         if (message.contains("Ignoring RTCP FIR")) return "FIR_IGNORED";
         if (message.contains("Got RTCP PLI")) return "PLI_RX";
