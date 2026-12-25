@@ -95,6 +95,21 @@ final class AudioRouteRules {
         return requestGeneration == currentGeneration;
     }
 
+    /**
+     * Chữ ngắn một dòng trên nút nguồn tiếng, theo nguồn thật: "Bluetooth", "Tai nghe", "Loa ngoài", "Loa trong".
+     * Đang chờ tai nghe nối thì "Đang kết nối…".
+     */
+    static String shortLabel(Kind kind, boolean connecting) {
+        if (connecting) return "Đang kết nối…";
+        switch (kind) {
+            case BLUETOOTH: return "Bluetooth";
+            case WIRED: return "Tai nghe";
+            case SPEAKER: return "Loa ngoài";
+            case EARPIECE: return "Loa trong";
+            default: return "Âm thanh";
+        }
+    }
+
     /** Nhãn hiện trên nút và bảng chọn. Đang chờ thì nói rõ là đang kết nối. */
     static String label(Kind kind, boolean connecting, String deviceName) {
         String name = deviceName == null || deviceName.isEmpty() ? "" : " · " + deviceName;

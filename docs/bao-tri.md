@@ -99,7 +99,9 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 
 ## Chưa kiểm chứng hoặc còn mở
 
-- Bản sau 1177, cần thử trên máy thật: tai nghe Bluetooth tự nhận và biểu tượng nguồn tiếng, khung xem trước khi xoay 90 và 270 độ, cửa sổ thu nhỏ khi bên kia xoay máy, chỉ còn một màn hình cuộc gọi sau nhiều cuộc liên tiếp.
+- Bản sau 1178, cần thử trên máy thật: khung xem trước, cửa sổ thu nhỏ khi bên kia xoay máy (cả hai chiều, và sau khi tắt rồi mở màn hình), chữ trên nút nguồn tiếng, tắt màn hình khi đang gọi rồi cúp máy từ bên kia.
+- Đứng hình sau khi máy gửi đổi camera hoặc xoay (đo trên bản 1178, tổng đài 0.2.6, có mã hóa): camera và luồng gửi vẫn chạy, nhưng máy nhận mất 3–8% gói hình, không dựng được khung khóa và có lần đứng khoảng 33 giây. Tiếng không mất gói. Nguyên nhân mất gói chưa xác định; kiểm thử không mã hóa trong container không mất gói nào.
+- Cách đọc log để tìm chỗ mất gói: dòng `VIDEO_NET` (mỗi 5 giây) có `lossMine` là mất gói máy này đo trên luồng nhận, `lossChain` là mất gói tổng đài báo về luồng máy này gửi (chặng máy tới tổng đài). Dòng `SDK_VIDEO` cho biết yêu cầu khung khóa có tới bộ mã hóa không (`FIR_RX`, `ENC_REQ`, `ENC_IFRAME`).
 - Android 10 và 11: Bluetooth hỏng thì về loa ngay, không thử lại nhiều lần như Android 12 trở lên.
 - Lịch sử cuộc gọi: cuộc bị máy gọi hủy trong lúc chờ đánh thức có lúc ghi "Chưa kết nối", có lúc "Không trả lời". Chưa xác định nguyên nhân.
 - Đổi mạng giữa cuộc gọi video: bản 1176 bị đứng hình khoảng 30 giây và camera bên kia tự tắt; bản sau 1176 đã sửa nhưng chưa thử lại trên máy thật.

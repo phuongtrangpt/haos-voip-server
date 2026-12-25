@@ -20,4 +20,6 @@
     <color name="presence_offline">#6B7280</color>
     <!-- Chữ trên nền hình video: luôn trắng vì có lớp mờ tối. -->
     <color name="call_on_video">#FFFFFF</color>
+    <!-- Nút thường trên hình video: nền tối mờ, chữ trắng đọc được trên cả hình sáng lẫn tối. -->
+    <color name="call_btn_neutral">#8C101418</color>
 </resources>

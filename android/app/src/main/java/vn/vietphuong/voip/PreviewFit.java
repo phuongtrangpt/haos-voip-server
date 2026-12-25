@@ -40,4 +40,19 @@ final class PreviewFit {
     static boolean landscape(int frameW, int frameH) {
         return frameW > 0 && frameH > 0 && frameW > frameH;
     }
+
+    /**
+     * Kích thước hình nguồn để đặt cho khung xem trước (không phụ thuộc việc SDK có gọi setAspectRatio hay không).
+     * Ưu tiên kích thước đang gửi (đã theo chiều hiển thị). Chưa có (mới bật camera) thì suy từ mức hiện tại và
+     * chiều cửa sổ: cửa sổ ngang thì rộng hơn, dọc thì cao hơn. Không biết gì thì trả {0, 0}.
+     */
+    static int[] sourceSize(int sentW, int sentH, int levelW, int levelH, boolean windowLandscape) {
+        if (sentW > 0 && sentH > 0) return new int[]{sentW, sentH};
+        if (levelW > 0 && levelH > 0) {
+            int big = Math.max(levelW, levelH);
+            int small = Math.min(levelW, levelH);
+            return windowLandscape ? new int[]{big, small} : new int[]{small, big};
+        }
+        return new int[]{0, 0};
+    }
 }

@@ -69,7 +69,37 @@ public class PipRulesTest {
         assertEquals("audio", PipRules.ratioKey(false, 1280, 720));
     }
 
+    @Test
+    public void kichThuocTamThoiKhongLamNhayVeBaBon() {
+        // Đã biết hình 16:9, rồi kích thước tạm thành 0x0: vẫn giữ 16:9.
+        int[] wide = PipRules.keepRatio(null, 1280, 720, true);
+        assertArrayEquals(PipRules.ratio(1280, 720, true), wide);
+        assertArrayEquals(wide, PipRules.keepRatio(wide, 0, 0, true));
+    }
+
+    @Test
+    public void chuaBietBaoGioThiDungBaBon() {
+        assertArrayEquals(new int[]{3, 4}, PipRules.keepRatio(null, 0, 0, true));
+    }
+
+    @Test
+    public void benKiaDoiChieuThiTheoKichThuocMoi() {
+        int[] wide = PipRules.keepRatio(null, 1280, 720, true);
+        int[] tall = PipRules.keepRatio(wide, 720, 1280, true);
+        assertTrue(ratioValue(tall) > 0.55 && ratioValue(tall) < 0.57);
+    }
+
+    @Test
+    public void chiThoaiVanHaiMotHai() {
+        assertArrayEquals(new int[]{2, 1}, PipRules.keepRatio(new int[]{9, 16}, 0, 0, false));
+    }
+
     private static double ratioValue(int[] r) {
         return (double) r[0] / r[1];
+    }
+    @Test
+    public void thoaiKhongDeLaiTiLeTrenNenCuaHinh() {
+        // Chưa từng có hình (kích thước 0x0) thì 3:4, không lấy 2:1 của thoại.
+        assertArrayEquals(new int[]{3, 4}, PipRules.keepRatio(null, 0, 0, true));
     }
 }

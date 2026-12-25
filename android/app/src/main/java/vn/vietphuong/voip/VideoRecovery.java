@@ -203,4 +203,116 @@ final class VideoRecovery {
             return sent;
         }
     }
+
+    /**
+     * Quyết định có bỏ qua mất gói/jitter hình khi tính trần nhận hay không, để đứng hình do khung khóa chưa về
+     * không làm hạ mức oan:
+     * - Hình đang đứng (dưới FROZEN_FPS) và còn lượt xin khung khóa: bỏ qua mất gói.
+     * - Hình vừa hồi (từ FROZEN_FPS) chưa ổn định đủ STABLE_MS: bỏ qua mất gói, tránh hạ mức ngay lúc vừa chạy lại.
+     * - Đã xin đủ lượt mà hình vẫn đứng: không bỏ qua nữa, để trần nhận có thể hạ một mức (đường thoát khi mạng xấu thật).
+     * - rxFps -1 (chưa có số liệu): không bỏ qua.
+     */
+    static final class FrozenGate {
+        static final float FROZEN_FPS = 5f;
+        /** Hình phải chạy ổn liên tục bấy lâu mới coi là đã hồi và đặt lại đợt. */
+        static final long STABLE_MS = 5_000;
+        /** Thời gian đứng tối đa tính từ lúc bắt đầu đứng; quá thì tính mất gói bình thường. */
+        static final long FREEZE_MAX_MS = 12_000;
+        /** Tổng thời gian bỏ qua tối đa của một đợt (đứng + ổn định). Không đặt lại khi luồng mới chưa từng ổn. */
+        static final long BUDGET_MS = FREEZE_MAX_MS + STABLE_MS;
+
+        private long frozenSince = -1;
+        private long runningSince = -1;
+        private long ignoredMs;
+        private long lastAt = -1;
+        private boolean lastIgnored;
+
+        /**
+         * Gọi khi luồng mới về StreamsRunning. Chỉ xóa mốc chạy ổn tạm thời; đồng hồ đứng và ngân sách giữ nguyên,
+         * để việc hạ mức tạo luồng mới không mở lại 12 giây bỏ qua.
+         */
+        void reset() {
+            runningSince = -1;
+            lastIgnored = false;
+        }
+
+        /**
+         * @param keyframesSent số lượt xin khung khóa đã gửi cho luồng hiện tại
+         * @return true nếu nên bỏ qua mất gói/jitter hình lúc này
+         */
+        boolean ignoreLoss(long now, float rxFps, int keyframesSent) {
+            // Cộng thời gian của khoảng trước đó nếu khoảng đó đã được bỏ qua; kẹp theo ngân sách.
+            if (lastIgnored && lastAt >= 0 && now > lastAt) {
+                ignoredMs = Math.min(BUDGET_MS, ignoredMs + (now - lastAt));
+            }
+            lastAt = now;
+            boolean ignore;
+            if (rxFps < 0) {
+                // Chưa có số liệu: không bỏ qua, không đổi trạng thái đợt.
+                ignore = false;
+            } else if (rxFps < FROZEN_FPS) {
+                // Nhấp nháy dưới ngưỡng không đặt lại đồng hồ đứng; chỉ mốc ổn định tạm thời bị xóa.
+                runningSince = -1;
+                if (frozenSince < 0) frozenSince = now;
+                boolean inTime = now - frozenSince <= FREEZE_MAX_MS;
+                boolean moreKeyframes = keyframesSent < StartupKeyframe.MAX;
+                ignore = inTime && moreKeyframes && ignoredMs < BUDGET_MS;
+            } else {
+                if (runningSince < 0) runningSince = now;
+                if (now - runningSince >= STABLE_MS) {
+                    // Đã ổn đủ lâu: đợt kết thúc, đặt lại đồng hồ và ngân sách.
+                    frozenSince = -1;
+                    ignoredMs = 0;
+                    ignore = false;
+                } else {
+                    ignore = ignoredMs < BUDGET_MS;
+                }
+            }
+            lastIgnored = ignore;
+            return ignore;
+        }
+    }
+
+    /**
+     * Xin khung khóa ngay khi luồng mới khởi động, không chờ ổn định. Sau StreamsRunning mà đã nhận dữ liệu nhưng khung
+     * hình nhận vẫn 0 quá {@link #DELAY_MS} thì xin; lặp lại mỗi {@link #GAP_MS}, tối đa {@link #MAX} lần cho mỗi luồng.
+     * Mỗi lần về StreamsRunning (kể cả sau đổi mức) gọi {@link #reset()} để có lượt mới.
+     */
+    static final class StartupKeyframe {
+        static final long DELAY_MS = 2_000;
+        static final long GAP_MS = 2_000;
+        static final int MAX = 5;
+        static final float ZERO_FPS = 0.5f;
+
+        private long lastAt = -1;
+        private int sent;
+
+        void reset() {
+            lastAt = -1;
+            sent = 0;
+        }
+
+        /**
+         * @param streamsAt thời điểm (ms) luồng vừa về StreamsRunning, -1 nếu chưa có
+         * @param running cuộc gọi đang ở StreamsRunning (nếu không, SDK bỏ qua yêu cầu)
+         * @param receivingVideo bên kia đang gửi hình
+         * @param rxFps khung hình nhận được, -1 nếu chưa có số liệu
+         * @param downKbps tốc độ nhận đo được, -1 nếu chưa có số liệu
+         * @return true nếu nên gửi yêu cầu khung khóa lúc này
+         */
+        boolean update(long now, long streamsAt, boolean running, boolean receivingVideo, float rxFps, float downKbps) {
+            if (!running || !receivingVideo || streamsAt < 0) return false;
+            if (downKbps <= 0 || rxFps < 0 || rxFps >= ZERO_FPS) return false;
+            if (now - streamsAt < DELAY_MS) return false;
+            if (sent >= MAX) return false;
+            if (lastAt >= 0 && now - lastAt < GAP_MS) return false;
+            lastAt = now;
+            sent++;
+            return true;
+        }
+
+        int sent() {
+            return sent;
+        }
+    }
 }

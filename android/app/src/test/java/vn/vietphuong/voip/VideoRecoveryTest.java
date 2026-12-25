@@ -249,4 +249,68 @@ public class VideoRecoveryTest {
         streak = VideoRecovery.overshootStreak(streak, false, 1_200f);
         assertTrue(VideoRecovery.overshoots(streak));
     }
+    @Test
+    public void khongHaMucKhiHinhDungVaConLuotXinKhungKhoa() {
+        VideoRecovery.FrozenGate g = new VideoRecovery.FrozenGate();
+        // Số đo thật lúc kẹt (1,1 và 3,6 khung/giây) và chưa xin đủ lượt: bỏ qua mất gói.
+        assertTrue(g.ignoreLoss(10_000, 1.1f, 0));
+        assertTrue(g.ignoreLoss(12_000, 3.6f, 4));
+    }
+
+    @Test
+    public void khongHaMucNgayLucVuaHoiVaChoOnDinhTruoc5Giay() {
+        VideoRecovery.FrozenGate g = new VideoRecovery.FrozenGate();
+        assertTrue(g.ignoreLoss(20_000, 15f, 2));
+        assertTrue(g.ignoreLoss(24_000, 15f, 2));
+        assertFalse(g.ignoreLoss(25_000, 15f, 2));
+    }
+
+    @Test
+    public void choHaMotMucKhiDaXinDuLuotVanDung() {
+        VideoRecovery.FrozenGate g = new VideoRecovery.FrozenGate();
+        assertFalse(g.ignoreLoss(30_000, 0f, VideoRecovery.StartupKeyframe.MAX));
+        assertFalse(g.ignoreLoss(31_000, -1f, 0));
+    }
+
+    @Test
+    public void hinhDung2KhungGiayHetBoQuaSau12Giay() {
+        VideoRecovery.FrozenGate g = new VideoRecovery.FrozenGate();
+        for (long t = 0; t <= 12_000; t += 3_000) assertTrue("t=" + t, g.ignoreLoss(t, 2f, 0));
+        assertFalse(g.ignoreLoss(15_000, 2f, 0));
+    }
+
+    @Test
+    public void nhapNhayDuoiNguongKhongDatLaiDongHoDung() {
+        VideoRecovery.FrozenGate g = new VideoRecovery.FrozenGate();
+        assertTrue(g.ignoreLoss(0, 2f, 0));
+        assertTrue(g.ignoreLoss(3_000, 6f, 0));   // vượt ngưỡng nhưng chưa đủ 5 giây ổn định
+        assertTrue(g.ignoreLoss(6_000, 2f, 0));   // tụt lại: đồng hồ đứng vẫn tính từ 0
+        assertTrue(g.ignoreLoss(9_000, 6f, 0));
+        assertTrue(g.ignoreLoss(12_000, 2f, 0));
+        assertFalse(g.ignoreLoss(15_000, 2f, 0)); // quá 12 giây kể từ lúc bắt đầu đứng
+    }
+
+    @Test
+    public void chayOnDinhRoiDungLaiCoDong12Giay() {
+        VideoRecovery.FrozenGate g = new VideoRecovery.FrozenGate();
+        assertTrue(g.ignoreLoss(0, 2f, 0));
+        assertTrue(g.ignoreLoss(3_000, 2f, 0));
+        assertTrue(g.ignoreLoss(6_000, 20f, 0));  // bắt đầu ổn
+        assertTrue(g.ignoreLoss(9_000, 20f, 0));
+        assertFalse(g.ignoreLoss(12_000, 20f, 0)); // ổn đủ 5 giây: đợt kết thúc
+        assertTrue(g.ignoreLoss(15_000, 2f, 0));   // đứng lại: đồng hồ 12 giây mới
+        assertTrue(g.ignoreLoss(24_000, 2f, 0));
+        assertFalse(g.ignoreLoss(30_000, 2f, 0));
+    }
+
+    @Test
+    public void luongMoiSauHaMucKhongMoLai12Giay() {
+        VideoRecovery.FrozenGate g = new VideoRecovery.FrozenGate();
+        for (long t = 0; t <= 12_000; t += 3_000) g.ignoreLoss(t, 2f, 0);
+        assertFalse(g.ignoreLoss(15_000, 2f, 0));
+        // Luồng mới do hạ mức, hình chưa từng chạy ổn: không được mở lại 12 giây.
+        g.reset();
+        assertFalse(g.ignoreLoss(18_000, 2f, 0));
+        assertFalse(g.ignoreLoss(21_000, 2f, 0));
+    }
 }

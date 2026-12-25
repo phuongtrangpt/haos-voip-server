@@ -64,6 +64,8 @@ final class SipRegistrationDiagnostics implements LoggingServiceListener {
         stopped = true;
         handler.removeCallbacks(timeout);
         service.setLogLevelMask(previousMask);
+        // Cuộc gọi có hình còn đang chạy thì vẫn cần mức Message cho SdkVideoLog.
+        SdkVideoLog.keepLevel(service);
         service.removeListener(this);
         if (active == this) active = null;
         emit("end result=" + reason);

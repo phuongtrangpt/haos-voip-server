@@ -140,6 +140,16 @@ public class AudioRouteRulesTest {
     // ----- Nhãn -----
 
     @Test
+    public void chuNganTheoNguonThat() {
+        assertEquals("Bluetooth", AudioRouteRules.shortLabel(Kind.BLUETOOTH, false));
+        assertEquals("Tai nghe", AudioRouteRules.shortLabel(Kind.WIRED, false));
+        assertEquals("Loa ngoài", AudioRouteRules.shortLabel(Kind.SPEAKER, false));
+        assertEquals("Loa trong", AudioRouteRules.shortLabel(Kind.EARPIECE, false));
+        assertEquals("Đang kết nối…", AudioRouteRules.shortLabel(Kind.BLUETOOTH, true));
+        assertEquals("Đang kết nối…", AudioRouteRules.shortLabel(Kind.WIRED, true));
+    }
+
+    @Test
     public void nhanDangKetNoiVaTenTaiNghe() {
         assertEquals("Đang kết nối Bluetooth…", AudioRouteRules.label(Kind.BLUETOOTH, true, "X"));
         assertEquals("Bluetooth · Tai nghe A", AudioRouteRules.label(Kind.BLUETOOTH, false, "Tai nghe A"));

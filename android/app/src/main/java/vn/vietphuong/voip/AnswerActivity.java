@@ -82,8 +82,13 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
     private String loadedAvatar = "";
     private boolean pipReady;
     private boolean pipVideo;
-    /** Khóa tỉ lệ PiP đã đặt (kích thước hình bên kia), để chỉ đặt lại khi đổi. */
-    private String pipKey = "";
+    /** Tỉ lệ PiP đã đặt cho cửa sổ (kể cả thoại 2:1). */
+    private int[] pipRatio;
+    /** Tỉ lệ của lần có hình gần nhất (chỉ ghi khi kích thước hình đã biết); thoại không để lại tỉ lệ ở đây. */
+    private int[] pipVideoRatio;
+    /** Chu kỳ kiểm tra tỉ lệ PiP (ms). */
+    private static final long PIP_WATCH_MS = 1000;
+    private final Runnable pipWatch = this::watchPipRatio;
     /** Lớp phủ video đang ở chế độ chỉ hình PiP. */
     private boolean pipOnlyShown;
     private View extras;
@@ -94,6 +99,11 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
     private TextureView videoRemote;
     /** Khung camera tự xem: CaptureTextureView của Linphone, biết kích thước hình đã chụp. */
     private PreviewTextureView videoPreview;
+    /** Tỉ lệ hình nguồn đã đặt cho khung xem trước (để không đặt lại khi không đổi). */
+    private int previewSrcW;
+    private int previewSrcH;
+    /** Dòng PREVIEW_FIT gần nhất, tránh ghi log lặp. */
+    private String lastPreviewLog = "";
     private View previewCard;
     private View videoRow;
     private LinearLayout column;
@@ -221,6 +231,7 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         videoPreview = findViewById(R.id.call_preview_video);
         // Kích thước hình chụp đổi (đổi mức, camera, xoay): khung nhỏ tính lại tỉ lệ ngay.
         videoPreview.setSizeListener(() -> sizePreview(compactMode));
+        handler.postDelayed(pipWatch, PIP_WATCH_MS);
         previewCard = findViewById(R.id.call_preview_card);
         // Cắt hình camera theo viền bo góc của khung.
         previewCard.setClipToOutline(true);
@@ -340,7 +351,10 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         if (!talking) dismissDialog();
         if (talking) {
             toggle(mic, session.micMuted(), session.micMuted() ? "Mở mic" : "Tắt mic");
-            routeButton(speaker);
+            // Biểu tượng mic phản ánh trạng thái: đang nói thì mic thường, đang tắt thì mic gạch chéo.
+            mic.setIcon(AppCompatResources.getDrawable(this,
+                    session.micMuted() ? R.drawable.ic_mic_off : R.drawable.ic_call_mic));
+            routeButton(speaker, false, true);
             route.setContentDescription("Chọn nguồn âm thanh · " + session.audioRouteLabel());
             toggle(hold, session.held, session.held ? "Tiếp tục" : "Giữ máy");
             String label = sending ? "Tắt camera" : "Bật camera";
@@ -385,16 +399,14 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         if (session.videoActive()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // Cập nhật khi đổi trạng thái đàm thoại hoặc đổi trạng thái video (đổi tỉ lệ PiP).
-        // Tỉ lệ khung PiP theo kích thước hình bên kia; đổi kích thước (kể cả bên kia xoay máy) thì cập nhật lại.
-        int[] remoteSize = video ? session.remoteVideoSize() : null;
-        String key = PipRules.ratioKey(video, remoteSize == null ? 0 : remoteSize[0],
-                remoteSize == null ? 0 : remoteSize[1]);
-        if (supportsMinimize() && (pipReady != talking || pipVideo != video || !key.equals(pipKey))) {
+        // Tỉ lệ khung PiP theo hình bên kia: nhịp 1 giây (watchPipRatio) đã theo dõi đổi kích thước.
+        if (supportsMinimize() && (pipReady != talking || pipVideo != video)) {
             pipReady = talking;
             pipVideo = video;
-            pipKey = key;
             setPictureInPictureParams(pipParams(talking));
         }
+        // Tỉ lệ hình đổi (kể cả khi render() chạy trước nhịp 1 giây) thì đặt lại ngay.
+        applyPipRatio();
         syncVideo(session);
         if (pip && session.completed) finish();
     }
@@ -424,12 +436,12 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
             videoTimerOn = true;
         }
         boolean muted = session.micMuted();
-        iconButton(vMic, muted, muted ? "Mở mic" : "Tắt mic", muted ? R.drawable.ic_mic_off : R.drawable.ic_call_mic);
-        routeButton(vSpeaker);
+        iconButton(vMic, muted, muted ? "Mở mic" : "Tắt mic", muted ? R.drawable.ic_mic_off : R.drawable.ic_call_mic, true);
+        routeButton(vSpeaker, true, false);
         // Biểu tượng camera phản ánh đúng trạng thái: đang bật thì hiện camera, đang tắt thì hiện camera gạch chéo.
         String cam = sending ? "Tắt camera" : "Bật camera";
         iconButton(vCamera, sending, locked ? cam + ", tạm khóa lúc này" : cam,
-                sending ? R.drawable.ic_videocam : R.drawable.ic_videocam_off);
+                sending ? R.drawable.ic_videocam : R.drawable.ic_videocam_off, true);
         vCamera.setEnabled(!locked);
         vCamera.setAlpha(locked ? 0.5f : 1f);
         vSwitch.setVisibility(sending && session.canSwitchCamera() ? View.VISIBLE : View.GONE);
@@ -438,12 +450,11 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         vEnd.setEnabled(!session.ending);
     }
 
-    /** Nút chỉ có biểu tượng: tô sáng khi đang bật, mô tả tiếng Việt cho trợ năng. */
     /**
      * Nút nguồn tiếng theo nguồn thật (đọc từ hệ thống): icon và nhãn đổi theo tai nghe/loa; sáng khi không phải
      * loa trong; đang nối Bluetooth/tai nghe thì nhấp nháy nhãn "Đang kết nối". Có tai nghe thì mở bảng chọn.
      */
-    private void routeButton(MaterialButton button) {
+    private void routeButton(MaterialButton button, boolean overVideo, boolean withText) {
         CallSession session = session();
         if (session == null) return;
         AudioRouteRules.Kind kind = session.audioRouteKind();
@@ -460,13 +471,26 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         String action;
         if (session.hasPrivateAudioOutput()) action = AudioRouteRules.label(kind, connecting, "") + " · Chọn nguồn";
         else action = kind == AudioRouteRules.Kind.SPEAKER ? "Tắt loa" : "Loa ngoài";
-        iconButton(button, lit, action, icon);
+        // Chữ trên nút (màn hình thoại) theo đúng nguồn thật, một dòng; biểu tượng cùng nguồn.
+        if (withText) button.setText(AudioRouteRules.shortLabel(kind, connecting));
+        iconButton(button, lit, action, icon, overVideo);
     }
 
-    private void iconButton(MaterialButton button, boolean on, String description, int icon) {
+    /**
+     * Một kiểu thống nhất cho mọi nút điều khiển: đang bật = nền chính đậm, chữ trắng; tắt = nền trung tính.
+     * Trên hình video dùng nền mờ tối để đọc được trên cả hình sáng lẫn tối.
+     */
+    private void paint(MaterialButton button, boolean on, boolean overVideo) {
+        int bg = on ? R.color.app_primary : overVideo ? R.color.call_btn_neutral : R.color.app_surface_variant;
+        int ink = on ? R.color.app_on_primary : overVideo ? R.color.call_on_video : R.color.app_on_surface;
+        button.setBackgroundTintList(ColorStateList.valueOf(getColor(bg)));
+        button.setTextColor(getColor(ink));
+        button.setIconTint(ColorStateList.valueOf(getColor(ink)));
+    }
+
+    private void iconButton(MaterialButton button, boolean on, String description, int icon, boolean overVideo) {
         button.setIcon(AppCompatResources.getDrawable(this, icon));
-        button.setBackgroundTintList(ColorStateList.valueOf(getColor(on ? R.color.app_primary : R.color.app_surface_variant)));
-        button.setIconTint(ColorStateList.valueOf(getColor(on ? R.color.app_on_primary : R.color.app_on_surface)));
+        paint(button, on, overVideo);
         button.setContentDescription(description);
     }
 
@@ -475,16 +499,23 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
      * nên khung đổi dọc/ngang theo hình và không kéo giãn. Chừa khoảng cho tai thỏ khi cửa sổ ngang.
      */
     private void sizePreview(boolean compact) {
-        // Khung theo đúng tỉ lệ hình đang chụp (đã theo chiều hiển thị), để không kéo giãn hình xem trước.
-        android.util.Size frame = videoPreview.getPreviewVideoSize();
-        int frameW = frame == null ? 0 : frame.getWidth();
-        int frameH = frame == null ? 0 : frame.getHeight();
-        int[] size = PreviewFit.cardDp(compact, frameW, frameH);
-        int w = dp(size[0]);
-        int h = dp(size[1]);
+        CallSession session = session();
         // Tai thỏ chỉ đáng lo khi máy đứng ngang (cửa sổ ngang theo cấu hình).
         boolean windowLandscape = getResources().getConfiguration().orientation
                 == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        // Kích thước hình nguồn: ưu tiên kích thước đang gửi (đã theo chiều hiển thị); chưa có thì suy từ mức.
+        // App tự đặt tỉ lệ cho khung, không chờ SDK gọi setAspectRatio (SDK chỉ làm khi bật cấu hình tự đổi tỉ lệ).
+        int[] sent = session == null ? new int[]{0, 0} : session.sentVideoSize();
+        int[] level = session == null ? new int[]{0, 0} : session.levelSize();
+        int[] src = PreviewFit.sourceSize(sent[0], sent[1], level[0], level[1], windowLandscape);
+        if (src[0] > 0 && src[1] > 0 && (src[0] != previewSrcW || src[1] != previewSrcH)) {
+            previewSrcW = src[0];
+            previewSrcH = src[1];
+            videoPreview.setAspectRatio(src[0], src[1]);
+        }
+        int[] size = PreviewFit.cardDp(compact, src[0], src[1]);
+        int w = dp(size[0]);
+        int h = dp(size[1]);
         ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) previewCard.getLayoutParams();
         int endMargin = dp(16);
         int topMargin = dp(12);
@@ -504,6 +535,21 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
             lp.setMarginEnd(endMargin);
             lp.topMargin = topMargin;
             previewCard.setLayoutParams(lp);
+        }
+        // Gọi thoại có camera tự xem: đẩy nội dung xuống dưới khung để khung không đè lên ảnh đại diện.
+        if (scroll != null) {
+            boolean cardAbove = previewCard.getVisibility() == View.VISIBLE && scroll.getVisibility() == View.VISIBLE;
+            int padTop = cardAbove ? topMargin + h + dp(8) : 0;
+            if (scroll.getPaddingTop() != padTop) {
+                scroll.setPadding(scroll.getPaddingLeft(), padTop, scroll.getPaddingRight(), scroll.getPaddingBottom());
+            }
+        }
+        String log = "PREVIEW_FIT view=" + videoPreview.getWidth() + "x" + videoPreview.getHeight()
+                + " src=" + src[0] + "x" + src[1] + " sent=" + sent[0] + "x" + sent[1]
+                + " card=" + size[0] + "x" + size[1] + "dp compact=" + compact;
+        if (!log.equals(lastPreviewLog)) {
+            lastPreviewLog = log;
+            android.util.Log.i("CallGiaDinh", log);
         }
     }
 
@@ -817,13 +863,10 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         dialog = null;
     }
 
+    /** Nút có chữ ở màn hình thoại: cùng kiểu với các nút khác (paint), chữ đổi theo trạng thái. */
     private void toggle(MaterialButton button, boolean on, String text) {
         button.setText(text);
-        button.setBackgroundTintList(ColorStateList.valueOf(
-                getColor(on ? R.color.app_primary : R.color.app_surface_variant)));
-        int ink = getColor(on ? R.color.app_on_primary : R.color.app_on_surface);
-        button.setTextColor(ink);
-        button.setIconTint(ColorStateList.valueOf(ink));
+        paint(button, on, false);
     }
 
     @Override public void close() {
@@ -867,6 +910,8 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
     @Override protected void onStart() {
         super.onStart();
         shown = true;
+        // Nhịp tỉ lệ PiP được khởi động lại mỗi lần hiện: onStop đã gỡ lịch cũ.
+        ensurePipWatch();
         render();
     }
 
@@ -874,6 +919,8 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         shown = false;
         dismissMoreMenu();
         handler.removeCallbacksAndMessages(null);
+        // Vẫn theo dõi tỉ lệ khi ra nền (PiP có thể còn hiện): đặt lại nhịp sau khi gỡ mọi lịch cũ.
+        ensurePipWatch();
         CallSession session = session();
         // Ra nền hẳn (không PiP, màn hình khóa) thì tắt gửi hình để không quay lén. Chỉ bản sở hữu phiên mới tắt.
         if (ScreenRules.cameraOffOnStop(session != null && session == ownSession,
@@ -888,12 +935,55 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         return getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
     }
 
-    /** Hình bên kia có video: khung 3:4 cho hợp với hình; chỉ thoại giữ 2:1. */
-    private PictureInPictureParams pipParams(boolean autoEnter) {
+    /**
+     * Tỉ lệ PiP theo hình bên kia, dùng kích thước mới nhất. Kích thước nhất thời 0x0 giữ tỉ lệ cũ (PipRules.keepRatio).
+     * Ghi PIP_RATIO khi tỉ lệ đổi.
+     */
+    private boolean currentPipRatio() {
         CallSession session = session();
         boolean video = session != null && session.remoteVideo();
-        int[] size = video && session != null ? session.remoteVideoSize() : null;
-        int[] r = PipRules.ratio(size == null ? 0 : size[0], size == null ? 0 : size[1], video);
+        int[] size = video ? session.remoteVideoSize() : null;
+        int w = size == null ? 0 : size[0];
+        int h = size == null ? 0 : size[1];
+        int[] next;
+        if (video) {
+            // Chỉ nhớ tỉ lệ của lần có hình; kích thước 0x0 thì giữ tỉ lệ hình đã nhớ, chưa từng có hình thì 3:4.
+            next = PipRules.keepRatio(pipVideoRatio, w, h, true);
+            pipVideoRatio = next;
+        } else {
+            next = PipRules.keepRatio(null, 0, 0, false);
+        }
+        if (pipRatio != null && java.util.Arrays.equals(pipRatio, next)) return false;
+        android.util.Log.i("CallGiaDinh", "PIP_RATIO from=" + (pipRatio == null ? "-" : pipRatio[0] + ":" + pipRatio[1])
+                + " to=" + next[0] + ":" + next[1] + " remote=" + (size == null ? "0x0" : w + "x" + h));
+        pipRatio = next;
+        return true;
+    }
+
+    /** Đặt lại tham số PiP khi tỉ lệ đổi. Gọi được cả khi đang PiP hay đã ra nền. */
+    private void applyPipRatio() {
+        CallSession session = session();
+        if (currentPipRatio() && session != null && supportsMinimize()) {
+            setPictureInPictureParams(pipParams(session.talking));
+        }
+    }
+
+    /** Nhịp 1 giây: tự đặt lại lịch sau mỗi lần chạy. Được khởi động lại trong onStart để không chết sau onStop. */
+    private void watchPipRatio() {
+        applyPipRatio();
+        handler.postDelayed(pipWatch, PIP_WATCH_MS);
+    }
+
+    /** Gỡ lịch cũ rồi đặt lại, để không chạy đôi. */
+    private void ensurePipWatch() {
+        handler.removeCallbacks(pipWatch);
+        handler.postDelayed(pipWatch, PIP_WATCH_MS);
+    }
+
+    /** Hình bên kia có video: tỉ lệ theo hình; chỉ thoại giữ 2:1. */
+    private PictureInPictureParams pipParams(boolean autoEnter) {
+        currentPipRatio();
+        int[] r = pipRatio;
         Rational ratio = new Rational(r[0], r[1]);
         PictureInPictureParams.Builder params = new PictureInPictureParams.Builder().setAspectRatio(ratio);
         if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(autoEnter);

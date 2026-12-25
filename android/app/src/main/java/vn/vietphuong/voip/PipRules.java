@@ -48,6 +48,16 @@ final class PipRules {
         return new int[]{num, den};
     }
 
+    /**
+     * Tỉ lệ cần đặt cho PiP, có nhớ tỉ lệ trước. Kích thước nhất thời 0x0 (đổi mức, mất gói) thì giữ tỉ lệ cũ,
+     * không nhảy về 3:4. Chỉ khi chưa từng biết kích thước mới dùng 3:4.
+     */
+    static int[] keepRatio(int[] last, int remoteW, int remoteH, boolean remoteVideo) {
+        if (!remoteVideo) return new int[]{2, 1};
+        if (remoteW <= 0 || remoteH <= 0) return last != null ? last.clone() : new int[]{3, 4};
+        return ratio(remoteW, remoteH, true);
+    }
+
     /** Khóa so sánh tỉ lệ đã đặt cho PiP; đổi khi kích thước hình bên kia đổi. */
     static String ratioKey(boolean remoteVideo, int remoteW, int remoteH) {
         return remoteVideo ? remoteW + "x" + remoteH : "audio";

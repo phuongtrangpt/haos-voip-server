@@ -1,8 +1,19 @@
 # Lịch sử thay đổi
 
+## Android (sau bản 1178): đứng hình, cửa sổ thu nhỏ và nguồn tiếng
+
+Đạt kiểm thử tự động; chưa thử trên điện thoại thật khi phát hành. Lỗi đứng hình sau khi đổi camera hoặc xoay máy **chưa chắc đã hết**: bản này giảm thời gian đứng và ghi số đo để tìm chỗ mất gói.
+
+- Hình nhận bị đứng sau khi luồng mới bắt đầu thì xin khung hình mới mỗi 2 giây, tối đa 5 lần. Trong lúc đứng, ứng dụng không hạ chất lượng dồn dập như trước.
+- Khung xem trước của mình theo đúng tỉ lệ hình đang gửi và không đè lên ảnh đại diện.
+- Cửa sổ thu nhỏ đổi dọc hoặc ngang ngay khi bên kia xoay máy.
+- Nút nguồn tiếng ghi đúng nguồn đang dùng: Bluetooth, Tai nghe, Loa ngoài hoặc Loa trong.
+- Các nút khi gọi video được căn giữa và cùng một kiểu màu. Biểu tượng mic thể hiện đúng trạng thái.
+- Giữ điện thoại thức trong lúc gọi, kể cả khi tắt màn hình.
+
 ## Android (sau bản 1177): màn hình gọi video và tai nghe
 
-Đạt kiểm thử tự động; tai nghe Bluetooth, khung xem trước và cửa sổ thu nhỏ chưa thử trên điện thoại thật khi phát hành.
+Đã thử trên hai điện thoại thật: tai nghe Bluetooth tự nhận, hình bên kia đúng chiều, mỗi máy chỉ một màn hình cuộc gọi. Còn lỗi ở khung xem trước, tỉ lệ cửa sổ thu nhỏ và đứng hình; xem mục sau bản 1178.
 
 - Sửa lỗi nhiều màn hình cuộc gọi cùng mở, làm máy nhận được hình mà không hiện, nút camera bị khóa và camera không bật.
 - Khung xem trước của mình đổi dọc hoặc ngang theo hình, không còn bị méo.

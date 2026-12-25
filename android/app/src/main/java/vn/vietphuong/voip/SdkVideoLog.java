@@ -1,0 +1,119 @@
+package vn.vietphuong.voip;
+
+import android.os.SystemClock;
+import android.util.Log;
+import java.util.Locale;
+import java.util.regex.Pattern;
+import org.linphone.core.Factory;
+import org.linphone.core.LogLevel;
+import org.linphone.core.LoggingService;
+import org.linphone.core.LoggingServiceListenerStub;
+
+/**
+ * Chép các dòng log video của Linphone liên quan đến khung khóa, PLI/FIR/VFU và xem trước camera sang logcat với tag
+ * CallGiaDinh. Mục đích: đối chiếu trên máy thật xem yêu cầu khung khóa có tới bộ mã hóa không.
+ *
+ * Mức Message chỉ bật trong cuộc gọi có hình (hold/release, đếm số lượt). Logcat thô của SDK bị tắt để không lộ SIP.
+ * Không ghi địa chỉ (IPv4/IPv6), tài khoản hay nội dung SIP; số dòng SDK_VIDEO mỗi giây bị giới hạn.
+ */
+final class SdkVideoLog {
+    static final String TAG = "CallGiaDinh";
+    /** Số dòng SDK_VIDEO tối đa mỗi giây, để một đợt log dày không làm nghẽn logcat. */
+    static final int LINES_PER_SECOND = 20;
+    private static final int DETAIL_MAX = 120;
+    /** Địa chỉ IPv4, và địa chỉ IPv6 (nhóm hex có dấu hai chấm). */
+    private static final Pattern ADDRESS = Pattern.compile(
+            "\\b\\d{1,3}(\\.\\d{1,3}){3}\\b|\\b[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{0,4}){2,}\\b");
+
+    private static boolean installed;
+    private static LoggingService service;
+    private static int holds;
+    private static int savedMask;
+    private static final Budget budget = new Budget();
+
+    private SdkVideoLog() {
+    }
+
+    /** Gắn listener một lần cho cả tiến trình (dịch vụ log của SDK là toàn cục). Tắt logcat thô của SDK. */
+    static synchronized void install(Factory factory) {
+        if (installed || factory == null) return;
+        installed = true;
+        factory.enableLogcatLogs(false);
+        service = factory.getLoggingService();
+        service.addListener(new LoggingServiceListenerStub() {
+            @Override
+            public void onLogMessageWritten(LoggingService logService, String domain, LogLevel level, String message) {
+                String tag = classify(message);
+                if (tag == null || !budget.take(SystemClock.elapsedRealtime())) return;
+                String detail = safeDetail(message);
+                Log.i(TAG, "SDK_VIDEO " + tag + " level=" + level + (detail == null ? "" : " msg=" + detail));
+            }
+        });
+    }
+
+    /** Bật mức Message cho cuộc gọi có hình. Gọi cặp với {@link #release()}. */
+    static synchronized void hold() {
+        if (service == null) return;
+        if (holds++ == 0) savedMask = service.getLogLevelMask();
+        service.setLogLevel(LogLevel.Message);
+    }
+
+    /** Trả lại mức cũ khi không còn cuộc gọi có hình nào giữ. */
+    static synchronized void release() {
+        if (service == null || holds == 0) return;
+        if (--holds == 0) service.setLogLevelMask(savedMask);
+    }
+
+    /**
+     * Gọi sau khi SipRegistrationDiagnostics khôi phục mức cũ: nếu còn cuộc gọi có hình thì giữ lại mức Message.
+     */
+    static synchronized void keepLevel(LoggingService logService) {
+        if (holds > 0 && logService != null) logService.setLogLevel(LogLevel.Message);
+    }
+
+    /**
+     * Phân loại một dòng log của SDK. Trả về nhãn ngắn, hoặc null nếu không liên quan đến video khung khóa/xem trước.
+     */
+    static String classify(String message) {
+        if (message == null) return null;
+        String lower = message.toLowerCase(Locale.ROOT);
+        if (message.contains("Got RTCP FIR")) return "FIR_RX";
+        if (message.contains("Ignoring RTCP FIR")) return "FIR_IGNORED";
+        if (message.contains("Got RTCP PLI")) return "PLI_RX";
+        if (message.contains("Request SIP INFO FIR") || message.contains("Request Full Intra Request")) return "VFU_TX";
+        if (message.contains("VFU requested") || message.contains("PLI requested") || message.contains("FIR requested")) {
+            return "ENC_REQ";
+        }
+        if (message.contains("requesting I-frame to the encoder")) return "ENC_IFRAME";
+        if (lower.contains("waiting for key frame") || lower.contains("waiting for parameter sets")) return "KEYFRAME_WAIT";
+        if (message.contains("Capture TextureView")) return "CAPTURE_VIEW";
+        if (message.contains("Resizing camera video preview") || message.contains("preview size changed")) return "RESIZE";
+        return null;
+    }
+
+    /** Chi tiết an toàn để ghi: null nếu có địa chỉ (IPv4/IPv6), tài khoản hoặc SIP; còn lại thì cắt ngắn. */
+    static String safeDetail(String message) {
+        if (message == null || message.contains("@") || message.contains("sip:") || message.contains("sips:")
+                || message.contains("::") || ADDRESS.matcher(message).find()) {
+            return null;
+        }
+        return message.length() <= DETAIL_MAX ? message : message.substring(0, DETAIL_MAX);
+    }
+
+    /** Ngân sách số dòng mỗi giây: tối đa LINES_PER_SECOND, đặt lại theo từng giây. */
+    static final class Budget {
+        private long second = -1;
+        private int used;
+
+        synchronized boolean take(long nowMs) {
+            long s = nowMs / 1000;
+            if (s != second) {
+                second = s;
+                used = 0;
+            }
+            if (used >= LINES_PER_SECOND) return false;
+            used++;
+            return true;
+        }
+    }
+}

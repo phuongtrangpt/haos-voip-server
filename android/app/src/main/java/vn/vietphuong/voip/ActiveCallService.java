@@ -35,6 +35,8 @@ public final class ActiveCallService extends Service implements CallSession.Owne
     private final Local binder = new Local();
     private static ActiveCallService running;
     private CallSession session;
+    /** Khóa CPU và Wi-Fi theo trạng thái cuộc gọi; không giữ khi không có cuộc gọi. */
+    private CallWakeLocks wakeLocks;
     /** Mọi màn hình đang gắn vào dịch vụ. Chỉ một AnswerActivity được tồn tại (launchMode singleTask), nhưng vẫn giữ tập để không mất cập nhật. */
     private final java.util.Set<Screen> screens = new java.util.LinkedHashSet<>();
     private boolean foreground;
@@ -67,6 +69,7 @@ public final class ActiveCallService extends Service implements CallSession.Owne
 
     @Override public void onCreate() {
         super.onCreate();
+        wakeLocks = new CallWakeLocks(getApplicationContext());
         running = this;
     }
 
@@ -146,6 +149,7 @@ public final class ActiveCallService extends Service implements CallSession.Owne
     }
 
     @Override public void onSessionChanged() {
+        syncWakeLocks();
         updateNotification();
         for (Screen view : new java.util.ArrayList<>(screens)) view.render();
     }
@@ -171,6 +175,7 @@ public final class ActiveCallService extends Service implements CallSession.Owne
      * thông báo nhỏ; không bao giờ gỡ phiên mới đang chạy.
      */
     private void stopIfIdle(int startId) {
+        syncWakeLocks();
         if (session != null || prewarming) return;
         if (!retiring.isEmpty()) {
             keepAliveForRetire();
@@ -196,6 +201,8 @@ public final class ActiveCallService extends Service implements CallSession.Owne
 
     @Override public void onRetired(CallSession retired) {
         retiring.remove(retired);
+        // Sau khi gỡ phiên đã xong: khóa CPU không còn tính phiên vừa kết thúc.
+        syncWakeLocks();
         if (session != null) {
             // Đã có cuộc gọi mới: để phiên đó quyết định thông báo, không dừng dịch vụ.
             updateNotification();
@@ -306,6 +313,7 @@ public final class ActiveCallService extends Service implements CallSession.Owne
             startPrewarm(intent, startId);
             return START_NOT_STICKY;
         }
+        syncWakeLocks();
         if (session == null) stopIfIdle(startId);
         else updateNotification();
         return START_NOT_STICKY;
@@ -315,7 +323,21 @@ public final class ActiveCallService extends Service implements CallSession.Owne
         return binder;
     }
 
+    /**
+     * Đồng bộ khóa CPU/Wi-Fi với trạng thái cuộc gọi: CPU giữ từ lúc có cuộc gọi đến khi BYE được xác nhận;
+     * Wi-Fi độ trễ thấp chỉ khi đang đàm thoại.
+     */
+    private void syncWakeLocks() {
+        if (wakeLocks == null) return;
+        CallSession current = session;
+        boolean cpu = CallLockRules.cpuWanted(current != null, retiring.size());
+        boolean talking = current != null && current.talking;
+        boolean ending = current == null || current.ending;
+        wakeLocks.sync(cpu, CallLockRules.wifiWanted(talking, ending));
+    }
+
     @Override public void onDestroy() {
+        if (wakeLocks != null) wakeLocks.release();
         running = null;
         if (session != null) session.release();
         session = null;

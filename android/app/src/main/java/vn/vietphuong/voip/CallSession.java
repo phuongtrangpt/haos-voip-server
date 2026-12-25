@@ -436,6 +436,8 @@ final class CallSession {
         }
         core = factory.createCore(null, null, context.getApplicationContext());
         if (core == null) throw new IllegalStateException();
+        // Ghi log khung khóa, FIR/PLI/VFU và xem trước của SDK sang logcat (tag CallGiaDinh) để đối chiếu.
+        SdkVideoLog.install(factory);
         boolean overrideDns = preferences.getBoolean(SipRegistrationDiagnostics.DNS_OVERRIDE_PREFERENCE, false);
         if (overrideDns) core.setDnsServersApp(new String[]{"1.1.1.1"});
         if (sipDiagnostics != null) sipDiagnostics.recordDnsPolicy(overrideDns);
@@ -791,6 +793,32 @@ final class CallSession {
     private boolean qualityTicking;
     private boolean changeReceives;
     private long videoStateLogAt = -1;
+    /** Lần ghi VIDEO_NET gần nhất (ms, elapsedRealtime). */
+    private long videoNetLogAt = -1;
+    /** Đang giữ mức Message của SDK cho cuộc gọi có hình (cặp với SdkVideoLog.release). */
+    private boolean sdkLogHeld;
+    /** Bỏ qua mất gói hình khi hình đứng hoặc vừa hồi, để không hạ mức oan. */
+    private final VideoRecovery.FrozenGate frozenGate = new VideoRecovery.FrozenGate();
+
+    /**
+     * Ghi VIDEO_NET: khung hình, tốc độ, băng thông và mất gói hai chiều (theo SDK, c-call-stats.h):
+     * lossMine/jitterMine là máy này đo được trên luồng nhận (getSenderLossRate/getSenderInterarrivalJitter);
+     * lossChain/jitterChain là phản hồi RTCP của tổng đài về luồng máy này gửi (getReceiverLossRate/getReceiverInterarrivalJitter),
+     * tức chặng máy này -> tổng đài, không phải đường đến máy kia. Không đọc được số gói/MTU qua API công khai.
+     */
+    private void logVideoNet(CallStats video) {
+        CallParams p = active == null ? null : active.getCurrentParams();
+        int[] tx = sentVideoSize();
+        int[] rx = remoteVideoSize();
+        Log.i("CallGiaDinh", "VIDEO_NET call=" + (wakeId == null ? "-" : wakeId)
+                + " tx=" + tx[0] + "x" + tx[1] + " rx=" + (rx == null ? "0x0" : rx[0] + "x" + rx[1])
+                + " fpsTx=" + (p == null ? -1f : p.getSentFramerate())
+                + " fpsRx=" + (p == null ? -1f : p.getReceivedFramerate())
+                + " upKbps=" + video.getUploadBandwidth() + " downKbps=" + video.getDownloadBandwidth()
+                + " lossMine=" + video.getSenderLossRate() + " lossChain=" + video.getReceiverLossRate()
+                + " jitterMineMs=" + video.getSenderInterarrivalJitter() * 1000f
+                + " jitterChainMs=" + video.getReceiverInterarrivalJitter() * 1000f);
+    }
     private boolean highAllowed;
     private VideoQuality.Level remoteCapLevel;
     private long remoteCapAt;
@@ -820,6 +848,21 @@ final class CallSession {
     private final VideoRecovery.MobileCap mobileCapWatch = new VideoRecovery.MobileCap();
     /** Yêu cầu khung khóa khi hình nhận đứng hoặc mất gói; mỗi cuộc gọi một bộ đếm riêng. */
     private final VideoRecovery.KeyframeRequest keyframe = new VideoRecovery.KeyframeRequest();
+    /** Xin khung khóa ngay sau khi luồng khởi động (kể cả sau đổi mức, mỗi lần một lượt). */
+    private final VideoRecovery.StartupKeyframe startupKeyframe = new VideoRecovery.StartupKeyframe();
+    /** Thời điểm (ms, elapsedRealtime) luồng về StreamsRunning gần nhất; -1 nếu chưa có. */
+    private long streamsAt = -1;
+
+    /** Gửi yêu cầu khung khóa (INFO picture_fast_update khi không có AVPF) và ghi log để đối chiếu. */
+    private void requestKeyframe(String kind, int n, float rxFps, float lossVideo) {
+        Log.i("CallGiaDinh", "VIDEO_KEYFRAME kind=" + kind + " call=" + (wakeId == null ? "-" : wakeId)
+                + " n=" + n + " rxFps=" + rxFps + " lossVideo=" + lossVideo);
+        try {
+            active.sendVfuRequest();
+        } catch (RuntimeException e) {
+            Log.w("CallGiaDinh", "VIDEO_KEYFRAME action=failed " + e.getClass().getSimpleName());
+        }
+    }
     private final Runnable reoffer = this::onReoffer;
 
     /** Mời lại video sau khi bên kia thoáng inactive, nếu người dùng vẫn muốn camera. */
@@ -884,6 +927,22 @@ final class CallSession {
         org.linphone.core.VideoDefinition d = current == null ? null : current.getReceivedVideoDefinition();
         if (d == null || d.getWidth() <= 0 || d.getHeight() <= 0) return null;
         return new int[]{d.getWidth(), d.getHeight()};
+    }
+
+    /**
+     * Kích thước hình mình đang gửi {rộng, cao} (đã theo chiều hiển thị), {0, 0} nếu chưa gửi. Dùng cho khung xem
+     * trước: SDK không luôn gọi setAspectRatio nên app tự đặt tỉ lệ theo số này.
+     */
+    int[] sentVideoSize() {
+        CallParams current = active == null ? null : active.getCurrentParams();
+        org.linphone.core.VideoDefinition d = current == null ? null : current.getSentVideoDefinition();
+        if (d == null) return new int[]{0, 0};
+        return new int[]{d.getWidth(), d.getHeight()};
+    }
+
+    /** Kích thước theo mức chất lượng hiện tại {rộng, cao}; dùng khi chưa có số đo đang gửi. */
+    int[] levelSize() {
+        return new int[]{qualityLevel.width, qualityLevel.height};
     }
 
     /** Đang nhận hình của bên kia. */
@@ -1150,6 +1209,10 @@ final class CallSession {
         }
         videoSeen = negotiated;
         videoRequested = false;
+        // Luồng vừa về StreamsRunning (lần đầu hoặc sau đổi mức): mở lượt xin khung khóa mới.
+        streamsAt = SystemClock.elapsedRealtime();
+        startupKeyframe.reset();
+        frozenGate.reset();
         // Mỗi lần về StreamsRunning, camera khớp đúng ý người dùng (không mở camera ngoài ý muốn).
         syncCamera();
         logVideo("streams_running");
@@ -1243,9 +1306,13 @@ final class CallSession {
             // Chiều nhận: RTCP do máy này gửi phản ánh chất lượng luồng đến nó. Khi đang nhận hình thì lấy mức xấu
             // hơn giữa âm thanh và hình.
             float lossAudio = audio.getSenderLossRate();
-            float lossVideo = video == null ? 0f : video.getSenderLossRate();
+            // Hình đang đứng hoặc vừa hồi: không tính mất gói/jitter hình vào trần (xem VideoRecovery.FrozenGate).
+            CallParams capParams = active.getCurrentParams();
+            float rxNowFps = capParams == null ? -1f : capParams.getReceivedFramerate();
+            boolean ignoreVideo = frozenGate.ignoreLoss(now, rxNowFps, startupKeyframe.sent());
+            float lossVideo = video == null || ignoreVideo ? 0f : video.getSenderLossRate();
             float jitterAudio = audio.getSenderInterarrivalJitter() * 1000f;
-            float jitterVideo = video == null ? 0f : video.getSenderInterarrivalJitter() * 1000f;
+            float jitterVideo = video == null || ignoreVideo ? 0f : video.getSenderInterarrivalJitter() * 1000f;
             float loss = VideoQuality.signalLoss(lossAudio, lossVideo, receivingVideo);
             float jitter = VideoQuality.signalLoss(jitterAudio, jitterVideo, receivingVideo);
             VideoQuality.Level before = recvCap.level();
@@ -1265,22 +1332,34 @@ final class CallSession {
             videoStateLogAt = now;
             logVideoState(audio, video, unmetered);
         }
+        // Chỉ số mạng hình mỗi 5 giây khi có hình, hai chiều (không ghi địa chỉ hay tài khoản).
+        // Mức Message của SDK chỉ bật trong cuộc gọi có hình; trả lại khi cuộc gọi kết thúc (release).
+        if (videoActive() && !sdkLogHeld) {
+            sdkLogHeld = true;
+            SdkVideoLog.hold();
+        }
+        if (withVideo && video != null && (videoNetLogAt < 0 || now - videoNetLogAt >= 5_000)) {
+            videoNetLogAt = now;
+            logVideoNet(video);
+        }
 
         // Phục hồi hình: bên kia đang gửi mà hình nhận đứng hoặc mất gói thì xin khung khóa (có giới hạn tần suất).
         // Bỏ qua lúc đang đổi mức, vì luồng đang khởi động lại.
+        // Yêu cầu chỉ có tác dụng khi cuộc gọi ở StreamsRunning (SDK bỏ qua lúc đang đổi trạng thái), nên không tính
+        // vào lượt khi chưa ở trạng thái đó.
+        boolean running = active.getState() == Call.State.StreamsRunning;
         if (receivingVideo && !videoUpdating && !levelChange.active()) {
             CallParams rxParams = active.getCurrentParams();
             float rxFps = rxParams == null ? -1f : rxParams.getReceivedFramerate();
             float lossVideo = video == null ? -1f : video.getSenderLossRate();
+            float downKbps = video == null ? -1f : video.getDownloadBandwidth();
+            // Ngay sau khi luồng khởi động: không có khung khóa thì xin sớm, không chờ ổn định.
+            if (startupKeyframe.update(now, streamsAt, running, true, rxFps, downKbps)) {
+                requestKeyframe("startup", startupKeyframe.sent(), rxFps, lossVideo);
+            }
             boolean settled = now - renegotiatedAt >= VideoRecovery.SETTLE_UP_MS;
-            if (keyframe.update(now, true, settled, rxFps, lossVideo)) {
-                Log.i("CallGiaDinh", "VIDEO_KEYFRAME call=" + (wakeId == null ? "-" : wakeId)
-                        + " n=" + keyframe.sent() + " rxFps=" + rxFps + " lossVideo=" + lossVideo);
-                try {
-                    active.sendVfuRequest();
-                } catch (RuntimeException e) {
-                    Log.w("CallGiaDinh", "VIDEO_KEYFRAME action=failed " + e.getClass().getSimpleName());
-                }
+            if (keyframe.update(now, running, settled, rxFps, lossVideo)) {
+                requestKeyframe("stall", keyframe.sent(), rxFps, lossVideo);
             }
         } else {
             keyframe.update(now, false, false, -1f, -1f);
@@ -1985,6 +2064,10 @@ final class CallSession {
     /** Giải phóng tài nguyên; vẫn ghi lịch sử nếu chưa ghi. */
     void release() {
         closed = true;
+        if (sdkLogHeld) {
+            sdkLogHeld = false;
+            SdkVideoLog.release();
+        }
         if (cancellations != null) cancellations.unregisterOnSharedPreferenceChangeListener(cancelListener);
         videoStop();
         remoteView = null;
