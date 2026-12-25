@@ -1,5 +1,12 @@
 # Lịch sử thay đổi
 
+## VoIP Server 0.2.7: hết mất gói khi hình phát dồn
+
+Đạt kiểm thử tự động, chưa đo trên máy Home Assistant thật.
+
+- Tăng bộ đệm nhận của luồng tiếng và hình lên 2 MB. Trước đây một khung hình lớn ở 720p làm tràn bộ đệm mặc định, hệ điều hành bỏ gói và hình đứng. Thử phát dồn 300–1000 gói: bản 0.2.6 mất 25–48%, bản này không mất gói nào.
+- Log add-on ghi một dòng `RTP: bộ đệm nhận UDP … thực nhận N byte` ở cuộc gọi đầu tiên.
+
 ## Android (sau bản 1178): đứng hình, cửa sổ thu nhỏ và nguồn tiếng
 
 Đạt kiểm thử tự động; chưa thử trên điện thoại thật khi phát hành. Lỗi đứng hình sau khi đổi camera hoặc xoay máy **chưa chắc đã hết**: bản này giảm thời gian đứng và ghi số đo để tìm chỗ mất gói.

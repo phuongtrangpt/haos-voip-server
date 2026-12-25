@@ -6,7 +6,7 @@ Ghi ngày 25/12/2026, khi đóng đợt gọi video. Đọc tệp này trước 
 
 | Phần | Phiên bản | Ghi chú |
 |---|---|---|
-| Tổng đài `voip_server` | 0.2.6 | Asterisk 22.9.0 với `res_rtp_asterisk.so` dựng lại từ bản vá |
+| Tổng đài `voip_server` | 0.2.7 | Asterisk 22.9.0 với `res_rtp_asterisk.so` dựng lại từ bản vá |
 | Danh bạ `family_directory` | 0.3.0 | Không đổi trong đợt này |
 | Ứng dụng Android | 0.2.0 (1176) | Linphone SDK 5.4.100, Android 12 trở lên |
 
@@ -107,7 +107,7 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 ## Chưa kiểm chứng hoặc còn mở
 
 - Bản sau 1178, cần thử trên máy thật: khung xem trước, cửa sổ thu nhỏ khi bên kia xoay máy (cả hai chiều, và sau khi tắt rồi mở màn hình), chữ trên nút nguồn tiếng, tắt màn hình khi đang gọi rồi cúp máy từ bên kia.
-- Đứng hình sau khi máy gửi đổi camera hoặc xoay (đo trên bản 1178, tổng đài 0.2.6, có mã hóa): camera và luồng gửi vẫn chạy, nhưng máy nhận mất 3–8% gói hình, không dựng được khung khóa và có lần đứng khoảng 33 giây. Tiếng không mất gói. Nguyên nhân mất gói chưa xác định; kiểm thử không mã hóa trong container không mất gói nào.
+- Đứng hình sau khi máy gửi đổi camera hoặc xoay (đo trên bản 1178, tổng đài 0.2.6, có mã hóa): camera và luồng gửi vẫn chạy, nhưng máy nhận mất 3–8% gói hình, không dựng được khung khóa và có lần đứng khoảng 33 giây. Tiếng không mất gói. **Nguyên nhân:** khung khóa 720p phát dồn (upload vọt 4,7–5,8 Mbps) làm tràn bộ đệm nhận UDP của tổng đài; xem `RcvbufErrors` trong `/proc/net/snmp`. Tổng đài 0.2.7 tăng bộ đệm lên 2 MB (Home Assistant OS cho tối đa 4 MB). Cần xác nhận trên máy thật: dòng log `RTP: bộ đệm nhận UDP` và `lossChain` gần 0 khi đổi camera.
 - Đứng hình KHÔNG mất gói (bản 1184, tổng đài 0.2.6): khi đổi mức, máy gửi phát hai re-INVITE cách khoảng 0,25 giây (`recvonly` rồi `sendrecv`) nhưng máy kia chỉ nhận lệnh đầu, nên ở `SendOnly` và bỏ hình tới hết cuộc. Dấu hiệu: `VIDEO_NET` có `rx=0x0`, `downKbps` vẫn cao, `lossMine=0`. Ứng dụng sau bản 1187 giãn hai lệnh 0,7 giây và tự đề nghị nhận lại (`VIDEO_RX_REOFFER`). Thử với tổng đài có SRTP cho thấy giãn 0,7 giây không đủ, nên bản sau 1188 đổi mức bằng một re-INVITE (`VIDEO_LEVEL_ONESTEP`); trong container đạt 5/5 lần đổi khóa liên tiếp, hai chiều đủ gói. Cần đo lại trên máy thật.
 - Cách đọc log để tìm chỗ mất gói: dòng `VIDEO_NET` (mỗi 5 giây) có `lossMine` là mất gói máy này đo trên luồng nhận, `lossChain` là mất gói tổng đài báo về luồng máy này gửi (chặng máy tới tổng đài). Dòng `SDK_VIDEO` cho biết yêu cầu khung khóa có tới bộ mã hóa không (`FIR_RX`, `ENC_REQ`, `ENC_IFRAME`).
 - Android 10 và 11: Bluetooth hỏng thì về loa ngay, không thử lại nhiều lần như Android 12 trở lên.

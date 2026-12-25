@@ -9,7 +9,54 @@
  	unsigned int txcount;           /*!< How many packets have we sent? */
  	unsigned int txoctetcount;      /*!< How many octets have we sent? (txcount*160)*/
  	unsigned int cycles;            /*!< Shifted count of sequence number cycles */
-@@ -5476,6 +5478,15 @@
+@@ -3577,6 +3579,37 @@
+ 	*std_dev = sqrt((last_sum_of_squares + (delta1 * delta2)) / *count);
+ }
+ 
++/*!
++ * \brief Yêu cầu bộ đệm nhận UDP lớn hơn cho luồng RTP/RTCP (bản vá 0.2.7).
++ *
++ * Khi khung khóa 300 gói phát dồn, bộ đệm mặc định 212992 byte có thể tràn và kernel
++ * bỏ gói (RcvbufErrors). Hàm này chỉ thử tăng SO_RCVBUF, không dùng SO_RCVBUFFORCE và
++ * không cần thêm quyền: kernel cắt theo net.core.rmem_max. Lỗi được bỏ qua để không
++ * làm hỏng cuộc gọi. Mỗi tiến trình chỉ ghi một dòng NOTICE gồm giá trị yêu cầu và giá
++ * trị thực nhận (getsockopt), để biết trên máy thật bộ đệm thực tế là bao nhiêu.
++ */
++#define RTP_RCVBUF_REQUEST (2 * 1024 * 1024)
++
++static void rtp_set_rcvbuf(int sock, const char *type)
++{
++	static int rcvbuf_logged;
++	int req = RTP_RCVBUF_REQUEST;
++	int got = -1;
++	socklen_t len = sizeof(got);
++
++	if (setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &req, sizeof(req)) != 0) {
++		ast_debug(1, "Không đặt được SO_RCVBUF cho socket %s: %s\n", type, strerror(errno));
++		return;
++	}
++	if (getsockopt(sock, SOL_SOCKET, SO_RCVBUF, &got, &len) != 0) {
++		got = -1;
++	}
++	if (!__sync_lock_test_and_set(&rcvbuf_logged, 1)) {
++		ast_log(LOG_NOTICE, "RTP: bộ đệm nhận UDP %s yêu cầu %d byte, thực nhận %d byte\n",
++			type, req, got);
++	}
++}
++
+ static int create_new_socket(const char *type, struct ast_sockaddr *bind_addr)
+ {
+ 	int af, sock;
+@@ -3590,6 +3623,8 @@
+ 		return sock;
+ 	}
+ 
++	rtp_set_rcvbuf(sock, type);
++
+ #ifdef SO_NO_CHECK
+ 	if (nochecksums) {
+ 		setsockopt(sock, SOL_SOCKET, SO_NO_CHECK, &nochecksums, sizeof(nochecksums));
+@@ -5476,6 +5511,15 @@
  		return;
  	}
  
@@ -25,7 +72,7 @@
  	/* Prepare RTCP FIR (PT=206, FMT=4) */
  	rtp->rtcp->firseq++;
  	if(rtp->rtcp->firseq == 256) {
-@@ -7915,6 +7926,7 @@
+@@ -7915,6 +7959,7 @@
  	}
  
  	rtp->rxcount++;
@@ -33,7 +80,7 @@
  	rtp->rxoctetcount += (res - hdrlen);
  	if (rtp->rxcount == 1) {
  		rtp->seedrxseqno = seqno;
-@@ -8242,6 +8254,50 @@
+@@ -8242,6 +8287,50 @@
  #endif
  
  /*! \pre instance is locked */
@@ -84,7 +131,7 @@
  static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtcp)
  {
  	struct ast_rtp *rtp = ast_rtp_instance_get_data(instance);
-@@ -8326,9 +8382,18 @@
+@@ -8326,9 +8415,18 @@
  			return &ast_null_frame;
  		}
  		if ((ast_stun_handle_packet(rtp->s, &addr_tmp, read_area, res, NULL, NULL) == AST_STUN_ACCEPT) &&
@@ -104,7 +151,7 @@
  		}
  		return &ast_null_frame;
  	}
-@@ -8362,6 +8427,15 @@
+@@ -8362,6 +8460,15 @@
  		child = NULL;
  	}
  

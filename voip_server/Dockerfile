@@ -61,7 +61,8 @@ RUN set -eu; \
         -o res_rtp_asterisk.so res_rtp_asterisk.c -lpjnath -lpjlib-util -lpj -lssl -lcrypto -l:libstdc++.so.6 -lm; \
     nm -D --undefined-only /usr/lib/asterisk/modules/res_rtp_asterisk.so | awk '{print $2}' | sort -u > pkg.syms; \
     nm -D --undefined-only res_rtp_asterisk.so | awk '{print $2}' | sort -u > new.syms; \
-    if comm -13 pkg.syms new.syms | grep -q .; then echo "Mô-đun mới có ký hiệu không có trong gói:" >&2; comm -13 pkg.syms new.syms >&2; exit 1; fi; \
+    # getsockopt là hàm libc đã có sẵn (bản vá 0.2.7 đọc lại SO_RCVBUF), không phải phụ thuộc mới.
+    if comm -13 pkg.syms new.syms | grep -vx getsockopt | grep -q .; then echo "Mô-đun mới có ký hiệu không có trong gói:" >&2; comm -13 pkg.syms new.syms | grep -vx getsockopt >&2; exit 1; fi; \
     readelf -d /usr/lib/asterisk/modules/res_rtp_asterisk.so | grep NEEDED | sort > pkg.needed; \
     readelf -d res_rtp_asterisk.so | grep NEEDED | sort > new.needed; \
     diff pkg.needed new.needed
@@ -73,7 +74,8 @@ RUN apk add --no-cache asterisk asterisk-srtp asterisk-opus python3 py3-google-a
 COPY --from=opus /src/res_format_attr_opus.so /src/codec_opus_open_source.so /usr/lib/asterisk/modules/
 COPY --from=rtp /src/res_rtp_asterisk.so /usr/lib/asterisk/modules/res_rtp_asterisk.so
 RUN grep -q 'RTP NAT STUN' /usr/lib/asterisk/modules/res_rtp_asterisk.so \
- && grep -q 'RTP NAT relearn' /usr/lib/asterisk/modules/res_rtp_asterisk.so
+ && grep -q 'RTP NAT relearn' /usr/lib/asterisk/modules/res_rtp_asterisk.so \
+ && grep -q 'bộ đệm nhận UDP' /usr/lib/asterisk/modules/res_rtp_asterisk.so
 RUN test -f /usr/lib/asterisk/modules/chan_pjsip.so \
     && test -f /usr/lib/asterisk/modules/res_pjsip_registrar.so \
     && test -f /usr/lib/asterisk/modules/res_srtp.so \
