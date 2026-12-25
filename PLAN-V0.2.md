@@ -429,3 +429,14 @@ Hợp đồng giữa hai máy: SIP MESSAGE **trong hội thoại** của cuộc 
 ### Đóng đợt gọi video (25/12/2026)
 
 Người dùng xác nhận đạt với tổng đài 0.2.4 và ứng dụng 1176. Máy chỉ xem hình sau NAT nhận 720p trên máy thật. Việc còn mở và cách xử lý lỗi nằm trong `docs/bao-tri.md`; các ô chưa đánh dấu ở trên là chưa kiểm chứng, không phải đang làm.
+
+## Tạm dừng 2026-12-25: tổng đài 0.2.5, mất tiếng khi chuyển Wi-Fi → 4G
+
+Đo trên máy thật với ứng dụng 1177: 4G → Wi-Fi đạt, hình không đứng, camera không tự tắt, upload 4G giảm từ khoảng 1200 xuống 210–265 kbps. Wi-Fi → 4G thì mất tiếng và hình cả hai chiều, dù REGISTER và re-INVITE thành công và máy vẫn gửi RTP ra mạng di động.
+
+- Nguyên nhân theo mã nguồn: Linphone giữ `mediaLocalIp` cũ nên SDP không đổi; `ast_rtp_remote_address_set()` thấy địa chỉ không đổi nên strict RTP ở lại CLOSED và bỏ gói từ IP mới.
+- Hướng sửa: cho học lại nguồn khi không có RTP hợp lệ từ 2 giây, giữ strict RTP và SRTP. Sửa trong `voip_server/patches/res_rtp_stun_nat.patch`.
+- Đang dở, **chưa commit, chưa rà**: bản vá, `tests/sip_lan.py`, phiên bản 0.2.5. Kiểm thử thoại báo phục hồi 0,10 giây và chặn được nguồn giả; kiểm thử video còn hỏng vì SIP timeout ở re-INVITE đổi nguồn (re-INVITE có SDP không đổi được tổng đài tự trả lời, không tới máy B).
+- Đã xong, **chưa commit**: `voip_server/fetch-verified.sh`, Dockerfile và `test_config.py` (tải mã nguồn tự thử lại khi GitHub trả 503; CI ARM đã hỏng hai lần vì lỗi này).
+
+Làm tiếp: sửa kiểm thử video, chạy lại kiểm thử NAT STUN, unittest, `test-container.sh` (mặc định, PUSH, STALE), rà diff, commit và đẩy. Sau khi người dùng cập nhật add-on thì thử lại Wi-Fi → 4G trên máy thật.
