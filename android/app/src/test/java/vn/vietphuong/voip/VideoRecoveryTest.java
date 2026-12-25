@@ -105,14 +105,31 @@ public class VideoRecoveryTest {
 
     // ----- Trần di động theo số đo thật -----
 
-    @Test public void logSequenceOnMobileForcesLowEvenWithoutQualityChange() {
-        // Log: 1277 rồi 1074 kbps trên di động. Trần LOW phải có hiệu lực dù bộ chất lượng không đổi mức.
+    @Test public void logSequenceOnMobileForcesMidLowEvenWithoutQualityChange() {
+        // Log: 1277 rồi 1074 kbps trên di động. Trần đầu tiên là VỪA-THẤP; trần phải có hiệu lực dù bộ chất lượng không đổi.
         VideoRecovery.MobileCap cap = new VideoRecovery.MobileCap();
         assertNull(cap.update(false, 1_277f));
-        assertEquals(VideoQuality.Level.LOW, cap.update(false, 1_074f));
+        assertEquals(VideoQuality.Level.MID_LOW, cap.update(false, 1_074f));
         VideoQuality.Level target = VideoRecovery.targetLevel(false, null, VideoQuality.Level.MID,
                 cap.cap(), false);
-        assertEquals(VideoQuality.Level.LOW, target);
+        assertEquals(VideoQuality.Level.MID_LOW, target);
+    }
+
+    @Test public void stillOvershootingAtMidLowDropsToLowAfterTwoMoreSamples() {
+        VideoRecovery.MobileCap cap = new VideoRecovery.MobileCap();
+        cap.update(false, 1_277f);
+        cap.update(false, 1_074f);
+        assertEquals(VideoQuality.Level.MID_LOW, cap.cap());
+        // Đếm lại từ đầu: một mẫu vượt chưa đủ, hai mẫu liên tiếp mới xuống THẤP.
+        assertEquals(VideoQuality.Level.MID_LOW, cap.update(false, 900f));
+        assertEquals(VideoQuality.Level.LOW, cap.update(false, 850f));
+    }
+
+    @Test public void midLowCapHoldsWhenMeasuredWithinBudget() {
+        VideoRecovery.MobileCap cap = new VideoRecovery.MobileCap();
+        cap.update(false, 1_277f);
+        cap.update(false, 1_074f);
+        for (int i = 0; i < 10; i++) assertEquals(VideoQuality.Level.MID_LOW, cap.update(false, 420f));
     }
 
     @Test public void singleHighSampleDoesNotCapMobile() {
@@ -126,10 +143,68 @@ public class VideoRecoveryTest {
         VideoRecovery.MobileCap cap = new VideoRecovery.MobileCap();
         cap.update(false, 1_277f);
         cap.update(false, 1_074f);
-        assertEquals(VideoQuality.Level.LOW, cap.cap());
+        assertEquals(VideoQuality.Level.MID_LOW, cap.cap());
         assertNull(cap.update(true, 1_500f));                // Wi-Fi bỏ trần
         assertNull(cap.update(false, 1_100f));               // quay lại di động: đo lại từ đầu
-        assertEquals(VideoQuality.Level.LOW, cap.update(false, 1_100f));
+        assertEquals(VideoQuality.Level.MID_LOW, cap.update(false, 1_100f));
+    }
+
+    // ----- Khung hình sau khi đổi mạng -----
+
+    @Test public void fpsKhongDanhGiaTrong10GiayDauSauRenegotiation() {
+        assertEquals(-1f, VideoRecovery.guardFps(4f, 9_999), 0f);
+        assertEquals(10f, VideoRecovery.guardFps(10f, 10_000), 0f);
+    }
+
+    // ----- Yêu cầu khung khóa từ phía nhận -----
+
+    @Test public void khongXinKhungKhoaKhiBenKiaKhongGuiHinh() {
+        VideoRecovery.KeyframeRequest k = new VideoRecovery.KeyframeRequest();
+        for (long t = 0; t <= 30_000; t += 1_000) assertFalse(k.update(t, false, true, 0f, 20f));
+    }
+
+    @Test public void hinhDungSauSauGiayThiXinKhungKhoa() {
+        VideoRecovery.KeyframeRequest k = new VideoRecovery.KeyframeRequest();
+        boolean asked = false;
+        for (long t = 0; t < 6_000; t += 1_000) asked |= k.update(t, true, true, 0f, 0f);
+        assertFalse(asked);
+        assertTrue(k.update(6_000, true, true, 0f, 0f));
+        assertEquals(1, k.sent());
+    }
+
+    @Test public void mentToanBoRoiMoiXinKhungKhoa() {
+        VideoRecovery.KeyframeRequest k = new VideoRecovery.KeyframeRequest();
+        assertFalse(k.update(0, true, true, 1f, 0f));
+        assertFalse(k.update(3_000, true, true, 20f, 0f));   // có hình trở lại: bộ đếm đứng về 0
+        assertFalse(k.update(6_000, true, true, 1f, 0f));
+    }
+
+    @Test public void matGoiLienTiepMoiXinKhungKhoaVaGioiHanTanSuat() {
+        VideoRecovery.KeyframeRequest k = new VideoRecovery.KeyframeRequest();
+        assertFalse(k.update(0, true, true, 20f, 8f));
+        assertTrue(k.update(3_000, true, true, 20f, 8f));   // hai lần đo liên tiếp từ 5%
+        // Trong 10 giây không xin thêm dù vẫn mất gói.
+        assertFalse(k.update(6_000, true, true, 20f, 8f));
+        assertFalse(k.update(9_000, true, true, 20f, 8f));
+    }
+
+    @Test public void chuaOnDinhThiKhongXinKhungKhoa() {
+        VideoRecovery.KeyframeRequest k = new VideoRecovery.KeyframeRequest();
+        for (long t = 0; t <= 20_000; t += 1_000) assertFalse(k.update(t, true, false, 0f, 20f));
+    }
+
+    @Test public void toiDaSauLanMoiCuocGoi() {
+        VideoRecovery.KeyframeRequest k = new VideoRecovery.KeyframeRequest();
+        int n = 0;
+        for (long t = 0; t <= 600_000; t += 10_000) {
+            if (k.update(t, true, true, 20f, 8f)) n++;
+        }
+        assertEquals(VideoRecovery.KeyframeRequest.MAX_PER_CALL, n);
+    }
+
+    @Test public void chiSoLieuChuaCoKhongTinhLaMatHinh() {
+        VideoRecovery.KeyframeRequest k = new VideoRecovery.KeyframeRequest();
+        for (long t = 0; t <= 30_000; t += 1_000) assertFalse(k.update(t, true, true, -1f, -1f));
     }
 
     @Test public void targetHonorsCapOnlyOnMobile() {

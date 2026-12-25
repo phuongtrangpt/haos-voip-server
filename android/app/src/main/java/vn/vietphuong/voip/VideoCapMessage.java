@@ -54,10 +54,14 @@ final class VideoCapMessage {
         return new Cap(kbps, height);
     }
 
-    /** Đổi trần nhận được thành mức: từ 720 px trở lên là CAO, từ 480 px là VỪA, còn lại là THẤP. */
+    /**
+     * Đổi trần nhận được thành mức: từ 720 px là CAO, từ 480 px là VỪA, từ 360 px là VỪA-THẤP (480x360), còn lại
+     * là THẤP. Tương thích hai chiều: bản 1177 không biết VỪA-THẤP nên coi 360 px là THẤP, chỉ gửi nhỏ hơn một chút.
+     */
     static VideoQuality.Level levelOf(Cap cap) {
         if (cap.maxHeight >= 720) return VideoQuality.Level.HIGH;
         if (cap.maxHeight >= 480) return VideoQuality.Level.MID;
+        if (cap.maxHeight >= 360) return VideoQuality.Level.MID_LOW;
         return VideoQuality.Level.LOW;
     }
 

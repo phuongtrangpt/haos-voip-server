@@ -91,19 +91,59 @@ public class VideoQualityTest {
     }
 
     @Test
-    public void txFpsThapOCaoQuaTamGiayThiVeVuaVaCamSauBaMuoiGiay() {
+    public void txFpsThapOCaoQuaMuoiLamGiayThiVeVuaVaCamSauNamPhut() {
         VideoQuality q = new VideoQuality();
         q.reset(HIGH, 0);
         VideoQuality.Decision d = null;
-        for (long t = 0; t <= 8_000; t += 1_000) d = q.update(t, sample(4f, true, HIGH));
+        for (long t = 0; t <= 15_000; t += 1_000) d = q.update(t, sample(4f, true, HIGH));
         assertTrue(d.changed);
         assertEquals(MID, q.level());
-        // Vẫn VỪA ở 30 giây, dù bên kia cho CAO (cấm 60 giây từ lúc 8 giây).
-        assertFalse(q.update(30_000, sample(15f, true, HIGH)).changed);
-        // Sau khi hết cấm và đủ 20 giây kể từ lần đổi, mới lên CAO lại.
-        VideoQuality.Decision up = q.update(70_000, sample(15f, true, HIGH));
+        // Vẫn VỪA lúc 4 phút, dù bên kia cho CAO (cấm 5 phút từ lúc 15 giây).
+        assertFalse(q.update(240_000, sample(15f, true, HIGH)).changed);
+        // Hết cấm và đủ 20 giây kể từ lần đổi thì mới lên CAO lại.
+        VideoQuality.Decision up = q.update(320_000, sample(15f, true, HIGH));
         assertTrue(up.changed);
         assertEquals(HIGH, q.level());
+    }
+
+    @Test
+    public void camera10FpsOTrenHinh720LaBiPhatSauMuoiLamGiay() {
+        // Máy tính bảng ở 720p chỉ đạt khoảng 10 khung hình/giây: phải về VỪA (ngưỡng cũ 8 bỏ sót).
+        VideoQuality q = new VideoQuality();
+        q.reset(HIGH, 0);
+        VideoQuality.Decision d = null;
+        for (long t = 0; t <= 15_000; t += 1_000) d = q.update(t, sample(10f, true, HIGH));
+        assertTrue(d.changed);
+        assertEquals(MID, q.level());
+    }
+
+    @Test
+    public void thieuSangThoangQuaVaVuotLaiKhongBiPhat() {
+        VideoQuality q = new VideoQuality();
+        q.reset(HIGH, 0);
+        for (long t = 0; t <= 10_000; t += 1_000) q.update(t, sample(5f, true, HIGH));
+        // Khung hình hồi lại trước khi hết 15 giây: bộ đếm về 0.
+        for (long t = 11_000; t <= 30_000; t += 1_000) q.update(t, sample(20f, true, HIGH));
+        assertEquals(HIGH, q.level());
+    }
+
+    @Test
+    public void thangGiuaCoBacTrungGianVaDoiMotBuoc() {
+        assertEquals(VideoQuality.Level.MID_LOW, VideoQuality.lower(MID));
+        assertEquals(LOW, VideoQuality.lower(VideoQuality.Level.MID_LOW));
+        assertEquals(MID, VideoQuality.higher(VideoQuality.Level.MID_LOW));
+        assertEquals(VideoQuality.Level.MID_LOW, VideoQuality.higher(LOW));
+        assertEquals(null, VideoQuality.lower(LOW));
+        assertEquals(null, VideoQuality.higher(HIGH));
+    }
+
+    @Test
+    public void mucTrungGianDungDuoi400KbpsVaKhongTinhNhuVuaDiDong() {
+        assertEquals(300, VideoQuality.kbps(VideoQuality.Level.MID_LOW, false));
+        assertEquals(300, VideoQuality.kbps(VideoQuality.Level.MID_LOW, true));
+        assertEquals(400, VideoQuality.uploadKbps(VideoQuality.Level.MID_LOW, false));
+        assertEquals(480, VideoQuality.Level.MID_LOW.width);
+        assertEquals(360, VideoQuality.Level.MID_LOW.height);
     }
 
     @Test

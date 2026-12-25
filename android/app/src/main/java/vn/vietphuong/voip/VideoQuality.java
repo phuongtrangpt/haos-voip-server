@@ -16,6 +16,8 @@ final class VideoQuality {
     /** Mức chất lượng. */
     enum Level {
         LOW(320, 240, 12, 200),
+        /** Mức trung gian cho 4G sau khi VỪA bị vượt đo: giảm bước nhảy 640x480 → 320x240. */
+        MID_LOW(480, 360, 15, 300),
         MID(640, 480, 15, 600),
         HIGH(1280, 720, 24, 1800);
 
@@ -41,9 +43,17 @@ final class VideoQuality {
     static final long CHANGE_GAP_MS = 20_000;
     static final long UP_AFTER_MS = 20_000;
     static final long BAN_MS = 60_000;
-    /** Ở CAO mà khung hình gửi dưới 8 fps trong 8 giây thì về VỪA. */
-    static final float FPS_GUARD_MIN = 8f;
-    static final long FPS_GUARD_MS = 8_000;
+    /**
+     * Ở CAO mà khung hình gửi dưới nửa mức đích (12 trên 24) liên tục 15 giây thì về VỪA. Ngưỡng cũ 8 fps bỏ sót
+     * máy tính bảng chỉ đạt khoảng 10 fps ở 720p. 15 giây để không phạt nhầm lúc thiếu sáng thoáng qua.
+     */
+    static final float FPS_GUARD_MIN = 12f;
+    static final long FPS_GUARD_MS = 15_000;
+    /**
+     * Cấm CAO sau khi fps guard kích hoạt: 5 phút. Cấm 60 giây cũ khiến máy quay lại CAO mỗi phút và lặp hai
+     * re-INVITE mỗi chu kỳ khi camera chỉ đạt 10 fps.
+     */
+    static final long FPS_GUARD_BAN_MS = 300_000;
     static final long RECV_DOWN_AFTER_MS = 6_000;
     static final long RECV_UP_AFTER_MS = 20_000;
     /** Hạn của trần bên kia: 45 giây khi có hình (báo 15 giây một lần), 150 giây khi chỉ thoại (báo 60 giây). */
@@ -181,14 +191,16 @@ final class VideoQuality {
     }
 
     static Level higher(Level l) {
-        if (l == Level.LOW) return Level.MID;
+        if (l == Level.LOW) return Level.MID_LOW;
+        if (l == Level.MID_LOW) return Level.MID;
         if (l == Level.MID) return Level.HIGH;
         return null;
     }
 
     static Level lower(Level l) {
         if (l == Level.HIGH) return Level.MID;
-        if (l == Level.MID) return Level.LOW;
+        if (l == Level.MID) return Level.MID_LOW;
+        if (l == Level.MID_LOW) return Level.LOW;
         return null;
     }
 
@@ -219,7 +231,7 @@ final class VideoQuality {
         if (current == Level.HIGH && s.txFps > 0 && s.txFps < FPS_GUARD_MIN) {
             if (lowFpsSince < 0) lowFpsSince = nowMs;
             if (nowMs - lowFpsSince >= FPS_GUARD_MS) {
-                bannedUntil[Level.HIGH.ordinal()] = nowMs + BAN_MS;
+                bannedUntil[Level.HIGH.ordinal()] = nowMs + FPS_GUARD_BAN_MS;
                 lowFpsSince = -1;
                 target = Level.MID;
                 return move(target, nowMs, "khung hình thấp ở mức CAO, về VỪA", true);

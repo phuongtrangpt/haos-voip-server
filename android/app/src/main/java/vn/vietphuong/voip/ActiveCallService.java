@@ -35,7 +35,8 @@ public final class ActiveCallService extends Service implements CallSession.Owne
     private final Local binder = new Local();
     private static ActiveCallService running;
     private CallSession session;
-    private Screen screen;
+    /** Mọi màn hình đang gắn vào dịch vụ. Chỉ một AnswerActivity được tồn tại (launchMode singleTask), nhưng vẫn giữ tập để không mất cập nhật. */
+    private final java.util.Set<Screen> screens = new java.util.LinkedHashSet<>();
     private boolean foreground;
     private String postedState = "";
     /** Đang dựng phiên pre-warm: chưa cho gỡ dịch vụ nền vừa được cấp. */
@@ -74,11 +75,11 @@ public final class ActiveCallService extends Service implements CallSession.Owne
     }
 
     void attach(Screen view) {
-        screen = view;
+        screens.add(view);
     }
 
     void detach(Screen view) {
-        if (screen == view) screen = null;
+        screens.remove(view);
     }
 
     /** Nhận yêu cầu từ Activity đang hiển thị: tiếp tục phiên hiện có hoặc tạo phiên mới. */
@@ -146,13 +147,13 @@ public final class ActiveCallService extends Service implements CallSession.Owne
 
     @Override public void onSessionChanged() {
         updateNotification();
-        if (screen != null) screen.render();
+        for (Screen view : new java.util.ArrayList<>(screens)) view.render();
     }
 
     @Override public void onSessionClosed(CallSession closed) {
         if (closed != session) return;
-        Screen view = screen;
-        if (view != null) view.close();
+        // Đóng MỌI màn hình đang sống, kể cả bản sót, để không còn màn hình nào hiện phiên đã kết thúc.
+        for (Screen view : new java.util.ArrayList<>(screens)) view.close();
         session = null;
         // Core còn chờ BYE/CANCEL được xác nhận: giữ dịch vụ nền sống, không để tiến trình bị đóng băng.
         if (closed.retiring()) retiring.add(closed);

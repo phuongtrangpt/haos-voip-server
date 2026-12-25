@@ -71,6 +71,7 @@ Trình tự bình thường ở máy nhận: `PUSH_RECEIVED` → `SIP_REGISTERED
 | Mức | Kích thước | Khung hình/giây | kbps |
 |---|---|---|---|
 | Thấp | 320x240 | 12 | 200 |
+| Vừa thấp | 480x360 | 15 | 300 |
 | Vừa | 640x480 | 15 | 600 (di động 400) |
 | Cao | 1280x720 | 24 | 1800 |
 
@@ -98,6 +99,9 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 
 ## Chưa kiểm chứng hoặc còn mở
 
+- Bản sau 1177, cần thử trên máy thật: tai nghe Bluetooth tự nhận và biểu tượng nguồn tiếng, khung xem trước khi xoay 90 và 270 độ, cửa sổ thu nhỏ khi bên kia xoay máy, chỉ còn một màn hình cuộc gọi sau nhiều cuộc liên tiếp.
+- Android 10 và 11: Bluetooth hỏng thì về loa ngay, không thử lại nhiều lần như Android 12 trở lên.
+- Lịch sử cuộc gọi: cuộc bị máy gọi hủy trong lúc chờ đánh thức có lúc ghi "Chưa kết nối", có lúc "Không trả lời". Chưa xác định nguyên nhân.
 - Đổi mạng giữa cuộc gọi video: bản 1176 bị đứng hình khoảng 30 giây và camera bên kia tự tắt; bản sau 1176 đã sửa nhưng chưa thử lại trên máy thật.
 - Wi-Fi sang 4G giữa cuộc gọi với tổng đài 0.2.5 trở lên: đạt trong kiểm thử tự động, chưa thử trên máy thật.
 - Yêu cầu khung khóa với cuộc gọi mã hóa SRTP, với máy sau NAT chỉ gửi STUN, và trên điện thoại thật: chưa đo.

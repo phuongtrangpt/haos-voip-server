@@ -76,8 +76,9 @@ final class VideoRecovery {
     }
 
     /**
-     * Trần mức trên di động theo số đo upload video thật. Hai mẫu liên tiếp vượt {@link #OVERSHOOT_KBPS} thì đặt trần
-     * LOW. Wi-Fi bỏ trần và đặt lại chuỗi đo; quay lại di động thì đo lại từ đầu.
+     * Trần mức trên di động theo số đo upload video thật. Mỗi lần hai mẫu liên tiếp vượt {@link #OVERSHOOT_KBPS}
+     * thì hạ trần một bậc: đầu tiên xuống MID_LOW (480x360), nếu vẫn vượt ở MID_LOW thì xuống LOW. Đếm lại từ đầu
+     * sau mỗi bậc. Wi-Fi bỏ trần và đặt lại chuỗi đo; quay lại di động thì đo lại từ đầu.
      */
     static final class MobileCap {
         private int streak;
@@ -90,7 +91,14 @@ final class VideoRecovery {
                 return null;
             }
             streak = overshootStreak(streak, false, measuredKbps);
-            if (overshoots(streak)) cap = VideoQuality.Level.LOW;
+            if (overshoots(streak)) {
+                if (cap == null) {
+                    cap = VideoQuality.Level.MID_LOW;
+                } else if (cap == VideoQuality.Level.MID_LOW) {
+                    cap = VideoQuality.Level.LOW;
+                }
+                streak = 0;
+            }
             return cap;
         }
 
@@ -132,5 +140,67 @@ final class VideoRecovery {
     static VideoQuality.Level clampMetered(VideoQuality.Level target, VideoQuality.Level cap, boolean unmetered) {
         if (unmetered || cap == null || target == null) return target;
         return target.ordinal() > cap.ordinal() ? cap : target;
+    }
+
+    /**
+     * FPS đưa vào bộ kiểm soát CAO. Trong {@link #SETTLE_UP_MS} sau re-INVITE (hoặc đổi mạng) luồng còn khởi động,
+     * khung hình thấp là bình thường nên trả về -1 (không đánh giá).
+     */
+    static float guardFps(float txFps, long sinceRenegotiatedMs) {
+        return sinceRenegotiatedMs < SETTLE_UP_MS ? -1f : txFps;
+    }
+
+    /**
+     * Yêu cầu khung khóa (VFU, qua {@link org.linphone.core.Call#sendVfuRequest()}) từ phía nhận, có điều kiện rõ:
+     * chỉ khi bên kia đang gửi hình, luồng đã ổn định, và (a) nhận dưới {@link #RX_MIN_FPS} khung hình/giây liên
+     * tục {@link #STALL_MS} thì coi là hình đứng; hoặc (b) suy hao hình nhận từ {@link #LOSS_PCT}% trong
+     * {@link #LOSS_TICKS} lần đo liên tiếp, tức là mất gói. Mỗi lần cách nhau {@link #MIN_GAP_MS}, tối đa
+     * {@link #MAX_PER_CALL} lần trong một cuộc gọi.
+     */
+    static final class KeyframeRequest {
+        static final float RX_MIN_FPS = 2f;
+        static final long STALL_MS = 6_000;
+        static final float LOSS_PCT = 5f;
+        static final int LOSS_TICKS = 2;
+        static final long MIN_GAP_MS = 10_000;
+        static final int MAX_PER_CALL = 6;
+
+        private long stallSince = -1;
+        private int lossTicks;
+        private long lastAt = -1;
+        private int sent;
+
+        /**
+         * @param rxFps khung hình nhận được, -1 nếu chưa có số liệu
+         * @param lossVideoPct suy hao hình nhận (phần trăm), -1 nếu chưa có số liệu
+         * @return true nếu nên gửi yêu cầu khung khóa lúc này
+         */
+        boolean update(long now, boolean peerSendsVideo, boolean settled, float rxFps, float lossVideoPct) {
+            if (!peerSendsVideo || !settled) {
+                stallSince = -1;
+                lossTicks = 0;
+                return false;
+            }
+            if (rxFps >= 0 && rxFps < RX_MIN_FPS) {
+                if (stallSince < 0) stallSince = now;
+            } else {
+                stallSince = -1;
+            }
+            lossTicks = lossVideoPct >= LOSS_PCT ? lossTicks + 1 : 0;
+            boolean stalled = stallSince >= 0 && now - stallSince >= STALL_MS;
+            boolean lossy = lossTicks >= LOSS_TICKS;
+            if (!stalled && !lossy) return false;
+            if (sent >= MAX_PER_CALL) return false;
+            if (lastAt >= 0 && now - lastAt < MIN_GAP_MS) return false;
+            lastAt = now;
+            sent++;
+            stallSince = -1;
+            lossTicks = 0;
+            return true;
+        }
+
+        int sent() {
+            return sent;
+        }
     }
 }

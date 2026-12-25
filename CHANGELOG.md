@@ -1,5 +1,18 @@
 # Lịch sử thay đổi
 
+## Android (sau bản 1177): màn hình gọi video và tai nghe
+
+Đạt kiểm thử tự động; tai nghe Bluetooth, khung xem trước và cửa sổ thu nhỏ chưa thử trên điện thoại thật khi phát hành.
+
+- Sửa lỗi nhiều màn hình cuộc gọi cùng mở, làm máy nhận được hình mà không hiện, nút camera bị khóa và camera không bật.
+- Khung xem trước của mình đổi dọc hoặc ngang theo hình, không còn bị méo.
+- Khi thu nhỏ cuộc gọi video, cửa sổ chỉ hiện hình bên kia, không còn tên và đồng hồ che kín. Tỉ lệ cửa sổ theo hình bên kia.
+- Có tai nghe dây hoặc Bluetooth thì tự dùng ngay khi bắt đầu nói chuyện, và khi nối giữa cuộc gọi. Rút tai nghe thì về loa của máy. Không nối được thì báo rõ.
+- Biểu tượng nguồn âm thanh theo nguồn thật: loa trong, loa ngoài, Bluetooth, tai nghe dây. Có tai nghe thì nút này mở bảng chọn, đánh dấu mục đang dùng.
+- Nút khi gọi video tròn và đều nhau, biểu tượng đúng tâm. Biểu tượng camera thể hiện đúng trạng thái đang bật hay tắt.
+- Thêm mức hình 480x360 cho 4G trước khi hạ xuống 320x240. Ở 720p, dưới 12 hình/giây trong 15 giây thì tự về 480p và giữ ít nhất 5 phút.
+- Hình nhận bị đứng hoặc mất nhiều gói thì ứng dụng tự xin khung hình mới.
+
 ## VoIP Server 0.2.6: giới hạn yêu cầu khung hình
 
 Gồm cả thay đổi của 0.2.5; có thể cập nhật thẳng từ 0.2.4 lên 0.2.6.

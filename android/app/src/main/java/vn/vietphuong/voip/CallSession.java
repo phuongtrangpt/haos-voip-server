@@ -738,6 +738,21 @@ final class CallSession {
         return audioRoute.currentLabel();
     }
 
+    /** Nguồn âm thanh thực tế (đọc từ hệ thống) để chọn biểu tượng. */
+    AudioRouteRules.Kind audioRouteKind() {
+        return audioRoute.kind();
+    }
+
+    /** Đang chờ tai nghe nối xong: biểu tượng và nhãn hiện trạng thái đang kết nối. */
+    boolean audioRouteConnecting() {
+        return audioRoute.connecting();
+    }
+
+    /** Có tai nghe dây hoặc Bluetooth để chọn: nút nguồn tiếng mở bảng chọn. */
+    boolean hasPrivateAudioOutput() {
+        return audioRoute.hasPrivateOutput();
+    }
+
     android.app.AlertDialog showAudioPicker(android.app.Activity activity) {
         if (active == null || ending) return null;
         userRouted = true;
@@ -803,6 +818,8 @@ final class CallSession {
     private final VideoRecovery.SendWatch sendWatch = new VideoRecovery.SendWatch();
     /** Trần mức trên di động theo số đo upload thật (null khi không có trần). */
     private final VideoRecovery.MobileCap mobileCapWatch = new VideoRecovery.MobileCap();
+    /** Yêu cầu khung khóa khi hình nhận đứng hoặc mất gói; mỗi cuộc gọi một bộ đếm riêng. */
+    private final VideoRecovery.KeyframeRequest keyframe = new VideoRecovery.KeyframeRequest();
     private final Runnable reoffer = this::onReoffer;
 
     /** Mời lại video sau khi bên kia thoáng inactive, nếu người dùng vẫn muốn camera. */
@@ -852,8 +869,21 @@ final class CallSession {
      * người dùng đã bấm) và cờ camera của cuộc gọi khi luồng đã có. Gọi trước và sau mỗi re-INVITE.
      */
     private void syncCamera() {
+        if (talking) audioRoute.setVideo(videoActive());
         if (core != null) core.setVideoCaptureEnabled(wantCamera);
         if (active != null && videoNegotiated()) active.setCameraEnabled(wantCamera);
+    }
+
+    /**
+     * Kích thước hình bên kia đang gửi tới máy này {rộng, cao} (đã theo chiều hiển thị), hoặc null nếu chưa có.
+     * Dùng cho tỉ lệ khung PiP.
+     */
+    int[] remoteVideoSize() {
+        if (active == null || !videoNegotiated()) return null;
+        CallParams current = active.getCurrentParams();
+        org.linphone.core.VideoDefinition d = current == null ? null : current.getReceivedVideoDefinition();
+        if (d == null || d.getWidth() <= 0 || d.getHeight() <= 0) return null;
+        return new int[]{d.getWidth(), d.getHeight()};
     }
 
     /** Đang nhận hình của bên kia. */
@@ -1128,6 +1158,8 @@ final class CallSession {
             pendingVideo = false;
             applyVideo(wantCamera);
         }
+        // Cuộc gọi có hình thì tai nghe ngắt sẽ về loa ngoài thay vì loa trong.
+        audioRoute.setVideo(videoActive());
         if (videoActive() && !videoRouteDone) {
             // Lần đầu có hình: không có tai nghe thì ra loa ngoài một lần; người dùng đổi sau đó thì tôn trọng.
             videoRouteDone = true;
@@ -1234,6 +1266,25 @@ final class CallSession {
             logVideoState(audio, video, unmetered);
         }
 
+        // Phục hồi hình: bên kia đang gửi mà hình nhận đứng hoặc mất gói thì xin khung khóa (có giới hạn tần suất).
+        // Bỏ qua lúc đang đổi mức, vì luồng đang khởi động lại.
+        if (receivingVideo && !videoUpdating && !levelChange.active()) {
+            CallParams rxParams = active.getCurrentParams();
+            float rxFps = rxParams == null ? -1f : rxParams.getReceivedFramerate();
+            float lossVideo = video == null ? -1f : video.getSenderLossRate();
+            boolean settled = now - renegotiatedAt >= VideoRecovery.SETTLE_UP_MS;
+            if (keyframe.update(now, true, settled, rxFps, lossVideo)) {
+                Log.i("CallGiaDinh", "VIDEO_KEYFRAME call=" + (wakeId == null ? "-" : wakeId)
+                        + " n=" + keyframe.sent() + " rxFps=" + rxFps + " lossVideo=" + lossVideo);
+                try {
+                    active.sendVfuRequest();
+                } catch (RuntimeException e) {
+                    Log.w("CallGiaDinh", "VIDEO_KEYFRAME action=failed " + e.getClass().getSimpleName());
+                }
+            }
+        } else {
+            keyframe.update(now, false, false, -1f, -1f);
+        }
         if (levelChange.active()) {
             // Đang đổi mức: chỉ xử lý quá hạn khi không có lịch thử lại đang chờ.
             if (!levelRetryPending && levelChange.timedOut(now)) failLevelStep(unmetered);
@@ -1255,8 +1306,10 @@ final class CallSession {
         // Trần di động theo số đo thật, cập nhật trước khi xét đổi mức để trần có hiệu lực kể cả khi bộ chất lượng không đổi.
         VideoQuality.Level cap = mobileCapWatch.update(unmetered, upKbps);
         if (videoUpdating || !wantCamera || !localSends() || !withVideo) return;
+        // Fps guard chỉ đánh giá sau khi luồng đã ổn định (guardFps trả -1 trong thời gian khởi động).
+        float guardFps = VideoRecovery.guardFps(txFps, now - renegotiatedAt);
         VideoQuality.Decision decision = quality.update(now, new VideoQuality.Sample(
-                txFps, unmetered, highAllowed, remoteCapFresh(now)));
+                guardFps, unmetered, highAllowed, remoteCapFresh(now)));
         VideoQuality.Level target = VideoRecovery.targetLevel(decision.changed, decision.level, qualityLevel, cap, unmetered);
         if (target == qualityLevel) {
             if (decision.changed) quality.forceLevel(qualityLevel);

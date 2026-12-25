@@ -21,14 +21,17 @@
         android:icon="@drawable/call_family_logo"
         android:allowBackup="false"
         android:theme="@style/Theme.CallFamily">
-        <activity android:name=".MainActivity" android:exported="true">
+        <!-- singleTask: thông báo và Intent mở lại đưa về một MainActivity, không chồng bản mới (onNewIntent xử lý). -->
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
         <activity android:name=".PermissionsActivity" android:exported="false" />
+        <!-- singleTask: chỉ một màn hình cuộc gọi tồn tại; mở lại thì đưa lên trước và nhận Intent qua onNewIntent. -->
         <activity android:name=".AnswerActivity" android:exported="false"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:supportsPictureInPicture="true"
             android:showWhenLocked="true" android:turnScreenOn="true"
