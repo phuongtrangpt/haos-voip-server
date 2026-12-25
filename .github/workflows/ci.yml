@@ -4,18 +4,19 @@ permissions:
   contents: read
 jobs:
   build:
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
+        # Ba phần không phụ thuộc nhau, chạy song song để không vượt giới hạn thời gian.
+        suite: [VOIP_TEST_LINK=0, VOIP_TEST_LINK=1, VOIP_TEST_PUSH=1]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests
       - run: docker build -t voip-server-test voip_server
-      - run: bash tests/test-container.sh
-      - run: VOIP_TEST_PUSH=1 bash tests/test-container.sh
+      - run: env ${{ matrix.suite }} bash tests/test-container.sh
   directory:
     runs-on: ubuntu-latest
     timeout-minutes: 10
