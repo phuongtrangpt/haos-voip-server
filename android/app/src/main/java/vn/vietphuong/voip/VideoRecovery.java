@@ -275,13 +275,15 @@ final class VideoRecovery {
 
     /**
      * Xin khung khóa ngay khi luồng mới khởi động, không chờ ổn định. Sau StreamsRunning mà đã nhận dữ liệu nhưng khung
-     * hình nhận vẫn 0 quá {@link #DELAY_MS} thì xin; lặp lại mỗi {@link #GAP_MS}, tối đa {@link #MAX} lần cho mỗi luồng.
-     * Mỗi lần về StreamsRunning (kể cả sau đổi mức) gọi {@link #reset()} để có lượt mới.
+     * hình nhận vẫn 0 quá {@link #DELAY_MS} thì xin; cách nhau tối thiểu {@link #GAP_MS}, và tối đa {@link #MAX} lần
+     * trong {@link #WINDOW_MS} trượt (không giới hạn tổng, để cuộc dài không mất khả năng tự phục hồi).
+     * Mỗi lần về StreamsRunning do khởi động lại gọi {@link #reset(long)}: chỉ đặt lại mốc chờ, không đặt lại ngân sách.
      */
     static final class StartupKeyframe {
         static final long DELAY_MS = 2_000;
-        static final long GAP_MS = 2_000;
+        static final long GAP_MS = 3_000;
         static final int MAX = 5;
+        static final long WINDOW_MS = 60_000;
         static final float ZERO_FPS = 0.5f;
 
         /** Mốc chờ sau khi luồng khởi động lại do chính máy gây ra (đổi mức): ngắn hơn, vì không phải mạng. */
@@ -289,17 +291,23 @@ final class VideoRecovery {
 
         private long lastAt = -1;
         private int sent;
+        private final long[] recent = new long[MAX];
+        private int recentCount;
         private long delayMs = DELAY_MS;
 
-        void reset() {
-            reset(DELAY_MS);
+        /** Mở lượt chờ mới sau khi luồng khởi động lại; ngân sách trượt và khoảng cách được giữ nguyên. */
+        void reset(long delay) {
+            delayMs = delay;
         }
 
-        /** Mở lượt mới với mốc chờ cho trước (0,5-1 giây khi luồng do đổi mức khởi động lại). */
-        void reset(long delay) {
-            lastAt = -1;
-            sent = 0;
-            delayMs = delay;
+        /** Số yêu cầu trong cửa sổ trượt tính đến now. */
+        int recent(long now) {
+            int keep = 0;
+            for (int i = 0; i < recentCount; i++) {
+                if (now - recent[i] < WINDOW_MS) recent[keep++] = recent[i];
+            }
+            recentCount = keep;
+            return recentCount;
         }
 
         /**
@@ -314,13 +322,25 @@ final class VideoRecovery {
             if (!running || !receivingVideo || streamsAt < 0) return false;
             if (downKbps <= 0 || rxFps < 0 || rxFps >= ZERO_FPS) return false;
             if (now - streamsAt < delayMs) return false;
-            if (sent >= MAX) return false;
+            if (recent(now) >= MAX) return false;
             if (lastAt >= 0 && now - lastAt < GAP_MS) return false;
             lastAt = now;
             sent++;
+            recent[recentCount++] = now;
             return true;
         }
 
+        /**
+         * SDK vừa tự xin khung khóa tại {@code at}: bỏ lượt vừa được {@link #update} chấp nhận (không tính vào ngân sách)
+         * và tính khoảng cách từ mốc của SDK, để hai khung khóa không chồng nhau.
+         */
+        void yieldTo(long at) {
+            if (sent > 0) sent--;
+            if (recentCount > 0) recentCount--;
+            lastAt = at;
+        }
+
+        /** Tổng số yêu cầu đã gửi cho luồng này (dùng cho log). */
         int sent() {
             return sent;
         }
@@ -392,6 +412,63 @@ final class VideoRecovery {
             sent++;
             streak = 0;
             return true;
+        }
+    }
+
+    /**
+     * Đếm các lần hình đứng phải xin khung khóa (startup lẫn stall). Mỗi khung khóa lớn làm vọt upload và có thể rơi
+     * ở bộ đệm UDP của tổng đài, nên nhiều lần xin liên tiếp là dấu hiệu vòng lặp hỏng, không phải mạng yếu: mất gói
+     * trung bình vẫn thấp nên các quy tắc mất gói không hạ mức. Ngưỡng: {@link #TRIGGER} lần trong {@link #WINDOW_MS}
+     * thì hạ trần nhận xuống một bậc (HIGH -> MID, MID -> MID_LOW), giữ tối thiểu {@link #HOLD_MS}.
+     * Sau mỗi lần kích hoạt, danh sách được xóa để cần {@link #TRIGGER} lần mới cho bậc kế tiếp.
+     */
+    /** Thời gian mạng phải ổn sau khi đổi mạng hoặc đăng ký lại, trước khi cho phép đổi mức. */
+    static final long NET_SETTLE_MS = 5_000;
+    /** Quá thời gian này kể từ đổi mạng mà vẫn chưa đăng ký lại xong thì cho đổi mức (lối thoát). */
+    static final long NET_ESCAPE_MS = 20_000;
+
+    /**
+     * Có được đổi mức lúc này không: phải đã đăng ký SIP (không ở trạng thái đăng ký lại) và đã qua
+     * {@link #NET_SETTLE_MS} kể từ lần đổi mạng hoặc đăng ký gần nhất.
+     *
+     * @param disturbedAt thời điểm gần nhất của đổi mạng/đăng ký lại, -1 nếu chưa có
+     */
+    static boolean networkSettled(long now, long disturbedAt, boolean registered) {
+        // Lối thoát: đăng ký mãi không xong thì sau 20 giây vẫn cho đổi mức, để không chặn suốt cuộc gọi.
+        if (!registered) return disturbedAt >= 0 && now - disturbedAt >= NET_ESCAPE_MS;
+        return disturbedAt < 0 || now - disturbedAt >= NET_SETTLE_MS;
+    }
+
+    static final class KeyframeStorm {
+        static final long WINDOW_MS = 60_000;
+        static final int TRIGGER = 3;
+        static final long HOLD_MS = 300_000;
+
+        private final long[] times = new long[TRIGGER];
+        private int count;
+
+        /**
+         * Ghi nhận một lần xin khung khóa đủ điều kiện (không tính khoảng khởi động lại, lần khởi động đầu, bên kia
+         * tắt camera). Trả về trần nhận mới nếu lần này đủ ngưỡng, còn không trả null.
+         *
+         * @param cap trần nhận hiện tại
+         */
+        VideoQuality.Level onRequest(long now, VideoQuality.Level cap) {
+            // Bỏ các lần đã quá cửa sổ.
+            int keep = 0;
+            for (int i = 0; i < count; i++) {
+                if (now - times[i] < WINDOW_MS) times[keep++] = times[i];
+            }
+            count = keep;
+            if (count < TRIGGER - 1) {
+                times[count++] = now;
+                return null;
+            }
+            // Đây là lần thứ TRIGGER trong cửa sổ.
+            count = 0;
+            if (cap == VideoQuality.Level.HIGH) return VideoQuality.Level.MID;
+            if (cap == VideoQuality.Level.MID) return VideoQuality.Level.MID_LOW;
+            return null;
         }
     }
 }

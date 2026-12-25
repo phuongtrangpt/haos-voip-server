@@ -35,6 +35,9 @@ final class SdkVideoLog {
     static final String DISPLAY_RESTART = "DISPLAY_RESTART";
     /** Số lần SDK báo khởi động lại luồng do đổi kiểu hiển thị, đếm từ lúc tiến trình có listener. */
     private static final AtomicInteger displayRestarts = new AtomicInteger();
+    /** Số lần SDK đã gửi yêu cầu khung khóa (SIP INFO FIR hoặc RTCP), gồm cả yêu cầu của ứng dụng và của SDK. */
+    private static final AtomicInteger vfuSent = new AtomicInteger();
+    private static volatile long lastVfuAt = -1;
 
     private SdkVideoLog() {
     }
@@ -62,6 +65,10 @@ final class SdkVideoLog {
                 String tag = classify(message);
                 // Đếm trước khi giới hạn số dòng: bằng chứng khởi động lại không được mất vì ngân sách log.
                 if (DISPLAY_RESTART.equals(tag)) displayRestarts.incrementAndGet();
+                if ("VFU_TX".equals(tag)) {
+                    vfuSent.incrementAndGet();
+                    lastVfuAt = SystemClock.elapsedRealtime();
+                }
                 if (tag == null || !budget.take(SystemClock.elapsedRealtime())) return;
                 String detail = safeDetail(message);
                 Log.i(TAG, "SDK_VIDEO " + tag + " level=" + level + (detail == null ? "" : " msg=" + detail));
@@ -70,6 +77,15 @@ final class SdkVideoLog {
     }
 
     /** Số lần SDK đã báo khởi động lại luồng do đổi kiểu hiển thị. Dùng để so trước/sau một re-INVITE. */
+    /** Thời điểm (elapsedRealtime) SDK gửi yêu cầu khung khóa gần nhất, -1 nếu chưa có. */
+    static long lastVfuAt() {
+        return lastVfuAt;
+    }
+
+    static int vfuSent() {
+        return vfuSent.get();
+    }
+
     static int displayRestarts() {
         return displayRestarts.get();
     }

@@ -12,6 +12,8 @@
 - Giữ điện thoại thức trong lúc gọi, kể cả khi tắt màn hình.
 - Sửa lỗi hình đứng tới hết cuộc gọi sau khi bên kia tự đổi chất lượng: máy kia chỉ nhận được lệnh ngưng hình mà không nhận được lệnh gửi lại. Nay ứng dụng tự nhận ra và mở lại hình.
 - Đổi chất lượng hình giữa cuộc gọi nay chỉ cần một lệnh và không ngưng hình, nên máy kia không còn bị kẹt vì mất lệnh thứ hai. Cách cũ được giữ làm dự phòng.
+- Hình bị hỏng lặp lại nhiều lần trong một phút thì máy nhận tự xin mức hình thấp hơn trong 5 phút. Trước đây máy cứ xin lại khung hình lớn, khung này lại bị rơi và hình đứng tiếp.
+- Ghi lý do kết thúc cuộc gọi vào log (`CALL_ENDED`).
 - Camera chậm vì thiếu sáng không còn làm hạ chất lượng hình khi mạng vẫn tốt.
 - **Không dùng bản 1179**: bản này văng ngay khi mở màn hình cuộc gọi, đã thu hồi sau khoảng 5 phút. Bản kế tiếp sửa lỗi này.
 - Kiểm thử tự động nay mở màn hình cuộc gọi, xoay máy, ra nền rồi quay lại. Bản mới được phát hành dạng bản thử và chỉ mời các máy cập nhật sau khi đã thử trên điện thoại thật.

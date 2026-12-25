@@ -500,6 +500,12 @@ final class CallSession {
                 else if (state == RegistrationState.Failed || state == RegistrationState.Cleared) {
                     SipIndicator.setRegistered(c, false);
                 }
+                // Đăng ký lại làm mốc mạng bất ổn: đổi mức chỉ tiếp tục sau khi đăng ký Ok và ổn đủ 5 giây.
+                if (state == RegistrationState.Ok || state == RegistrationState.Progress
+                        || state == RegistrationState.Failed || state == RegistrationState.Cleared) {
+                    sipRegistered = state == RegistrationState.Ok;
+                    netDisturbedAt = SystemClock.elapsedRealtime();
+                }
                 if (ending || completed) return;
                 if (state == RegistrationState.Progress) trace("SIP_REGISTER_PROGRESS");
                 if (state == RegistrationState.Ok) {
@@ -645,7 +651,7 @@ final class CallSession {
             Log.w("CallGiaDinh", "VIDEO_UPDATE_FAILED call=" + (wakeId == null ? "-" : wakeId));
             showTransient("Không bật được video. Cuộc gọi thoại vẫn tiếp tục.");
         } else if (state == Call.State.End || state == Call.State.Error || state == Call.State.Released) {
-            onCallEnded(call.getReason());
+            onCallEnded(call);
         }
     }
 
@@ -884,6 +890,26 @@ final class CallSession {
     private final VideoRecovery.MobileCap mobileCapWatch = new VideoRecovery.MobileCap();
     /** Yêu cầu khung khóa khi hình nhận đứng hoặc mất gói; mỗi cuộc gọi một bộ đếm riêng. */
     private final VideoRecovery.KeyframeRequest keyframe = new VideoRecovery.KeyframeRequest();
+    /** Đếm khung khóa hỏng lặp để hạ trần nhận (xem VideoRecovery.KeyframeStorm). */
+    private final VideoRecovery.KeyframeStorm storm = new VideoRecovery.KeyframeStorm();
+    /** Thời điểm luồng video đầu tiên của cuộc gọi về StreamsRunning; -1 nếu chưa có. */
+    private long firstStreamsAt = -1;
+    /** Khoảng sau luồng đầu tiên mà yêu cầu khung khóa chưa được tính vào bộ đếm (khởi động ban đầu). */
+    private static final long STORM_SETTLE_MS = 6_000;
+    /** SDK vừa tự xin khung khóa trong khoảng này thì ta nhường lượt của mình (xem noteKeyframeRequest). */
+    private static final long SDK_YIELD_MS = 1_500;
+    /** Yêu cầu SDK xảy ra trong khoảng này sau yêu cầu của ta được coi là của ta (log có thể trễ). */
+    private static final long OWN_VFU_IGNORE_MS = 1_500;
+    /** Thời điểm yêu cầu khung khóa của ta gần nhất (elapsedRealtime), -1 nếu chưa có. */
+    private long ownVfuAt = -1;
+    /** Thời điểm yêu cầu SDK đã xử lý gần nhất, để mỗi yêu cầu chỉ đếm một lần. */
+    private long lastSdkVfuSeen = -1;
+    /** Số yêu cầu SDK đã đếm tại lần yêu cầu khung khóa trước (đo yêu cầu trùng). */
+    private int vfuAtLastRequest;
+    /** Thời điểm gần nhất có đổi mạng hoặc đăng ký lại SIP; -1 nếu chưa có. Đổi mức chờ mạng ổn (xem networkSettled). */
+    private long netDisturbedAt = -1;
+    /** Đã đăng ký SIP thành công (false khi đang đăng ký lại hoặc thất bại). */
+    private boolean sipRegistered = true;
     /** Xin khung khóa ngay sau khi luồng khởi động (kể cả sau đổi mức, mỗi lần một lượt). */
     private final VideoRecovery.StartupKeyframe startupKeyframe = new VideoRecovery.StartupKeyframe();
     /** Thời điểm (ms, elapsedRealtime) luồng về StreamsRunning gần nhất; -1 nếu chưa có. */
@@ -902,13 +928,61 @@ final class CallSession {
     /** Gửi yêu cầu khung khóa (INFO picture_fast_update khi không có AVPF) và ghi log để đối chiếu. */
     private void requestKeyframe(String kind, int n, float rxFps, float lossVideo) {
         if (!nativeLive()) return;
+        // sdkVfuSince: số yêu cầu khung khóa mà SDK tự gửi từ lần yêu cầu trước (đo trùng lặp; log SDK có thể trễ).
+        int vfuNow = SdkVideoLog.vfuSent();
+        int sdkVfuSince = Math.max(0, vfuNow - vfuAtLastRequest);
         Log.i("CallGiaDinh", "VIDEO_KEYFRAME kind=" + kind + " call=" + (wakeId == null ? "-" : wakeId)
-                + " n=" + n + " rxFps=" + rxFps + " lossVideo=" + lossVideo);
+                + " n=" + n + " rxFps=" + rxFps + " lossVideo=" + lossVideo + " sdkVfuSince=" + sdkVfuSince);
         try {
             active.sendVfuRequest();
         } catch (RuntimeException e) {
             Log.w("CallGiaDinh", "VIDEO_KEYFRAME action=failed " + e.getClass().getSimpleName());
         }
+        vfuAtLastRequest = SdkVideoLog.vfuSent();
+        ownVfuAt = SystemClock.elapsedRealtime();
+    }
+
+    /**
+     * Xin khung khóa và ghi nhận vào bộ đếm khung khóa hỏng. Chỉ đếm lần xin của hình đứng thật: không tính khoảng
+     * khởi động lại do đổi mức, và không tính trong 30 giây đầu của luồng video đầu tiên. Đủ ngưỡng thì hạ trần nhận
+     * (cưỡng bức, tối đa 5 phút) và báo bên kia ngay.
+     */
+    private void noteKeyframeRequest(String kind, int n, float rxFps, float lossVideo, long now, boolean restartGrace) {
+        // SDK vừa tự xin trong 1,5 giây qua: bỏ lượt của ta để không chồng hai khung khóa; tính khoảng cách từ mốc đó.
+        long sdk = sdkVfuAt();
+        if ("startup".equals(kind) && sdk >= 0 && now - sdk <= SDK_YIELD_MS) {
+            startupKeyframe.yieldTo(sdk);
+            Log.i("CallGiaDinh", "VIDEO_KEYFRAME action=yield_to_sdk call=" + (wakeId == null ? "-" : wakeId));
+            return;
+        }
+        requestKeyframe(kind, n, rxFps, lossVideo);
+        if (countable(now, restartGrace)) countStorm(now);
+    }
+
+    /** Lần xin có được đếm vào bộ đếm khung khóa hỏng không (không trong khởi động lại, và sau luồng đầu). */
+    private boolean countable(long now, boolean restartGrace) {
+        return !restartGrace && firstStreamsAt >= 0 && now - firstStreamsAt >= STORM_SETTLE_MS;
+    }
+
+    /** Thời điểm SDK tự xin khung khóa gần nhất, bỏ qua yêu cầu của chính ta (trong 1,5 giây sau khi ta gửi); -1 nếu không. */
+    private long sdkVfuAt() {
+        long t = SdkVideoLog.lastVfuAt();
+        if (t < 0) return -1;
+        if (ownVfuAt >= 0 && Math.abs(t - ownVfuAt) < OWN_VFU_IGNORE_MS) return -1;
+        return t;
+    }
+
+    /** Ghi một lần hình đứng vào bộ đếm; đủ ngưỡng thì hạ trần nhận và báo bên kia. */
+    private void countStorm(long now) {
+        VideoQuality.Level before = recvCap.level();
+        VideoQuality.Level forced = storm.onRequest(now, before);
+        if (forced == null) return;
+        VideoQuality.Level after = recvCap.setCeiling(forced, now + VideoRecovery.KeyframeStorm.HOLD_MS);
+        boolean unmetered = networkUnmetered();
+        Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=recv"
+                + " old=" + before + " new=" + after + " reason=khung khóa hỏng lặp"
+                + " holdMs=" + VideoRecovery.KeyframeStorm.HOLD_MS);
+        sendCap(after, unmetered, now);
     }
     private final Runnable reoffer = this::onReoffer;
 
@@ -1282,6 +1356,7 @@ final class CallSession {
         // Đã về StreamsRunning: mốc ổn định cho việc đổi mức kế tiếp.
         renegotiatedAt = SystemClock.elapsedRealtime();
         boolean negotiated = videoNegotiated();
+        if (firstStreamsAt < 0 && negotiated) firstStreamsAt = SystemClock.elapsedRealtime();
         if (negotiated) reoffers = 0;
         if (!negotiated) {
             if (videoRequested) {
@@ -1393,6 +1468,7 @@ final class CallSession {
         }
         boolean unmetered = networkUnmetered();
         boolean netChanged = lastUnmetered != null && lastUnmetered != unmetered;
+        if (netChanged) netDisturbedAt = now;
         lastUnmetered = unmetered;
         // Đang đổi mức hoặc vừa khởi động lại do đổi mức: khoảng này không phải đứng hình, không phải mất gói do mạng.
         boolean restartGrace = levelChange.active()
@@ -1411,7 +1487,7 @@ final class CallSession {
             float rxNowFps = capParams == null ? -1f : capParams.getReceivedFramerate();
             // Khoảng khởi động lại do đổi mức: không coi là đứng hình, bỏ qua mất gói (không phải mạng).
             boolean ignoreVideo = restartGrace || frozenGate.ignoreLoss(now, restartGrace ? -1f : rxNowFps,
-                    startupKeyframe.sent());
+                    startupKeyframe.recent(now));
             float lossVideo = video == null || ignoreVideo ? 0f : video.getSenderLossRate();
             float jitterAudio = audio.getSenderInterarrivalJitter() * 1000f;
             float jitterVideo = video == null || ignoreVideo ? 0f : video.getSenderInterarrivalJitter() * 1000f;
@@ -1463,11 +1539,21 @@ final class CallSession {
             float downKbps = video == null ? -1f : video.getDownloadBandwidth();
             // Ngay sau khi luồng khởi động: không có khung khóa thì xin sớm, không chờ ổn định.
             if (startupKeyframe.update(now, streamsAt, running, true, rxFps, downKbps)) {
-                requestKeyframe("startup", startupKeyframe.sent(), rxFps, lossVideo);
+                noteKeyframeRequest("startup", startupKeyframe.sent(), rxFps, lossVideo, now, restartGrace);
             }
             boolean settled = now - renegotiatedAt >= VideoRecovery.SETTLE_UP_MS;
             if (keyframe.update(now, running, settled, rxFps, lossVideo)) {
-                requestKeyframe("stall", keyframe.sent(), rxFps, lossVideo);
+                noteKeyframeRequest("stall", keyframe.sent(), rxFps, lossVideo, now, restartGrace);
+            }
+            // SDK tự xin khung khóa (decoder lỗi) lúc hình đứng: vẫn là một lần đứng, đếm vào bộ đếm (mỗi yêu cầu một lần).
+            long sdkAt = sdkVfuAt();
+            if (sdkAt >= 0 && sdkAt > lastSdkVfuSeen) {
+                lastSdkVfuSeen = sdkAt;
+                boolean frozen = rxFps >= 0 && rxFps < VideoRecovery.StartupKeyframe.ZERO_FPS;
+                if (frozen && countable(now, restartGrace)) {
+                    Log.i("CallGiaDinh", "VIDEO_KEYFRAME action=sdk_frozen call=" + (wakeId == null ? "-" : wakeId));
+                    countStorm(now);
+                }
             }
         } else {
             keyframe.update(now, false, false, -1f, -1f);
@@ -1506,6 +1592,15 @@ final class CallSession {
         }
         boolean up = target.ordinal() > qualityLevel.ordinal();
         // Chưa đủ thời gian ổn định sau re-INVITE (hoặc đến lượt bên kia, nếu là bên được gọi): giữ mức hiện tại.
+        // Mạng vừa đổi hoặc vừa đăng ký lại: hoãn đổi mức tới khi đăng ký xong và ổn đủ 5 giây (re-INVITE lúc này dễ mất).
+        if (!VideoRecovery.networkSettled(now, netDisturbedAt, sipRegistered)) {
+            quality.forceLevel(qualityLevel);
+            if (decision.changed) {
+                Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=send"
+                        + " deferred=" + target + " reason=mang dang on dinh");
+            }
+            return;
+        }
         if (!VideoRecovery.mayChangeLevel(now - renegotiatedAt, up, outgoing == null)) {
             quality.forceLevel(qualityLevel);
             return;
@@ -1545,7 +1640,6 @@ final class CallSession {
         if (oneStepBroken) {
             first = levelChange.begin(origin, next, now);
         } else {
-            restartsAtBegin = SdkVideoLog.displayRestarts();
             flipDisplayMode();
             first = levelChange.beginOneStep(origin, next, now);
             handler.removeCallbacks(oneStepPoll);
@@ -1715,6 +1809,11 @@ final class CallSession {
         fillVideoParams(params, send && wantCamera, receiving);
         syncCamera();
         trace(send ? "VIDEO_LEVEL_SEND" : "VIDEO_LEVEL_RECV_ONLY");
+        // Chụp bộ đếm DISPLAY_RESTART ngay trước re-INVITE của cách một bước: chỉ những dòng sau thời điểm này mới là
+        // bằng chứng cho lần đổi này (xem checkOneStep).
+        if (send && levelChange.stage() == VideoQuality.LevelChange.Stage.ONESTEP) {
+            restartsAtBegin = SdkVideoLog.displayRestarts();
+        }
         // Chỉ đổi preview/camera khi update() đã được chấp nhận. Bị từ chối thì giữ nguyên hình đang gửi.
         if (active.update(params) != 0) return false;
         bindPreview(send && wantCamera);
@@ -2148,7 +2247,9 @@ final class CallSession {
         handler.postDelayed(this::close, 1_200);
     }
 
-    private void onCallEnded(Reason reason) {
+    private void onCallEnded(Call call) {
+        Reason reason = call == null ? null : call.getReason();
+        logCallEnded(call, reason);
         active = null;
         completed = true;
         awaitingAnswer = false;
@@ -2167,6 +2268,23 @@ final class CallSession {
             handler.postDelayed(this::close, 1_200);
         }
         owner.onSessionChanged();
+    }
+
+    /**
+     * Ghi lý do kết thúc cuộc gọi để đối chiếu: lý do, mã SIP, cụm từ SIP (đã lọc địa chỉ/tài khoản), bên nào ngắt
+     * (byMe = người dùng bấm kết thúc) và giai đoạn đổi mức lúc đó. Không ghi địa chỉ hay tài khoản.
+     */
+    private void logCallEnded(Call call, Reason reason) {
+        ErrorInfo info = call == null ? null : call.getErrorInfo();
+        int code = info == null ? 0 : info.getProtocolCode();
+        String phrase = info == null ? null : SdkVideoLog.safeDetail(info.getPhrase());
+        Log.i("CallGiaDinh", "CALL_ENDED call=" + (wakeId == null ? "-" : wakeId)
+                + " reason=" + (reason == null ? "-" : reason.name())
+                + " protocolCode=" + code
+                + " phrase=" + (phrase == null ? "-" : phrase)
+                + " byMe=" + ending
+                + " stage=" + levelChange.stage().name()
+                + " oneStepBroken=" + oneStepBroken);
     }
 
     private void stopCallDisplay() {

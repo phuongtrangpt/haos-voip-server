@@ -35,25 +35,47 @@ public class StartupKeyframeTest {
     }
 
     @Test
-    public void lapLaiCachNhauVaGioiHanSoLan() {
+    public void haiYeuCauCachBaGiayVaToiDaNamTrongCuaSo() {
         VideoRecovery.StartupKeyframe k = new VideoRecovery.StartupKeyframe();
         assertTrue(k.update(T0 + 2_000, T0, true, true, 0f, 800f));
-        assertFalse(k.update(T0 + 3_000, T0, true, true, 0f, 800f));
-        assertTrue(k.update(T0 + 4_000, T0, true, true, 0f, 800f));
-        assertTrue(k.update(T0 + 6_000, T0, true, true, 0f, 800f));
+        // Chưa đủ 3 giây từ yêu cầu trước: không xin.
+        assertFalse(k.update(T0 + 4_000, T0, true, true, 0f, 800f));
+        assertTrue(k.update(T0 + 5_000, T0, true, true, 0f, 800f));
         assertTrue(k.update(T0 + 8_000, T0, true, true, 0f, 800f));
-        assertTrue(k.update(T0 + 10_000, T0, true, true, 0f, 800f));
-        // Đã đủ MAX (5) lần cho luồng này: không xin nữa.
-        assertFalse(k.update(T0 + 12_000, T0, true, true, 0f, 800f));
+        assertTrue(k.update(T0 + 11_000, T0, true, true, 0f, 800f));
+        assertTrue(k.update(T0 + 14_000, T0, true, true, 0f, 800f));
+        // Đã đủ 5 lần trong 60 giây: chưa xin thêm.
+        assertFalse(k.update(T0 + 17_000, T0, true, true, 0f, 800f));
         assertEquals(5, k.sent());
     }
 
     @Test
-    public void resetKhiVeStreamsRunningMoiCoLuotMoi() {
+    public void khoiDongLaiKhongMoLaiNganSachTrongCuaSo() {
         VideoRecovery.StartupKeyframe k = new VideoRecovery.StartupKeyframe();
-        for (int i = 0; i < 5; i++) k.update(T0 + 2_000 + i * 2_000L, T0, true, true, 0f, 800f);
-        k.reset();
+        assertTrue(k.update(T0 + 2_000, T0, true, true, 0f, 800f));
+        assertTrue(k.update(T0 + 5_000, T0, true, true, 0f, 800f));
+        assertTrue(k.update(T0 + 8_000, T0, true, true, 0f, 800f));
+        assertTrue(k.update(T0 + 11_000, T0, true, true, 0f, 800f));
+        assertTrue(k.update(T0 + 14_000, T0, true, true, 0f, 800f));
+        // Khởi động lại 16 giây sau: vẫn đủ 5 yêu cầu trong cửa sổ, không xin thêm.
         long t1 = T0 + 30_000;
-        assertTrue(k.update(t1 + 2_000, t1, true, true, 0f, 800f));
+        k.reset(VideoRecovery.StartupKeyframe.SELF_RESTART_DELAY_MS);
+        assertFalse(k.update(t1 + 2_000, t1, true, true, 0f, 800f));
+        // Sau 60 giây trượt, các yêu cầu cũ hết hạn: cửa sổ mở lại.
+        assertTrue(k.update(T0 + 66_000, t1, true, true, 0f, 800f));
+        assertEquals(6, k.sent());
+    }
+
+    @Test
+    public void sdkVuaXinThiNhuongVaTinhKhoangCachTuMocDo() {
+        VideoRecovery.StartupKeyframe k = new VideoRecovery.StartupKeyframe();
+        assertTrue(k.update(T0 + 2_000, T0, true, true, 0f, 800f));
+        // SDK vừa tự xin tại 2500: bỏ lượt của ta, không tính vào ngân sách.
+        k.yieldTo(T0 + 2_500);
+        assertEquals(0, k.sent());
+        assertEquals(0, k.recent(T0 + 2_500));
+        // Khoảng cách tính từ 2500: 4000 chưa đủ 3 giây, 5500 thì đủ.
+        assertFalse(k.update(T0 + 4_000, T0, true, true, 0f, 800f));
+        assertTrue(k.update(T0 + 5_500, T0, true, true, 0f, 800f));
     }
 }

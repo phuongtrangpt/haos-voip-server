@@ -171,9 +171,12 @@ public class OneStepLevelTest {
         k.reset(VideoRecovery.StartupKeyframe.SELF_RESTART_DELAY_MS);
         assertFalse(k.update(t0 + 500, t0, true, true, 0f, 800f));
         assertTrue(k.update(t0 + 750, t0, true, true, 0f, 800f));
-        k.reset();
+        // Lần xin trước lúc 750 ms, nên lần sau phải đợi đủ khoảng cách 3 giây (ngân sách trượt vẫn giữ nguyên).
+        k.reset(VideoRecovery.StartupKeyframe.DELAY_MS);
         assertFalse(k.update(t0 + 1_000, t0, true, true, 0f, 800f));
-        assertTrue(k.update(t0 + 2_000, t0, true, true, 0f, 800f));
+        assertFalse(k.update(t0 + 2_000, t0, true, true, 0f, 800f));
+        assertFalse(k.update(t0 + 3_749, t0, true, true, 0f, 800f));
+        assertTrue(k.update(t0 + 3_750, t0, true, true, 0f, 800f));
     }
 
     @Test

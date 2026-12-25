@@ -290,10 +290,38 @@ final class VideoQuality {
             raisedAt = -1;
             raisedTo = null;
             for (int i = 0; i < bannedUntil.length; i++) bannedUntil[i] = 0;
+            ceiling = null;
+            ceilingUntil = 0;
         }
 
-        /** Trả về trần mới; raw là trần thô của lần đo này. */
+        /** Trần cưỡng bức (khung khóa hỏng lặp): không được lên trên mức này cho đến ceilingUntil. */
+        private Level ceiling;
+        private long ceilingUntil;
+
+        /**
+         * Đặt trần cưỡng bức đến một thời điểm. Hạ ngay nếu mức đang cao hơn. Trả về mức hiện tại.
+         */
+        Level setCeiling(Level cap, long untilMs) {
+            ceiling = cap;
+            ceilingUntil = untilMs;
+            if (level.ordinal() > cap.ordinal()) {
+                level = cap;
+                lowSince = -1;
+                goodSince = -1;
+                raisedTo = null;
+            }
+            return level;
+        }
+
+        /** Trả về trần mới; raw là trần thô của lần đo này. Trần cưỡng bức (nếu còn hạn) được áp sau cùng. */
         Level update(long nowMs, Level raw, boolean unmetered) {
+            if (ceiling != null && nowMs >= ceilingUntil) ceiling = null;
+            updateRaw(nowMs, raw, unmetered);
+            if (ceiling != null && level.ordinal() > ceiling.ordinal()) level = ceiling;
+            return level;
+        }
+
+        private Level updateRaw(long nowMs, Level raw, boolean unmetered) {
             if (!unmetered && level == Level.HIGH) {
                 // Chuyển sang di động: hạ ngay, không chờ bộ đếm.
                 level = Level.MID;
