@@ -867,6 +867,10 @@ final class CallSession {
     private boolean lostConnection;
     /** Đóng màn hình theo hạn; dùng chung để không đặt hai lịch đóng. */
     private final Runnable holdClose = this::close;
+    /** Bộ đếm và lệnh thử lại khi SDK từ chối update() bật/tắt hình (xem applyVideoAttempt). */
+    private final UpdateRetry updateRetry = new UpdateRetry();
+    private boolean retrySend;
+    private final Runnable applyRetry = () -> applyVideoAttempt(retrySend);
     /** Số lần SDK báo khởi động lại do đổi kiểu hiển thị, chụp khi bắt đầu cách một bước. */
     private int restartsAtBegin;
     /** Thời điểm bắt đầu chờ re-INVITE đang Updating trong lúc đổi mức (-1 nếu không chờ). */
@@ -1237,7 +1241,15 @@ final class CallSession {
     }
 
     /** Áp dụng trạng thái camera mong muốn bằng một re-INVITE duy nhất; chỉ khi cuộc gọi đã ổn định. */
+    /** Lệnh bật/tắt hình mới (người dùng, sau đổi mạng, sau khi cuộc gọi về StreamsRunning): đặt lại bộ đếm thử lại. */
     private void applyVideo(boolean send) {
+        handler.removeCallbacks(applyRetry);
+        updateRetry.reset();
+        applyVideoAttempt(send);
+    }
+
+    /** Lần thử áp dụng hình. Bị SDK từ chối ngay thì thử lại sau {@link UpdateRetry#DELAY_MS}, tối đa đủ lượt. */
+    private void applyVideoAttempt(boolean send) {
         if (active == null || !talking || ending || completed) return;
         if (held || videoUpdating || active.getState() != Call.State.StreamsRunning) {
             // Đang giữ máy, đang thương lượng hoặc đã có re-INVITE đang chờ: bấm lặp chỉ ghi nhận, áp dụng sau.
@@ -1267,14 +1279,24 @@ final class CallSession {
         bindPreview(send);
         trace("VIDEO_UPDATE_SENT");
         logVideo("update_sent");
-        if (active.update(params) != 0) {
-            // Yêu cầu thất bại: không còn muốn gửi hình; cuộc thoại giữ nguyên.
-            wantCamera = false;
-            syncCamera();
+        int rc = active.update(params);
+        if (rc != 0) {
+            // SDK từ chối ngay (thường do re-INVITE 491 còn chờ thử lại). Không im lặng bỏ lệnh: thử lại ngắn, rồi để
+            // pendingVideo áp dụng ở lần StreamsRunning kế tiếp. Ý muốn camera (wantCamera) được giữ.
+            boolean retry = updateRetry.onRejected();
+            Log.w("CallGiaDinh", "VIDEO_UPDATE_REJECTED call=" + (wakeId == null ? "-" : wakeId) + " rc=" + rc
+                    + " send=" + send + " n=" + updateRetry.rejects() + " retry=" + retry);
             bindPreview(false);
-            showTransient("Không đổi được video. Cuộc gọi thoại vẫn tiếp tục.");
+            pendingVideo = true;
+            if (retry) {
+                retrySend = send;
+                handler.postDelayed(applyRetry, UpdateRetry.DELAY_MS);
+            } else {
+                showTransient("Chưa đổi được video. Sẽ thử lại khi cuộc gọi ổn định.");
+            }
             return;
         }
+        updateRetry.onAccepted();
         videoUpdating = true;
         videoRequested = enabling && send;
         owner.onSessionChanged();
@@ -1778,10 +1800,10 @@ final class CallSession {
         updatingSince = -1;
         updatingStuckLogged = false;
         if (action == VideoQuality.LevelChange.Action.SEND_RECV_ONLY) {
-            if (!sendStep(false, unmetered)) failLevelStep(unmetered);
+            if (!sendStep(false, unmetered)) rejectLevelStep(unmetered);
         } else if (action == VideoQuality.LevelChange.Action.APPLY_AND_SEND) {
             applyCoreLevel(levelChange.levelToApply(), unmetered);
-            if (!sendStep(true, unmetered)) failLevelStep(unmetered);
+            if (!sendStep(true, unmetered)) rejectLevelStep(unmetered);
         } else if (action == VideoQuality.LevelChange.Action.DONE
                 || action == VideoQuality.LevelChange.Action.GIVE_UP) {
             finishLevelChange(action, unmetered);
@@ -1806,6 +1828,29 @@ final class CallSession {
         levelRetryPending = true;
         handler.removeCallbacks(levelRetry);
         handler.postDelayed(levelRetry, UPDATING_POLL_MS);
+    }
+
+    /**
+     * Bước bị SDK từ chối ngay (update trả khác 0): thử lại sau {@link VideoRecovery#LEVEL_STEP_GAP_MS}, không chờ
+     * độ trễ ngẫu nhiên. Từ chối không phải bằng chứng cách một bước vô dụng (không đặt oneStepBroken). Hết lượt cách
+     * một bước thì hoàn kiểu hiển thị về giá trị đang dùng để lần lật sau khác giá trị luồng.
+     */
+    private void rejectLevelStep(boolean unmetered) {
+        if (!levelChange.active()) return;
+        boolean oneStep = levelChange.stage() == VideoQuality.LevelChange.Stage.ONESTEP;
+        VideoQuality.LevelChange.Action next = levelChange.onFailure(SystemClock.elapsedRealtime());
+        if (oneStep && levelChange.stage() != VideoQuality.LevelChange.Stage.ONESTEP) {
+            setDisplayMode(displayInStream);
+        }
+        scheduleLevelActionAfter(next, unmetered, VideoRecovery.LEVEL_STEP_GAP_MS);
+    }
+
+    /** Đặt kiểu hiển thị trong Core (ghi nhật ký khi đổi). */
+    private void setDisplayMode(String mode) {
+        if (core == null || mode.equals(currentDisplayMode())) return;
+        core.getConfig().setString("video", DISPLAY_KEY, mode);
+        Log.i("CallGiaDinh", "VIDEO_LEVEL_DISPLAY call=" + (wakeId == null ? "-" : wakeId) + " mode=" + mode
+                + " pending=" + !mode.equals(displayInStream) + " reason=hoan_lai");
     }
 
     /** Một bước lỗi hoặc quá hạn: lấy bước kế tiếp và lên lịch thử lại sau 0,5–1,5 giây. */
@@ -2353,7 +2398,11 @@ final class CallSession {
                 // Giữ đúng ý người dùng (wantCamera), không theo cờ của Linphone: không tự bật camera.
                 fillVideoParams(params, wantCamera, remoteVideoOf(active).sends());
                 syncCamera();
-                active.update(params);
+                int rcStall = active.update(params);
+                if (rcStall != 0) {
+                    Log.w("CallGiaDinh", "NET_RECOVER update_rejected call=" + (wakeId == null ? "-" : wakeId)
+                            + " rc=" + rcStall);
+                }
             }
         }
         // Đang Updating: không đăng ký lại lặp lại; SDK tự xử lý khi re-INVITE xong (không có vòng 2 giây nữa).
@@ -2592,6 +2641,7 @@ final class CallSession {
         closed = true;
         cancelLevelChange();
         handler.removeCallbacks(offWatchdog);
+        handler.removeCallbacks(applyRetry);
         restoreDisplayMode();
         if (sdkLogHeld) {
             sdkLogHeld = false;

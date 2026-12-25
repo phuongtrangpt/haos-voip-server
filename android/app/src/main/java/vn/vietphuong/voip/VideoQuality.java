@@ -373,7 +373,7 @@ final class VideoQuality {
     /** Thời hạn riêng cho bước gửi trở lại (SEND_BACK) của cách hai bước. */
     static final long SEND_BACK_TIMEOUT_MS = 3_000;
     /** Số lần thử lại cách một bước khi re-INVITE bị từ chối (491, 488 hoặc update lỗi), trước khi sang hai bước. */
-    static final int MAX_ONE_STEP_REJECTS = 2;
+    static final int MAX_ONE_STEP_REJECTS = 3;
 
     /**
      * Quyết định sau mỗi nhịp kiểm chứng cách một bước.

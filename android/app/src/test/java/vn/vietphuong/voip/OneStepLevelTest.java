@@ -78,13 +78,15 @@ public class OneStepLevelTest {
     // Từ chối và thử lại: không đánh dấu cách một bước vô dụng.
 
     @Test
-    public void tuChoiThuLaiHaiLanRoiSangHaiBuoc() {
+    public void tuChoiThuLaiBaLanRoiSangHaiBuoc() {
         VideoQuality.LevelChange c = new VideoQuality.LevelChange();
         assertEquals(APPLY, c.beginOneStep(HIGH, MID, 0));
         assertEquals(APPLY, c.onFailure(100));          // từ chối lần 1: thử lại
         assertEquals(VideoQuality.LevelChange.Stage.ONESTEP, c.stage());
         assertEquals(APPLY, c.onFailure(200));          // từ chối lần 2: thử lại
-        assertEquals(SEND_RO, c.onFailure(300));        // từ chối lần 3: sang hai bước
+        assertEquals(APPLY, c.onFailure(300));          // từ chối lần 3: thử lại
+        assertEquals(VideoQuality.LevelChange.Stage.ONESTEP, c.stage());
+        assertEquals(SEND_RO, c.onFailure(400));        // từ chối lần 4: hết lượt, sang hai bước
         assertEquals(VideoQuality.LevelChange.Stage.RECV_ONLY, c.stage());
     }
 
@@ -198,6 +200,19 @@ public class OneStepLevelTest {
     public void duPhongCachMotBuocChiCachMotKhoangNgan() {
         // Dự phòng sau một bước không phải thất bại của lệnh: khoảng cách phải nhỏ hơn độ trễ thử lại ngẫu nhiên.
         assertTrue(VideoRecovery.LEVEL_STEP_GAP_MS < VideoQuality.retryDelayMs(0));
+    }
+
+    @Test
+    public void tuChoiBaLanThiThuLaiRoiMoiSangHaiBuoc() {
+        // Từ chối ngay (update trả khác 0) không phải bằng chứng cách một bước vô dụng: thử lại tối đa 3 lần.
+        VideoQuality.LevelChange c = new VideoQuality.LevelChange();
+        c.beginOneStep(HIGH, MID, 0);
+        assertEquals(APPLY, c.onOneStepRejected(700));
+        assertEquals(APPLY, c.onOneStepRejected(1_400));
+        assertEquals(APPLY, c.onOneStepRejected(2_100));
+        assertEquals(VideoQuality.LevelChange.Stage.ONESTEP, c.stage());
+        assertEquals(VideoQuality.LevelChange.Action.SEND_RECV_ONLY, c.onOneStepRejected(2_800));
+        assertEquals(VideoQuality.LevelChange.Stage.RECV_ONLY, c.stage());
     }
 
 }

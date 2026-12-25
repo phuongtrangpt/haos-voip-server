@@ -137,6 +137,9 @@ final class SdkVideoLog {
         if (message.contains("Display mode changed")) return DISPLAY_RESTART;
         // Quyết định khi re-INVITE về luồng: giữ nguyên (không khởi động lại) hay đổi mô tả SDP (có khởi động lại).
         if (message.contains("Stream updated, no need to restart")) return "RENDER_UNCHANGED";
+        // Từ chối re-INVITE: còn một lệnh 491 đang chờ thử lại, hoặc update() không được phép ở trạng thái hiện tại.
+        if (message.contains("keeping this state until scheduled retry")) return "RETRY_491";
+        if (message.contains("Unable to send reINVITE or UPDATE request right now")) return "UPDATE_BLOCKED";
         if (message.contains("stream description has changed")) return "SDP_CHANGED";
         if (message.contains("Got RTCP FIR")) return "FIR_RX";
         if (message.contains("Ignoring RTCP FIR")) return "FIR_IGNORED";
