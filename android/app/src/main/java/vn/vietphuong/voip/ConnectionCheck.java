@@ -5,6 +5,7 @@ import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.Looper;
 import java.io.IOException;
@@ -12,6 +13,7 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,7 +42,13 @@ final class ConnectionCheck {
         OK("Đã tới được tổng đài nhưng chưa đăng ký SIP được. Kiểm tra máy lẻ và mật khẩu."),
         SUBNET("Điện thoại không cùng mạng với tổng đài. Hãy bắt Wi-Fi của router chứa tổng đài, "
                 + "hoặc dùng chế độ Internet (TLS + SRTP)."),
-        TIMEOUT("Hết thời gian chờ. Kiểm tra mạng và gọi lại.");
+        TIMEOUT("Hết thời gian chờ. Kiểm tra mạng và gọi lại."),
+        /** Mạng di động đang "kết nối" nhưng không có Internet (hết gói data, captive portal của nhà mạng). */
+        NO_INTERNET_CELLULAR("Mạng di động không có Internet. Kiểm tra gói data hoặc chuyển sang Wi-Fi."),
+        /** Wi-Fi đang "kết nối" nhưng không có Internet. */
+        NO_INTERNET_WIFI("Wi-Fi không có Internet. Kiểm tra mạng Wi-Fi hoặc chuyển sang mạng khác."),
+        /** Mạng khác (VPN, mạng dây hoặc không xác định) không có Internet. */
+        NO_INTERNET_OTHER("Mạng hiện tại không có Internet. Kiểm tra kết nối mạng rồi gọi lại.");
 
         final String message;
 
@@ -64,6 +72,10 @@ final class ConnectionCheck {
                 result = tls ? checkTls(host) : checkLan(app, host);
             } catch (RuntimeException error) {
                 result = Result.TIMEOUT;
+            }
+            // Chỉ chế độ TLS được giải thích mạng không Internet; LAN giữ nguyên hoàn toàn.
+            if (tls && result != Result.OK) {
+                result = refineForNetwork(result, NetworkStatus.current(app));
             }
             final Result done = result;
             main.post(() -> callback.onResult(done));
@@ -105,12 +117,47 @@ final class ConnectionCheck {
             tlsSocket.setSSLParameters(parameters);
             tlsSocket.startHandshake();
             return Result.OK;
+        } catch (SocketTimeoutException error) {
+            // Hết giờ khi bắt tay không phải lỗi chứng chỉ: không được báo nhầm là sai chứng chỉ.
+            return Result.TIMEOUT;
         } catch (IOException error) {
             return Result.TLS;
         } finally {
             if (tlsSocket != null) closeQuietly(tlsSocket);
             closeQuietly(socket);
         }
+    }
+
+    /**
+     * Mạng hiện tại có Internet hay không, và nếu không thì câu giải thích. Null nghĩa là mạng bình thường.
+     * Mạng không có Internet: thiếu NET_CAPABILITY_VALIDATED hoặc có NET_CAPABILITY_CAPTIVE_PORTAL.
+     */
+    static Result noInternetFor(NetworkCapabilities caps) {
+        boolean validated = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        boolean captive = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL);
+        boolean cellular = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+        boolean wifi = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+        return noInternet(validated, captive, cellular, wifi);
+    }
+
+    /**
+     * Hàm thuần: null nếu mạng có Internet (đã VALIDATED và không có captive portal), ngược lại là câu theo loại mạng.
+     */
+    static Result noInternet(boolean validated, boolean captivePortal, boolean cellular, boolean wifi) {
+        if (validated && !captivePortal) return null;
+        if (cellular) return Result.NO_INTERNET_CELLULAR;
+        if (wifi) return Result.NO_INTERNET_WIFI;
+        return Result.NO_INTERNET_OTHER;
+    }
+
+    /**
+     * Chỉ giải thích SAU khi thất bại: nếu mạng không có Internet thì thay câu chung bằng câu mạng.
+     * Mạng có Internet thì giữ nguyên kết quả (ví dụ lỗi chứng chỉ thật vẫn là TLS). Không bao giờ chặn cuộc gọi.
+     */
+    static Result refineForNetwork(Result checked, NetworkCapabilities caps) {
+        if (checked == Result.OK) return checked;
+        Result noInternet = noInternetFor(caps);
+        return noInternet == null ? checked : noInternet;
     }
 
     /**

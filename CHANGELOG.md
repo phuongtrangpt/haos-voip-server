@@ -14,6 +14,9 @@ Cập nhật theo thứ tự **tổng đài → ứng dụng**.
 - Ứng dụng (sau bản 1173): máy gửi nhận được yêu cầu chất lượng của máy nhận.
 - Ứng dụng (sau bản 1173): máy gọi hiện "Đang kết nối tới máy kia…" cho tới khi tổng đài báo máy kia đổ chuông, và nói rõ khi máy kia chưa hề đổ chuông. Chỉ đúng khi tổng đài cũng đã bỏ chuông báo sớm.
 - Ứng dụng (sau bản 1175): sửa lỗi ứng dụng bị sập khi đang gọi mà máy kia bật camera.
+- Ứng dụng (sau bản 1176): báo rõ "Mạng di động không có Internet, kiểm tra gói data" thay cho lỗi TLS; đang đàm thoại mà mất tiếng thì hiện "Mất kết nối, đang chờ mạng…".
+- Ứng dụng (sau bản 1176): đổi giữa 4G và Wi-Fi khi gọi video không còn làm đứng hình hoặc tự tắt camera.
+- Ứng dụng (sau bản 1176): trên 4G, nếu hình gửi đi tốn data quá mức thì tự hạ xuống 320x240.
 - Tổng đài 0.2.4: sửa lỗi máy chỉ xem hình bị đen khi ở mạng khác (sau NAT). Tổng đài học địa chỉ thật từ gói STUN của ứng dụng; dùng mô-đun RTP của Asterisk 22.9.0 dựng lại với một bản vá nhỏ. Cập nhật add-on lần này lâu hơn vì phải biên dịch.
 - Tổng đài 0.2.4: máy gọi chỉ nghe chuông khi máy kia thật sự đổ chuông. Trước đây chuông phát ngay cả khi không đánh thức được máy kia.
 - Tổng đài: cho phép video VP8 và H.264, chỉ chuyển tiếp chứ không chuyển mã.

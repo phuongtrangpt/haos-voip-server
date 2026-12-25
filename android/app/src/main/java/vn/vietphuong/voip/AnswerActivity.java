@@ -224,6 +224,9 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         scrimTop = findViewById(R.id.call_video_scrim_top);
         scrimBottom = findViewById(R.id.call_video_scrim_bottom);
         videoStatus = findViewById(R.id.call_video_status);
+        // Câu mất kết nối được đọc ngay khi thay đổi (TalkBack), không đọc lặp mỗi lần cập nhật trạng thái thường.
+        videoStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         // Thanh điều khiển luôn vừa màn hình: giới hạn chiều rộng khi xoay hoặc đổi kích thước.
         content.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> sizeControlBar());
         vMic = findViewById(R.id.call_v_mic);
@@ -296,7 +299,8 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
             if (loadedAvatar.isEmpty()) Glide.with(this).clear(photo);
             else Glide.with(this).load(Uri.parse(loadedAvatar)).centerCrop().dontAnimate().into(photo);
         }
-        status.setText(session.status);
+        // Mất luồng thoại: câu báo mất kết nối thay cho trạng thái thường, để dễ thấy ở màn hình đầy đủ.
+        status.setText(session.mediaLostLine != null ? session.mediaLostLine : session.status);
         network.setText(session.network);
         boolean pip = isInPictureInPictureMode();
         boolean talking = session.talking && !session.ending;
@@ -374,7 +378,9 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
     /** Đồng bộ thanh điều khiển đáy và tên, thời gian ở trên theo trạng thái hiện tại. */
     private void syncOverlay(CallSession session, boolean sending, boolean locked) {
         videoPeer.setText(session.peerName);
-        String text = session.status == null ? "" : session.status;
+        // Mất luồng thoại: hiện câu báo mất kết nối ở chế độ gọn (đọc được bằng trợ năng nhờ vùng live).
+        String text = session.mediaLostLine != null ? session.mediaLostLine
+                : session.status == null ? "" : session.status;
         videoStatus.setText(text);
         videoStatus.setVisibility(showStatusLine(text) ? View.VISIBLE : View.GONE);
         if (!videoTimerOn) {
@@ -494,8 +500,9 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
     private void updateControls(CallSession session, boolean compact, boolean talking) {
         boolean dialogOpen = (dialog != null && dialog.isShowing()) || moreMenu != null
                 || (cameraDialog != null && cameraDialog.isShowing());
+        // Đang mất kết nối: không tự ẩn thanh nút, để người dùng còn thấy nút kết thúc.
         hideAllowed = canAutoHide(compact, talking, session.held, session.ending, dialogOpen,
-                !isSteadyStatus(session.status), assistiveOn());
+                !isSteadyStatus(session.status) || session.mediaLostLine != null, assistiveOn());
         if (!compact || !hideAllowed) {
             handler.removeCallbacks(hideControls);
             setControlsVisible(true);

@@ -65,9 +65,12 @@ final class VideoQuality {
         return receivingVideo ? Math.max(audioLoss, videoLoss) : audioLoss;
     }
 
-    /** Độ trễ ngẫu nhiên 500-1500 ms trước khi thử lại đổi mức (tránh glare hai máy cùng đổi). */
+    /**
+     * Độ trễ ngẫu nhiên 3000-4000 ms trước khi thử lại đổi mức. Khoảng cũ 0,5-1,5 giây quá ngắn: lúc đó dialog
+     * còn giao dịch re-INVITE đang chờ (update() bị từ chối), thử lại liên tiếp chỉ làm lỗi thêm.
+     */
     static long retryDelayMs(int randomValue) {
-        return 500 + Math.floorMod(randomValue, 1001);
+        return 3_000 + Math.floorMod(randomValue, 1_001);
     }
 
     /**

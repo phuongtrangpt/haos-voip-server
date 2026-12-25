@@ -197,6 +197,18 @@ final class CallSession {
     private static final long MEDIA_RECOVERY_GAP_MS = 20_000;
     private long mediaPackets;
     private long mediaProgressAt;
+    /** Theo dõi mất/có lại luồng thoại để báo "Mất kết nối" trên màn hình (không đổi logic làm mới media). */
+    private MediaFlow mediaFlow;
+    /** Câu "mất kết nối" đang hiện khi đàm thoại (null nếu luồng bình thường). Đọc bởi AnswerActivity. */
+    String mediaLostLine;
+    /** Chống chớp câu mạng không Internet khi đang chờ kết nối và khi đang đàm thoại. */
+    private final HintDebounce earlyNet = new HintDebounce();
+    private final HintDebounce talkNet = new HintDebounce();
+    /** Đang hiện câu "mạng không có Internet" sớm lúc chờ kết nối; hintText để biết có còn là câu của mình không. */
+    private boolean earlyHint;
+    private String hintText;
+    private long dialedAt;
+    private final Runnable earlyHintTick = this::onEarlyHintTick;
     private long recoveredAt;
 
     // Trạng thái để Activity hiển thị.
@@ -453,6 +465,8 @@ final class CallSession {
         // Video: Core chỉ khai báo khả năng. Cờ capture tắt: camera chỉ được tạo khi người dùng bấm bật
         // (syncCamera); cuộc gọi bắt đầu bằng thoại và chính sách không tự khởi tạo hay tự chấp nhận video.
         SipTuning.applyVideo(core);
+        // Ghi preset thật của Core để đối chiếu đường TMMBR (chẩn đoán bitrate trên máy).
+        Log.i("CallGiaDinh", "VIDEO_PRESET preset=" + core.getVideoPreset());
         core.setVideoCaptureEnabled(false);
         // Tin báo trần video đi trong hội thoại của cuộc gọi; chỉ Core của cuộc gọi bật, chat gia đình dùng Core riêng.
         core.getConfig().setInt("sip", "chat_use_call_dialogs", 1);
@@ -509,6 +523,8 @@ final class CallSession {
                             // Chưa có 180: không phát ringback, chỉ báo đang kết nối; sau 10 giây mới báo chậm.
                             show(OutgoingProgress.progressText(false, 0));
                             handler.postDelayed(slowHint, OutgoingProgress.SLOW_HINT_MS);
+                            dialedAt = SystemClock.elapsedRealtime();
+                            handler.post(earlyHintTick);
                         }
                     }
                 }
@@ -579,6 +595,8 @@ final class CallSession {
         if (state == Call.State.OutgoingRinging && !ending && !earlyMedia && !answered) {
             ringing = true;
             handler.removeCallbacks(slowHint);
+            handler.removeCallbacks(earlyHintTick);
+            earlyHint = false;
             trace("SIP_OUTGOING_RINGING");
             if (OutgoingProgress.playRingback(ringing)) startRingback();
             show(OutgoingProgress.progressText(true, 0));
@@ -636,6 +654,7 @@ final class CallSession {
         handler.postDelayed(this::checkAudio, 5_000);
         mediaPackets = -1;
         mediaProgressAt = SystemClock.elapsedRealtime();
+        mediaFlow = new MediaFlow(mediaProgressAt);
         handler.post(this::sampleQuality);
         show("Đang đàm thoại");
         traceCodec();
@@ -776,6 +795,31 @@ final class CallSession {
     private boolean userRouted;
     private TextureView remoteView;
     private TextureView previewView;
+    /** Mốc ổn định gần nhất (re-INVITE xong, nhận re-INVITE của bên kia, đổi mạng): chờ trước khi đổi mức. */
+    private long renegotiatedAt;
+    /** Số lần đã mời lại video sau khi bên kia thoáng inactive. */
+    private int reoffers;
+    /** Lưới an toàn: upload video đo được đình khi đang muốn gửi thì gắn lại preview/camera. */
+    private final VideoRecovery.SendWatch sendWatch = new VideoRecovery.SendWatch();
+    /** Trần mức trên di động theo số đo upload thật (null khi không có trần). */
+    private final VideoRecovery.MobileCap mobileCapWatch = new VideoRecovery.MobileCap();
+    private final Runnable reoffer = this::onReoffer;
+
+    /** Mời lại video sau khi bên kia thoáng inactive, nếu người dùng vẫn muốn camera. */
+    private void onReoffer() {
+        if (!talking || ending || completed || active == null) return;
+        if (!VideoRecovery.shouldReoffer(wantCamera, videoNegotiated(), reoffers)) return;
+        reoffers++;
+        Log.i("CallGiaDinh", "VIDEO_REOFFER call=" + (wakeId == null ? "-" : wakeId) + " n=" + reoffers);
+        applyVideo(true);
+    }
+
+    /** Bên kia thoáng inactive: lên lịch mời lại video nếu người dùng vẫn muốn camera. */
+    private void scheduleReoffer() {
+        if (!VideoRecovery.shouldReoffer(wantCamera, false, reoffers)) return;
+        handler.removeCallbacks(reoffer);
+        handler.postDelayed(reoffer, VideoRecovery.REOFFER_AFTER_MS);
+    }
 
     /**
      * Mình đang gửi hình: người dùng muốn gửi (wantCamera), luồng đã đàm phán và hướng cục bộ hiện tại có gửi.
@@ -965,7 +1009,9 @@ final class CallSession {
         VideoPlan.Mode current = VideoPlan.current(videoNegotiated(), localSends(), localReceives());
         pendingVideo = false;
         if (!VideoPlan.needsUpdate(desired, current)) {
+            // Không cần re-INVITE nhưng preview có thể đã bị dừng bởi một bước lỗi trước đó: khôi phục theo hướng hiện tại.
             syncCamera();
+            bindPreview(send && wantCamera && localSends());
             return;
         }
         boolean unmetered = networkUnmetered();
@@ -1015,6 +1061,8 @@ final class CallSession {
      */
     private void onRemoteVideoOffer(Call call) {
         // Đọc offer một lần thành ảnh chụp; không giữ CallParams của bên kia qua các lệnh gọi Linphone sau đó.
+        // Bên kia vừa gửi re-INVITE: không đổi mức của mình trong vài giây, để hai máy không đổi cùng lúc.
+        renegotiatedAt = SystemClock.elapsedRealtime();
         RemoteVideo remote = remoteVideoOf(call);
         if (!talking || ending || completed || !remote.offersVideo()) return;
         if (call.deferUpdate() != 0) return;
@@ -1051,15 +1099,19 @@ final class CallSession {
         trackRemoteVideo();
         startQualityLoop();
         videoUpdating = false;
+        // Đã về StreamsRunning: mốc ổn định cho việc đổi mức kế tiếp.
+        renegotiatedAt = SystemClock.elapsedRealtime();
         boolean negotiated = videoNegotiated();
+        if (negotiated) reoffers = 0;
         if (!negotiated) {
             if (videoRequested) {
                 // Yêu cầu bật thất bại (không đàm phán được m=video): không còn muốn gửi, chỉ kết luận đã hạ về thoại.
                 showTransient(MSG_NO_VIDEO);
                 wantCamera = false;
             } else if (videoSeen) {
-                // Bên kia đã tắt video giữa chừng: phải bấm lại để bật, không tự bật lại.
-                wantCamera = false;
+                // Video vừa mất: có thể chỉ là bước trung gian của đổi mức (hai bên cùng recvonly thành inactive).
+                // Không đổi ý muốn của người dùng; mời lại video sau vài giây, tối đa MAX_REOFFERS lần.
+                scheduleReoffer();
             }
             // Còn lại: ý muốn đang chờ re-INVITE chưa gửi, giữ nguyên để applyVideo xử lý.
         } else if (videoRequested && !remoteVideoOf(active).sends()) {
@@ -1187,20 +1239,43 @@ final class CallSession {
             if (!levelRetryPending && levelChange.timedOut(now)) failLevelStep(unmetered);
             return;
         }
-        if (videoUpdating || !wantCamera || !localSends() || !withVideo) return;
         CallParams current = active.getCurrentParams();
         if (current == null) return;
-        VideoQuality.Decision decision = quality.update(now, new VideoQuality.Sample(
-                current.getSentFramerate(), unmetered, highAllowed, remoteCapFresh(now)));
-        if (decision.changed) {
-            Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=send"
-                    + " old=" + qualityLevel + " new=" + decision.level + " reason=" + decision.reason
-                    + " kbps=" + VideoQuality.kbps(decision.level, unmetered)
-                    + " up=" + VideoQuality.uploadKbps(decision.level, unmetered)
-                    + " fps=" + decision.level.fps + " net=" + (unmetered ? "wifi" : "mobile")
-                    + " metered=" + !unmetered + " txFps=" + current.getSentFramerate());
-            beginLevelChange(decision.level, unmetered, now);
+        float txFps = current.getSentFramerate();
+        // Upload video đo được (kbps); -1 nếu chưa có số liệu. Không dùng txFps: khi bộ mã hóa chết nó giữ giá trị cũ.
+        float upKbps = video == null ? -1f : video.getUploadBandwidth();
+        boolean busy = videoUpdating || levelChange.active();
+        // Lưới an toàn: upload gần 0 khi đang muốn gửi đủ lâu thì gắn lại preview/camera (có giới hạn số lần).
+        if (sendWatch.update(now, wantCamera, localSends(), busy, upKbps)) {
+            Log.w("CallGiaDinh", "VIDEO_REVIVE call=" + (wakeId == null ? "-" : wakeId)
+                    + " n=" + sendWatch.revives() + " upKbps=" + upKbps);
+            syncCamera();
+            bindPreview(true);
         }
+        // Trần di động theo số đo thật, cập nhật trước khi xét đổi mức để trần có hiệu lực kể cả khi bộ chất lượng không đổi.
+        VideoQuality.Level cap = mobileCapWatch.update(unmetered, upKbps);
+        if (videoUpdating || !wantCamera || !localSends() || !withVideo) return;
+        VideoQuality.Decision decision = quality.update(now, new VideoQuality.Sample(
+                txFps, unmetered, highAllowed, remoteCapFresh(now)));
+        VideoQuality.Level target = VideoRecovery.targetLevel(decision.changed, decision.level, qualityLevel, cap, unmetered);
+        if (target == qualityLevel) {
+            if (decision.changed) quality.forceLevel(qualityLevel);
+            return;
+        }
+        boolean up = target.ordinal() > qualityLevel.ordinal();
+        // Chưa đủ thời gian ổn định sau re-INVITE (hoặc đến lượt bên kia, nếu là bên được gọi): giữ mức hiện tại.
+        if (!VideoRecovery.mayChangeLevel(now - renegotiatedAt, up, outgoing == null)) {
+            quality.forceLevel(qualityLevel);
+            return;
+        }
+        Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=send"
+                + " old=" + qualityLevel + " new=" + target + " reason=" + (decision.changed ? decision.reason : "mobile_cap")
+                + " cap=" + (cap == null ? "none" : cap.name())
+                + " kbps=" + VideoQuality.kbps(target, unmetered)
+                + " up=" + VideoQuality.uploadKbps(target, unmetered)
+                + " fps=" + target.fps + " net=" + (unmetered ? "wifi" : "mobile")
+                + " metered=" + !unmetered + " txFps=" + txFps + " upKbps=" + upKbps);
+        beginLevelChange(target, unmetered, now);
     }
 
     /** Bên kia đang gửi hình cho mình (hướng từ xa là sendrecv hoặc sendonly). */
@@ -1276,9 +1351,10 @@ final class CallSession {
         boolean receiving = changeReceives || remoteVideoOf(active).sends();
         fillVideoParams(params, send && wantCamera, receiving);
         syncCamera();
-        bindPreview(send && wantCamera);
         trace(send ? "VIDEO_LEVEL_SEND" : "VIDEO_LEVEL_RECV_ONLY");
+        // Chỉ đổi preview/camera khi update() đã được chấp nhận. Bị từ chối thì giữ nguyên hình đang gửi.
         if (active.update(params) != 0) return false;
+        bindPreview(send && wantCamera);
         videoUpdating = true;
         return true;
     }
@@ -1313,7 +1389,9 @@ final class CallSession {
      */
     private void prepareSendLevel(boolean unmetered) {
         long now = SystemClock.elapsedRealtime();
-        VideoQuality.Level start = VideoQuality.effectiveCap(unmetered, highAllowed, remoteCapFresh(now));
+        // Trần di động (nếu đã đo thấy vượt) cũng áp cho mức bắt đầu, không chỉ cho lần đổi mức sau này.
+        VideoQuality.Level start = VideoRecovery.clampMetered(
+                VideoQuality.effectiveCap(unmetered, highAllowed, remoteCapFresh(now)), mobileCapWatch.cap(), unmetered);
         quality.reset(start, now);
         qualityLevel = start;
         applyCoreLevel(start, unmetered);
@@ -1515,7 +1593,10 @@ final class CallSession {
         watchMedia();
         float quality = held ? -1 : active.getCurrentQuality();
         String text = quality < 0 ? "" : quality >= 4 ? "Tốt" : quality >= 3 ? "Khá" : "Yếu";
+        refreshMediaLost(SystemClock.elapsedRealtime());
         String next = text.isEmpty() ? networkLabel : networkLabel + " · Chất lượng: " + text;
+        // Mất luồng thoại: câu báo mất kết nối thay cho nhãn mạng.
+        if (mediaLostLine != null) next = mediaLostLine;
         if (!next.equals(network)) {
             network = next;
             owner.onSessionChanged();
@@ -1531,6 +1612,7 @@ final class CallSession {
         long now = SystemClock.elapsedRealtime();
         CallStats stats = active.getAudioStats();
         long packets = stats == null ? -1 : stats.getRtpPacketRecv();
+        checkMediaFlow(now, packets);
         if (packets != mediaPackets || held || active.getState() != Call.State.StreamsRunning) {
             mediaPackets = packets;
             mediaProgressAt = now;
@@ -1541,6 +1623,78 @@ final class CallSession {
         recoveredAt = now;
         trace("SIP_MEDIA_STALLED");
         refreshAfterNetworkChange();
+    }
+
+    /** Ghi nhận mất/có lại luồng thoại; chỉ ghi log và làm mới màn hình, không cúp máy, không đổi đồng hồ. */
+    private void checkMediaFlow(long now, long packets) {
+        if (mediaFlow == null || active == null) return;
+        boolean streaming = active.getState() == Call.State.StreamsRunning && !videoUpdating
+                && !levelChange.active();
+        MediaFlow.Event event = mediaFlow.update(now, packets, held, streaming);
+        if (event == MediaFlow.Event.NONE) return;
+        ConnectionCheck.Result local = ConnectionCheck.noInternetFor(NetworkStatus.current(context));
+        String callId = wakeId == null ? "-" : wakeId;
+        if (event == MediaFlow.Event.LOST) {
+            Log.w("CallGiaDinh", "MEDIA_LOST call=" + callId + " local=" + (local == null ? "ok" : local.name()));
+        } else {
+            Log.i("CallGiaDinh", "MEDIA_BACK call=" + callId);
+        }
+        owner.onSessionChanged();
+    }
+
+    /** Đang chờ kết nối của cuộc gọi đi (chưa đổ chuông, chưa nối): chỉ khi đây là chế độ TLS và máy gọi. */
+    private boolean preConnect() {
+        return tls && outgoing != null && !ringing && !answered && !talking && !completed && !ending;
+    }
+
+    /** Chữ trạng thái đúng của lúc chờ kết nối, dùng để trả lại khi mạng có Internet trở lại. */
+    private String preConnectStatus() {
+        if (active == null) return "Đang kết nối tổng đài…";
+        return OutgoingProgress.progressText(false, SystemClock.elapsedRealtime() - dialedAt);
+    }
+
+    /**
+     * Câu "mạng không có Internet" sớm khi đang chờ kết nối. Kiểm tra mỗi giây; chỉ hiện khi tình trạng kéo dài
+     * 3 giây (captive portal hiện ngay). Không chặn cuộc gọi: vẫn thử tiếp như cũ.
+     */
+    private void onEarlyHintTick() {
+        if (!preConnect()) {
+            earlyHint = false;
+            return;
+        }
+        NetworkCapabilities caps = NetworkStatus.current(context);
+        ConnectionCheck.Result noInternet = ConnectionCheck.noInternetFor(caps);
+        boolean captive = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL);
+        boolean bad = earlyNet.update(SystemClock.elapsedRealtime(), noInternet != null, captive);
+        if (bad && noInternet != null) {
+            if (!earlyHint || !noInternet.message.equals(hintText)) {
+                earlyHint = true;
+                hintText = noInternet.message;
+                show(hintText);
+            }
+        } else if (earlyHint) {
+            earlyHint = false;
+            // Chỉ trả chữ cũ nếu trạng thái vẫn là câu của mình; nếu đã đổi do chỗ khác thì để yên.
+            if (hintText != null && hintText.equals(status)) show(preConnectStatus());
+        }
+        handler.postDelayed(earlyHintTick, 1_000);
+    }
+
+    /**
+     * Câu mất luồng khi đang đàm thoại: nếu mạng máy này thiếu Internet đủ lâu (HintDebounce) thì nói rõ mạng.
+     * Gọi mỗi lần làm mới trạng thái (sampleQuality, ~3 giây).
+     */
+    private void refreshMediaLost(long now) {
+        if (mediaFlow == null || !mediaFlow.lost()) {
+            mediaLostLine = null;
+            talkNet.update(now, false, false);
+            return;
+        }
+        NetworkCapabilities caps = NetworkStatus.current(context);
+        ConnectionCheck.Result noInternet = ConnectionCheck.noInternetFor(caps);
+        boolean captive = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL);
+        boolean bad = talkNet.update(now, noInternet != null, captive);
+        mediaLostLine = MediaFlow.lostText(bad ? noInternet : null);
     }
 
     private void watchNetwork() {
@@ -1559,6 +1713,8 @@ final class CallSession {
                     owner.onSessionChanged();
                 }
                 if (!switched) return;
+                // Đổi mạng sẽ có re-INVITE: mốc ổn định mới để không đổi mức ngay sau đó.
+                renegotiatedAt = SystemClock.elapsedRealtime();
                 if (tls) {
                     handler.removeCallbacks(reconnect);
                     handler.postDelayed(reconnect, NETWORK_SETTLE_MS);
@@ -1583,6 +1739,7 @@ final class CallSession {
         if (!live()) return;
         core.refreshRegisters();
         if (active == null || !talking || held) return;
+        renegotiatedAt = SystemClock.elapsedRealtime();
         if (active.getState() == Call.State.StreamsRunning) {
             CallParams params = core.createCallParams(active);
             if (params != null) {
@@ -1652,6 +1809,9 @@ final class CallSession {
         awaitingMedia = false;
         handler.removeCallbacks(slowHint);
         handler.removeCallbacks(connectCheck);
+        handler.removeCallbacks(earlyHintTick);
+        earlyHint = false;
+        mediaLostLine = null;
         videoStop();
         stopRingback();
         audioRoute.close();

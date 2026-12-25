@@ -24,6 +24,8 @@ Mọi máy nên cùng dùng 1176 trở lên. Bản 1175 có lỗi sập. Bản c
 | Máy gọi báo "Đang kết nối tới máy kia…" mãi | Log tổng đài: có `FCM_ACCEPTED` nhưng thiếu `REGISTRATION_SEEN` là điện thoại không thức dậy | Cài đặt pin, tự khởi động trên điện thoại đó |
 | "Bắt tay TLS thất bại" khi dùng 4G | 4G có ra Internet không: `logcat` có `validation failed`, trình duyệt cũng không mở được trang. Thông báo này dễ gây hiểu nhầm là lỗi chứng chỉ | SIM, gói dữ liệu; câu chữ ở `ConnectionCheck.java` |
 | "Không khả dụng" | Quá 45 phút không có nhịp tim, hoặc mất Push token | Mở ứng dụng trên máy đó; `DeviceWorker`, `family_directory` |
+| Đứng hình sau khi đổi mạng | `VIDEO_REVIVE`, `VIDEO_REOFFER`, `upKbps` trong `VIDEO_STATE` | `VideoRecovery.java`, `CallSession.tuneVideo()` |
+| Hiện "Mất kết nối, đang chờ mạng…" sai lúc | `MEDIA_LOST`, `MEDIA_BACK`; tổng đài gửi gói giữ kết nối mỗi 2 giây nên phải xét tốc độ gói | `MediaFlow.java` |
 | Báo bận dù máy rảnh | Log `VoIP Busy` nêu khóa đang bị giữ | `voip-claim` và `rtp_timeout` trong `run.py` |
 | Chuông Redmi chỉ kêu một hồi hoặc ra loa trong | `RING_STATE` | `CallSession`, `CallAlerts` |
 
@@ -48,6 +50,10 @@ Trình tự bình thường ở máy nhận: `PUSH_RECEIVED` → `SIP_REGISTERED
 - `Call.isCameraEnabled()` mặc định là bật, không cho biết ý người dùng. Dùng `wantCamera`.
 - Kích thước, khung hình và bitrate chỉ được đọc khi luồng khởi động. Đổi mức giữa cuộc gọi cần hai re-INVITE, và phải đặt `setUploadBandwidth` trước khi bật.
 - VP8 trên máy thật gửi 1400–2100 kbps dù đặt 600; H.264 giữ đúng mức hơn. Đó là lý do ứng dụng chỉ dùng H.264.
+- `getSentFramerate()` giữ giá trị cũ khi bộ mã hóa đã dừng. Muốn biết còn gửi hình không thì xem upload đo được (`VideoRecovery.SendWatch`).
+- `update()` trả lỗi ngay khi re-INVITE trước chưa xong, thường gặp sau khi đổi mạng. Chỉ ngắt preview sau khi `update()` được chấp nhận.
+- Hai máy cùng đổi mức có thể tạo SDP `inactive` tạm thời; đừng coi đó là bên kia tắt camera.
+- Bitrate đặt không giữ được trên 4G: đo 1050–1280 kbps khi đặt 400. Log `VIDEO_PRESET` cho biết preset đang dùng.
 - Content-Type lạ bị từ chối 415 nếu chưa gọi `addContentTypeSupport`.
 - Trạng thái `End` chưa phải là tắt máy xong; chờ `Released`.
 
@@ -84,12 +90,14 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 
 - Video hai chiều 720p, bật và tắt camera nhiều lần, tự hạ 480p rồi lên lại 720p.
 - Máy chỉ xem hình ở sau NAT nhận 720p, 26–33 hình/giây (trước đây 0).
+- Gọi thoại và video hai chiều 480p qua 4G, 19–31 hình/giây.
 - Máy đang gửi hình không còn sập khi máy kia bật camera.
 - Máy kia không tới được thì máy gọi không báo đổ chuông giả: đã xem log một cuộc 102 gọi 101 lúc 101 mất Internet.
 
 ## Chưa kiểm chứng hoặc còn mở
 
-- Video qua 4G thật (lần thử 25/12 không kết nối được vì 4G của SIM không ra Internet), và đổi mạng Wi-Fi sang 4G giữa cuộc gọi video.
+- Đổi mạng giữa cuộc gọi video: bản 1176 bị đứng hình khoảng 30 giây và camera bên kia tự tắt; bản sau 1176 đã sửa nhưng chưa thử lại trên máy thật.
+- Mức data 4G thực tế sau khi tự hạ xuống 320x240.
 - Từ chối rồi gọi lại ngay.
 - Máy lẻ 106 (Redmi Note 8 Pro, MIUI) hay "Không khả dụng": Push được chấp nhận nhưng không thấy máy đăng ký. Nghi MIUI chặn chạy nền. Cần cầm máy để bật Tự khởi động, bỏ giới hạn pin rồi xem log.
 - Kẹt "Đang kết nối cuộc gọi…" từng gặp một lần ở 1174. Bản 1175 có cơ chế tự phục hồi, nhưng chưa tìm được nguyên nhân gốc.

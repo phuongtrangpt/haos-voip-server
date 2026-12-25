@@ -296,13 +296,13 @@ public class VideoQualityTest {
     // ----- Độ trễ thử lại, hạn trần, suy hao, ân hạn hình -----
 
     @Test
-    public void doTreThuLaiTu500Den1500() {
-        assertEquals(500, VideoQuality.retryDelayMs(0));
-        assertEquals(1_500, VideoQuality.retryDelayMs(1_000));
-        assertEquals(1_500, VideoQuality.retryDelayMs(-1));
+    public void doTreThuLaiTu3000Den4000() {
+        assertEquals(3_000, VideoQuality.retryDelayMs(0));
+        assertEquals(4_000, VideoQuality.retryDelayMs(1_000));
+        assertEquals(4_000, VideoQuality.retryDelayMs(-1));
         for (int r = -5_000; r <= 5_000; r += 37) {
             long d = VideoQuality.retryDelayMs(r);
-            assertTrue(d >= 500 && d <= 1_500);
+            assertTrue(d >= 3_000 && d <= 4_000);
         }
     }
 
