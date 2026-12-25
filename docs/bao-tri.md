@@ -117,6 +117,12 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
   - Tổng đài kết thúc máy 102 sau khoảng 2 giây (06:48:24, `CALL_ENDED protocolCode=16 byMe=false`), dù `rtp_timeout=60`. Chưa rõ nguyên nhân; xem log add-on VoIP Server quanh giờ này. Hệ quả: mất mạng vài giây cũng rớt cuộc gọi.
   - Máy 101 có mạng lại lúc 06:48:29 nhưng giữ màn hình cuộc gọi tới 06:48:52 mới nhận `481 Call/Transaction Does Not Exist`. `NET_RECOVERED` ghi lúc 06:48:33 là sai: ứng dụng coi StreamsRunning là đã nối lại mà không kiểm tra có gói tiếng về hay không.
   - Đề xuất: chỉ báo đã nối lại khi có tiếng về; cuộc gọi không còn trên tổng đài thì báo ngay "Mất kết nối, hãy gọi lại". Đã chốt cách xử lý: mất mạng thì hiện "Đang kết nối lại…" khoảng 15 giây; có mạng lại trong lúc đó thì nói tiếp, quá 15 giây thì kết thúc. Muốn vậy tổng đài phải giữ máy kia ít nhất 15 giây, và `NetRecovery` (đang chờ 30–40 giây) phải rút xuống theo mốc này.
+  - Yêu cầu đồng bộ ba bên (máy mất mạng, tổng đài, máy còn mạng), không bên nào giữ lâu hơn hay ngắt sớm hơn. Máy mất mạng không nhận được lệnh nào nên mỗi bên phải tự đếm. Dự kiến, chưa làm:
+    - Máy mất mạng: đếm 15 giây từ lúc mất mạng, hết giờ thì tự kết thúc. Có mạng lại thì phải hỏi tổng đài; cuộc gọi không còn (481) thì kết thúc ngay.
+    - Tổng đài: là bên quyết định cuối. Không ngắt khi kết nối TLS vừa đứt; đếm từ gói tiếng cuối cùng và ngắt cả hai phía khi hết hạn.
+    - Máy còn mạng: hiện "Đang kết nối lại…" khi hết tiếng về, kết thúc theo lệnh của tổng đài, có mốc tự kết thúc dự phòng nếu lệnh đó không tới.
+    - Nối lại sau khi có mạng mất khoảng 4–6 giây, nên tổng đài cần thêm khoảng 5 giây dự phòng (tổng 20 giây) cho máy có mạng lại ở giây 14.
+    - Cần thử: mất mạng 5, 14 và trên 20 giây; tắt mic; giữ máy; mất mạng ở từng máy và cả hai máy.
 - `update()` trả `-1` (log `VIDEO_LEVEL_UPDATE_REJECTED`, `VIDEO_UPDATE_REJECTED`): Linphone từ chối ngay, nhiều khả năng vì còn re-INVITE bị 491 đang chờ gửi lại. Ứng dụng thử lại sau 0,7 giây; phần thử lại chưa gặp dịp chạy trên máy thật.
 - Ca `sip_lan.py` "A tắt gửi (recvonly)" từng hỏng một lần trên CI (23/40 gói), chạy lại thì đạt. Chưa rõ nguyên nhân.
 - Wi-Fi sang 4G giữa cuộc gọi với tổng đài 0.2.5 trở lên: đạt trong kiểm thử tự động, chưa thử trên máy thật.
