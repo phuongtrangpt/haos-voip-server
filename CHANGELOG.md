@@ -2,14 +2,14 @@
 
 ## VoIP Server 0.2.7: hết mất gói khi hình phát dồn
 
-Đạt kiểm thử tự động, chưa đo trên máy Home Assistant thật.
+Đã thử với hai điện thoại thật qua máy Home Assistant: gọi video 720p hai chiều hơn 2 phút, đổi camera 4 lần, các lần đo đều không mất gói, hình không đứng và không phải hạ mức.
 
 - Tăng bộ đệm nhận của luồng tiếng và hình lên 2 MB. Trước đây một khung hình lớn ở 720p làm tràn bộ đệm mặc định, hệ điều hành bỏ gói và hình đứng. Thử phát dồn 300–1000 gói: bản 0.2.6 mất 25–48%, bản này không mất gói nào.
 - Log add-on ghi một dòng `RTP: bộ đệm nhận UDP … thực nhận N byte` ở cuộc gọi đầu tiên.
 
 ## Android 1193: đứng hình, đổi mạng, cửa sổ thu nhỏ và nguồn tiếng
 
-Đã thử trên hai điện thoại thật: đổi camera 6 lần không văng và không treo; Wi-Fi → 4G → Wi-Fi giữa cuộc gọi video thì hình tự trở lại sau 4,5–6 giây; tắt màn hình 30 giây rồi máy kia cúp vẫn kết thúc đúng. Với tổng đài 0.2.6, hình 720p vẫn có thể đứng khoảng 10 giây ở đầu cuộc gọi rồi tự hạ mức; cần tổng đài 0.2.7 để hết hẳn nguyên nhân mất gói.
+Đã thử trên hai điện thoại thật: đổi camera 6 lần không văng và không treo; Wi-Fi → 4G → Wi-Fi giữa cuộc gọi video thì hình tự trở lại sau 4,5–6 giây; tắt màn hình 30 giây rồi máy kia cúp vẫn kết thúc đúng. Với tổng đài 0.2.6, hình 720p vẫn có thể đứng khoảng 10 giây ở đầu cuộc gọi rồi tự hạ mức; dùng tổng đài 0.2.7 thì không còn gặp.
 
 - Đổi Wi-Fi hoặc chuyển qua lại 4G giữa cuộc gọi không còn làm cuộc gọi treo. Không nối lại được thì báo "Mất kết nối, hãy gọi lại" rồi kết thúc.
 - Lệnh bật camera hoặc đổi chất lượng bị từ chối thì tự thử lại, không mất ý muốn bật camera.
