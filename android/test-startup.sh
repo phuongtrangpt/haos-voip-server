@@ -221,6 +221,131 @@ if (( $(adb shell getprop ro.build.version.sdk | tr -d '\r') >= 31 )); then
     scroll_to_node "Bluetooth / Thiết bị lân cận. Chưa cấp hoặc bị giới hạn · Thiết lập" >/dev/null
 fi
 
+# Mở cuộc gọi như người dùng: bàn phím số, bấm 1 0 2 rồi bấm Gọi (máy 102 không tồn tại cũng được). Bản lỗi văng ngay
+# khi vẽ khung xem trước của màn hình cuộc gọi. Bước này xác nhận AnswerActivity đang resumed, xoay màn hình, rồi
+# ra nền và quay lại bằng biểu tượng ứng dụng. Mọi lỗi đều kiểm tra PID và logcat để phân biệt VĂNG với không mở được.
+#
+# Kỳ vọng khi quay lại: MainActivity và AnswerActivity đều singleTask, cùng affinity mặc định của gói. Bấm biểu tượng
+# đưa MainActivity lên và (theo singleTask) gỡ AnswerActivity khỏi đỉnh ngăn xếp. Vì vậy sau khi quay lại chỉ kiểm tra
+# tiến trình còn sống, không văng và MainActivity resumed; không kỳ vọng AnswerActivity. Việc mở lại cuộc gọi bằng thông
+# báo không tự động hóa được ở đây.
+call_screen_resumed() {
+    adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | grep -q "AnswerActivity"
+}
+
+app_pid() {
+    adb shell pidof "$package" | tr -d '\r'
+}
+
+# In trạng thái khi thất bại để lần sau không phải đoán: VĂNG hay không mở được, activity, chữ trên màn hình, logcat.
+report_call_failure() {
+    local why=$1 pid
+    pid=$(app_pid)
+    if [[ -z "$pid" ]]; then
+        echo "FAIL ($why): ứng dụng VĂNG, tiến trình không còn" >&2
+    else
+        echo "FAIL ($why): ứng dụng còn sống (PID $pid) nhưng không hiện màn hình cuộc gọi" >&2
+    fi
+    echo "--- activity đang resumed:" >&2
+    adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" >&2 || true
+    echo "--- chữ và mô tả trên màn hình:" >&2
+    snapshot >/dev/null 2>&1 || true
+    python3 -c 'import sys, xml.etree.ElementTree as ET
+for node in ET.parse(sys.argv[1]).iter("node"):
+    label = node.get("text", "") or node.get("content-desc", "")
+    if label:
+        print("  " + label)' "$work/screen.xml" >&2 || true
+    echo "--- logcat (AndroidRuntime, UnsatisfiedLinkError, am_crash):" >&2
+    adb logcat -d | grep -E "AndroidRuntime|UnsatisfiedLinkError|FATAL EXCEPTION" | tail -40 >&2 || true
+    adb logcat -d -b events | grep "am_crash" | tail -5 >&2 || true
+    return 1
+}
+
+# Kiểm tra sau mỗi bước: màn hình cuộc gọi còn resumed, PID không đổi, không có lỗi native hay crash.
+call_check() {
+    local label=$1 expected=$2 pid
+    pid=$(app_pid)
+    if [[ -z "$pid" ]]; then report_call_failure "VĂNG $label"; return 1; fi
+    if [[ "$pid" != "$expected" ]]; then
+        echo "FAIL ($label): ứng dụng đã VĂNG và được khởi động lại (PID $expected -> $pid)" >&2
+        return 1
+    fi
+    if ! call_screen_resumed; then report_call_failure "không còn màn hình cuộc gọi $label"; return 1; fi
+    if adb logcat -d | grep -E "UnsatisfiedLinkError|FATAL EXCEPTION" >&2 \
+        || adb logcat -d -b events | grep -q "am_crash.*$package"; then
+        echo "FAIL ($label): có lỗi native hoặc crash trong logcat" >&2
+        return 1
+    fi
+}
+
+verify_call_screen() (
+    set -e
+    echo "Verify call screen opens from keypad, survives rotation and background"
+    # Dừng tiến trình trước khi ghi tệp cấu hình, để tiến trình không giữ bản cũ trong bộ nhớ.
+    adb shell am force-stop "$package"
+    had_prefs=$(adb shell "run-as $package test -f shared_prefs/voip.xml && echo yes" | tr -d '\r' || true)
+    if [[ "$had_prefs" == "yes" ]]; then
+        adb exec-out "run-as $package cat shared_prefs/voip.xml" > "$work/voip.bak"
+    fi
+    restore_call_test() {
+        # Dừng tiến trình trước, rồi mới khôi phục tệp cấu hình cũ (nếu có) hoặc xóa tệp tạm.
+        adb shell am force-stop "$package" >/dev/null || true
+        adb shell settings put system user_rotation 0 >/dev/null || true
+        adb shell settings put system accelerometer_rotation 1 >/dev/null || true
+        if [[ "$had_prefs" == "yes" ]]; then
+            adb shell -T "run-as $package sh -c 'cat > shared_prefs/voip.xml'" < "$work/voip.bak" || true
+        else
+            adb shell "run-as $package rm -f shared_prefs/voip.xml" >/dev/null || true
+        fi
+    }
+    trap restore_call_test EXIT
+    printf '%s\n' '<?xml version="1.0" encoding="utf-8"?><map><string name="host">192.0.2.10</string><string name="extension">101</string><string name="password">kiemthu</string><string name="project"></string><string name="app_id"></string><string name="api_key"></string></map>' \
+        | adb shell -T "run-as $package sh -c 'mkdir -p shared_prefs && cat > shared_prefs/voip.xml'"
+    start_app
+    wait_node "Call Gia đình" >/dev/null
+    tap_node "Bàn phím số"
+    wait_node "Xóa số" >/dev/null
+    for digit in 1 0 2; do tap_scrolled_node "$digit"; done
+    adb logcat -c
+    tap_node "Gọi"
+    for attempt in {1..8}; do
+        if call_screen_resumed; then break; fi
+        if [[ -z "$(app_pid)" ]]; then report_call_failure "mở cuộc gọi"; return 1; fi
+        sleep 1
+    done
+    call_screen_resumed || report_call_failure "mở cuộc gọi"
+    pid_call=$(app_pid)
+    sleep 6
+    call_check "sau khi mở cuộc gọi" "$pid_call"
+
+    adb shell settings put system accelerometer_rotation 0
+    adb shell settings put system user_rotation 1
+    sleep 3
+    call_check "sau khi xoay" "$pid_call"
+    adb shell settings put system user_rotation 0
+
+    adb shell input keyevent KEYCODE_HOME
+    sleep 3
+    # Quay lại bằng biểu tượng: MainActivity được đưa lên (singleTask gỡ màn hình cuộc gọi), tiến trình phải còn sống.
+    adb shell monkey -p "$package" -c android.intent.category.LAUNCHER 1 >/dev/null
+    sleep 3
+    pid_back=$(app_pid)
+    if [[ -z "$pid_back" ]]; then report_call_failure "sau khi ra nền và quay lại"; return 1; fi
+    if [[ "$pid_back" != "$pid_call" ]]; then
+        echo "FAIL (sau khi ra nền): ứng dụng đã VĂNG và được khởi động lại (PID $pid_call -> $pid_back)" >&2
+        return 1
+    fi
+    if adb logcat -d | grep -E "UnsatisfiedLinkError|FATAL EXCEPTION" >&2 \
+        || adb logcat -d -b events | grep -q "am_crash.*$package"; then
+        echo "FAIL (sau khi ra nền): có lỗi native hoặc crash" >&2
+        return 1
+    fi
+    echo "PASS: call dialed from keypad, rotation and background without crash"
+)
+
+verify_call_screen
+
+
 if [[ -n "$previous" ]]; then
     echo "Verify upgrade from alpha.34 keeps data"
     adb uninstall "$package" >/dev/null
