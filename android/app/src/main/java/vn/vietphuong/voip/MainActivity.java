@@ -260,7 +260,11 @@ public class MainActivity extends AppCompatActivity {
         cards.setLayoutManager(new GridLayoutManager(this, adapter.columns()));
         cards.setAdapter(adapter);
         cards.setItemAnimator(null);
-        family.findViewById(R.id.family_empty).setVisibility(contacts.isEmpty() ? View.VISIBLE : View.GONE);
+        // Khung thiết lập QR chỉ hiện khi chưa có máy chủ VÀ danh bạ trống; khi có khung thì ẩn "Chưa có liên hệ"
+        // để tránh hai khung chiếm chỗ lưới trên màn hình nhỏ.
+        boolean noAccount = preferences.getString("host", "").isEmpty();
+        boolean showSetup = noAccount && contacts.isEmpty();
+        family.findViewById(R.id.family_empty).setVisibility(contacts.isEmpty() && !showSetup ? View.VISIBLE : View.GONE);
 
         MaterialButton warning = family.findViewById(R.id.family_warning);
         if (!preferences.getString("host", "").isEmpty()
@@ -270,11 +274,10 @@ public class MainActivity extends AppCompatActivity {
             warning.setOnClickListener(view -> showReliability());
         }
 
-        // Chưa có tài khoản: nút quét QR nổi bật ở lần mở đầu, nhập tay vẫn có sẵn.
+        // Chưa có tài khoản và chưa có liên hệ: nút quét QR nổi bật ở lần mở đầu, nhập tay vẫn có sẵn.
         View setup = family.findViewById(R.id.family_setup);
-        boolean noAccount = preferences.getString("host", "").isEmpty();
-        setup.setVisibility(noAccount ? View.VISIBLE : View.GONE);
-        if (noAccount) {
+        setup.setVisibility(showSetup ? View.VISIBLE : View.GONE);
+        if (showSetup) {
             TextView setupStatus = family.findViewById(R.id.family_setup_status);
             family.findViewById(R.id.family_setup_qr).setOnClickListener(view -> startQrSetup(setupStatus));
             family.findViewById(R.id.family_setup_manual).setOnClickListener(view -> showAccountSettings());

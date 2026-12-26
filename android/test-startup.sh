@@ -55,6 +55,16 @@ scroll_to_node() {
     return 1
 }
 
+# Kiểm tra phần tử không còn trên màn hình (sau khi đã chụp lại cây giao diện).
+assert_node_absent() {
+    wait_node "Gọi Máy bàn, máy lẻ 102" >/dev/null
+    snapshot
+    if find_node "$1"; then
+        echo "Unexpected UI element: $1" >&2
+        return 1
+    fi
+}
+
 assert_contact_card_shape() {
     wait_node "Gọi Máy bàn, máy lẻ 102" >/dev/null
     python3 - "$work/screen.xml" <<'PYTHON'
@@ -153,7 +163,7 @@ echo "Verify the three tabs and the top bar"
 disable_auto_update
 start_app
 wait_node "Call Gia đình" >/dev/null
-wait_node "Chưa có liên hệ" >/dev/null
+wait_node "Quét mã QR thiết lập" >/dev/null
 wait_node "Gia đình" >/dev/null
 wait_node "Bàn phím số" >/dev/null
 nav_before=$(wait_node "Lịch sử")
@@ -191,6 +201,8 @@ tap_node "Gia đình"
 seed_database
 start_app
 assert_contact_card_shape
+# Đã có liên hệ thì khung thiết lập QR phải ẩn, lưới không bị chen chỗ.
+assert_node_absent "Quét mã QR thiết lập"
 tap_node "Chọn bố cục lưới"
 tap_node "12 ô · 3 × 4"
 assert_contact_card_shape

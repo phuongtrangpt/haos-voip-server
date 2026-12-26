@@ -7,7 +7,7 @@ Nên cập nhật theo thứ tự: **danh bạ → tổng đài → ứng dụng
 ## Cài mới
 
 1. Cài APK, rồi mở **Cài đặt → Quyền ứng dụng** và bấm **Thiết lập tất cả quyền cần thiết**.
-2. **Quét mã QR (khuyên dùng):** trên máy chủ, mở trang quản trị danh bạ (Ingress) và quét mã QR của thành viên bằng nút **Quét mã QR thiết lập** ở màn hình Gia đình khi chưa có tài khoản, hoặc trong **Cài đặt → Tài khoản**. Ứng dụng hiện máy chủ và số máy để bạn xác nhận, rồi lưu tài khoản, tải danh bạ và đăng ký nhận cuộc gọi trong một bước. Trình quét dùng mô-đun của Google Play nên không cần quyền camera; nếu mô-đun chưa tải được, ứng dụng báo lỗi và bạn nhập tay như bước 3.
+2. **Quét mã QR (khuyên dùng):** trên máy chủ, mở trang quản trị danh bạ (Ingress) và quét mã QR của thành viên bằng nút **Quét mã QR thiết lập** ở màn hình Gia đình khi chưa có tài khoản và danh bạ còn trống, hoặc trong **Cài đặt → Tài khoản** (luôn có). Ứng dụng hiện máy chủ và số máy để bạn xác nhận, rồi lưu tài khoản, tải danh bạ và đăng ký nhận cuộc gọi trong một bước. Trình quét dùng mô-đun của Google Play nên không cần quyền camera; nếu mô-đun chưa tải được, ứng dụng báo lỗi và bạn nhập tay như bước 3.
 3. **Nhập tay (dự phòng):** **Cài đặt → Tài khoản:** nhập địa chỉ tổng đài, số máy lẻ, mật khẩu SIP rồi bấm **Lưu tài khoản**. Bản APK không nhúng khóa Firebase thì nhập thêm Project ID, App ID, API key.
 4. **Cài đặt → Đồng bộ danh bạ** (nếu chưa làm bằng QR): nhập địa chỉ danh bạ và mã đồng bộ của máy lẻ rồi bấm **Lưu và đồng bộ**. Ứng dụng tự đăng ký Push token; không cần dán mã vào Home Assistant.
 5. **Cài đặt → Nhận cuộc gọi ổn định:** làm theo các mục còn thiếu (toàn màn hình trên Android 14+, pin, và trên Xiaomi là Tự khởi động, Hiển thị trên màn hình khóa).
