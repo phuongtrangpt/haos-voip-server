@@ -22,6 +22,7 @@ Hệ thống đang chạy (đã có `/ssl/voip-firebase.json`, đã điền tùy
 - `token`: `[A-Za-z0-9_:-]{20,4096}`. `box`: `[A-Za-z0-9_-]{40,3400}`. `ttl`: đúng một trong 60, 3600, 86400. Không nhận khóa lạ.
 - Trả lời: `200 {"version":1}`; `400` sai dạng; `410` token không còn dùng (tổng đài gọi `invalidate` như `UNREGISTERED`);
   `413` quá lớn; `429` quá nhiều; `502`/`503` FCM hoặc cấu hình lỗi. Thân lỗi: `{"error":{"code":"..."}}`.
+- Bên gửi phải đặt `User-Agent` riêng (tổng đài dùng `CallGiaDinh-VoIP/1`): Cloudflare chặn tên mặc định của Python bằng `403 error code: 1010`.
 - `GET /health` trả `200 {"version":1}`.
 
 Cầu nối chuyển thành FCM data message, ưu tiên cao: `{"event":"sealed","v":"1","box":"..."}`.

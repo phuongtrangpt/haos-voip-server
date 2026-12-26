@@ -126,6 +126,7 @@ class RelayHttpTest(unittest.TestCase):
 
     def setUp(self):
         self.requests = []
+        self.agents = []
         self.status = 200
         self.location = None
         outer = self
@@ -136,6 +137,7 @@ class RelayHttpTest(unittest.TestCase):
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
+                outer.agents.append(self.headers.get("User-Agent"))
                 outer.requests.append((self.path, self.headers.get("Content-Type"), json.loads(body)))
                 if outer.location:
                     self.send_response(302)
@@ -205,6 +207,29 @@ class RelayHttpTest(unittest.TestCase):
             self.post()
         self.assertEqual(caught.exception.code, 302)
         self.assertEqual(target_hits, [])
+
+    @unittest.skipUnless(HAS_CRYPTO, SKIP_REASON)
+    def test_sends_named_user_agent_not_the_python_default(self):
+        # Cloudflare chặn User-Agent mặc định Python-urllib (1010). Phải gửi đúng tên cố định.
+        self.post()
+        self.assertEqual(self.agents, [push.RELAY_USER_AGENT])
+        self.assertTrue(push.RELAY_USER_AGENT.startswith("CallGiaDinh-VoIP"))
+        self.assertNotIn("Python-urllib", push.RELAY_USER_AGENT)
+
+    def test_relay_error_labels_carry_http_code_without_url(self):
+        self.assertEqual(push._label(push.RelayRejected(403)), "RELAY_HTTP_403")
+        self.assertEqual(push._label(push.RelayRejected(410)), "RELAY_HTTP_410")
+        self.assertEqual(push._label(ValueError("https://secret.example/?token=abc")), "ValueError")
+
+    def test_cancel_and_missed_paths_log_relay_http_code(self):
+        # Đường --missed và --cancel phải ghi RELAY_HTTP_<mã>, như đường cuộc gọi đến.
+        for argv in (["push.py", "--missed", "101", "102"], ["push.py", "--cancel", "102", "a" * 32]):
+            err = io.StringIO()
+            with patch.object(push, "send", side_effect=push.RelayRejected(403)), \
+                    patch.object(sys, "argv", argv), patch("sys.stderr", err):
+                push.main()
+            self.assertIn("RELAY_HTTP_403", err.getvalue(), argv)
+            self.assertNotIn("://", err.getvalue(), argv)
 
     def test_timeout_is_bounded(self):
         self.assertLessEqual(push.RELAY_TIMEOUT, 4)

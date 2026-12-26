@@ -227,6 +227,11 @@ def post_fcm(project, access_token, payload, timings):
             timings["http_ms"] = elapsed_ms(http_started)
 
 
+# Cloudflare trước cầu nối chặn User-Agent mặc định của Python-urllib (lỗi 1010, HTTP 403).
+# Đặt một tên cố định để cầu nối nhận ra đây là tổng đài; không chứa thông tin riêng của nhà.
+RELAY_USER_AGENT = "CallGiaDinh-VoIP/1"
+
+
 def post_relay(relay, token, number, password, data, ttl, timings):
     """Gửi gói niêm phong tới cầu nối. Không theo chuyển hướng; 410 là token đã chết."""
     seal_started = time.monotonic()
@@ -236,7 +241,7 @@ def post_relay(relay, token, number, password, data, ttl, timings):
     request = Request(
         f"{relay}/v1/push",
         data=json.dumps({"token": token, "box": box, "ttl": ttl}).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "User-Agent": RELAY_USER_AGENT},
         method="POST",
     )
     opener = targets.plain_opener()
@@ -377,7 +382,9 @@ def main():
 
 
 def _label(error):
-    """Tên lỗi để ghi log: chỉ tên lớp, không kèm thông điệp (có thể chứa URL hoặc mã)."""
+    """Tên lỗi để ghi log: chỉ tên lớp hoặc mã HTTP của cầu nối, không kèm thông điệp (có thể chứa URL hoặc mã)."""
+    if isinstance(error, RelayRejected):
+        return f"RELAY_HTTP_{error.code}"
     return type(error).__name__
 
 
