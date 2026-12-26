@@ -1,5 +1,5 @@
 name: VoIP Server
-version: "0.2.7"
+version: "0.3.0"
 slug: voip_server
 description: Tổng đài Asterisk cho cuộc gọi nội bộ
 arch:
@@ -23,15 +23,17 @@ options:
   extensions: []
   internal_secret: ""
   directory_url: ""
+  push_relay: "https://push.vietphuong.io.vn"
   cdr_days: 90
 schema:
   internet_host: str?
   internal_secret: password?
   directory_url: str?
+  push_relay: str?
   api_bind: str?
   cdr_days: int(1,3650)?
-  lan_ip: str
-  lan_subnet: str
+  lan_ip: str?
+  lan_subnet: str?
   extensions:
     - number: str
       password: password

@@ -7,6 +7,7 @@ token chỉ ghi vào, không bao giờ hiển thị lại.
 from html import escape
 from http.server import ThreadingHTTPServer
 import ipaddress
+import re
 import json
 from pathlib import Path
 import secrets
@@ -19,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 import run
 import services
 import targets
+import tls
 
 WEB_BIND = "172.30.32.1"
 WEB_PORT = 8098
@@ -75,12 +77,19 @@ def change_extensions(accounts, action, form):
 
 
 def save(action, form, confdir=run.CONFDIR):
-    """Kiểm tra bằng render(), lưu qua Supervisor, rồi nạp lại mà không ngắt cuộc gọi."""
+    """Kiểm tra bằng render(), lưu qua Supervisor, rồi nạp lại mà không ngắt cuộc gọi.
+
+    action "create" chỉ thêm máy mới; trả False (không ghi gì) nếu số đã có.
+    """
     with SAVE_LOCK:
         running = targets.load_options()
         raw = run.supervisor_request("/addons/self/info")["options"]
         raw = {key: value for key, value in raw.items()
                if key not in ("push_extension", "push_device_token")}
+        if action == "create":
+            if any(account.get("number") == form.get("number") for account in raw["extensions"]):
+                return False
+            action = "save"
         raw["extensions"] = change_extensions(raw["extensions"], action, form)
         # Chỉ áp máy lẻ ngay; mạng, TLS và liên thông cần khởi động lại add-on.
         effective = dict(running, extensions=resolve_secrets(raw, running)["extensions"])
@@ -92,6 +101,51 @@ def save(action, form, confdir=run.CONFDIR):
         # Nạp lại PJSIP và dialplan giữ nguyên các kênh đang gọi (transport không đổi).
         services.asterisk_cli("module reload res_pjsip.so")
         services.asterisk_cli("dialplan reload")
+        return True
+
+
+def create_extension(number):
+    """Thêm máy lẻ với mật khẩu ngẫu nhiên (API 8200). True nếu vừa tạo, False nếu đã có."""
+    return save("create", {"number": number, "new": "1", "password": run.new_password()})
+
+
+def active_channels():
+    """Số kênh đang hoạt động; coi như bận nếu không đọc được (không đổi chứng chỉ khi nghi ngờ)."""
+    match = re.search(r"(\d+) active channel", services.asterisk_cli("core show channels count"))
+    if match is None:
+        raise OSError("không đọc được số kênh")
+    return int(match[1])
+
+
+def apply_certificate(source=tls.SOURCE, confdir=run.CONFDIR):
+    """Nạp cặp chứng chỉ mới trên /ssl nếu hợp lệ và không có cuộc gọi.
+
+    Trả "off" (không có chế độ Internet), "missing", "current", "invalid", "busy" hoặc "applied".
+    """
+    with SAVE_LOCK:
+        options = targets.load_options()
+        if not options.get("internet_host"):
+            return "off"
+        try:
+            cert, key = tls.read_pair(source)
+        except OSError:
+            return "missing"
+        value = tls.digest(cert, key)
+        current = tls.active(confdir)
+        if current and current.get("digest") == value:
+            return "current"
+        if not tls.inspect(cert, key)["valid"]:
+            return "invalid"
+        if active_channels() > 0:
+            return "busy"
+        directory = tls.stage(confdir, cert, key, value)
+        configuration = run.render(options, tls_dir=directory)
+        run.write_configuration(options, configuration, confdir)
+        tls.commit(confdir, directory, value)
+        # Đổi đường dẫn chứng chỉ làm cấu hình transport đổi, nên PJSIP dựng lại transport TLS.
+        services.asterisk_cli("module reload res_pjsip.so")
+        tls.remove_stale(confdir, keep=directory)
+        return "applied"
 
 
 def history(page, path=None):
@@ -169,13 +223,14 @@ def status_cell(entry):
     return '<span class="dot"></span>Chưa đăng ký'
 
 
-def extensions_page(accounts, states, message=""):
+def extensions_page(accounts, states, message="", tls_notice=""):
     rows = "".join(
         f'<tr><td><b>{escape(a["number"])}</b></td><td>{status_cell(states.get(a["number"]))}</td>'
         f'<td>{"Có" if a.get("push_token") else "—"}</td>'
         f'<td><a href="edit?number={escape(a["number"])}">Sửa</a></td></tr>'
         for a in accounts)
     notice = f'<div class="card">{escape(message)}</div>' if message else ""
+    notice += f'<div class="card" role="alert">{escape(tls_notice)}</div>' if tls_notice else ""
     return page("Máy lẻ", f'{notice}<div class="card"><table><tr><th>Số</th><th>Trạng thái</th>'
                 f'<th>Token dự phòng</th><th></th></tr>{rows}</table></div>'
                 '<p><a href="edit">+ Thêm máy lẻ</a></p>'
@@ -244,7 +299,8 @@ class AdminHandler(services.Handler):
                           services.registrations([a["number"] for a in accounts])}
             except OSError:
                 states = {}
-            return self.html(extensions_page(accounts, states, MESSAGES.get(query.get("msg"), "")))
+            return self.html(extensions_page(accounts, states, MESSAGES.get(query.get("msg"), ""),
+                                             tls.warning() if targets.load_options().get("internet_host") else ""))
         if url.path == "/edit":
             number = query.get("number")
             account = next((a for a in accounts if a["number"] == number), None)

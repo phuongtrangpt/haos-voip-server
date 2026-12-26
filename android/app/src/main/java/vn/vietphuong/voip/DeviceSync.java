@@ -9,7 +9,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.URL;
+import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HashMap;
@@ -17,7 +17,6 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -229,9 +228,9 @@ final class DeviceSync {
     }
 
     private static Response send(Config config, String method, String path, String json) throws IOException {
-        HttpsURLConnection request = (HttpsURLConnection) new URL(config.url + path).openConnection();
+        // Kiểm tra http/https và IP LAN nằm trong openConnection, không theo chuyển hướng.
+        HttpURLConnection request = DirectorySync.openConnection(config.url + path);
         try {
-            request.setInstanceFollowRedirects(false);
             request.setConnectTimeout(CONNECT_TIMEOUT_MS);
             request.setReadTimeout(READ_TIMEOUT_MS);
             request.setRequestMethod(method);

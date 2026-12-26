@@ -44,7 +44,8 @@ if [[ ${VOIP_TEST_PUSH:-0} != 1 ]]; then
 fi
 configured_secret=$secret
 if [[ $link == 0 ]]; then
-    configured_secret=
+    # Mã ngắn hơn 32 ký tự được giữ nguyên nhưng tắt liên thông. Để trống thì tổng đài tự sinh mã (xem autoconf.py).
+    configured_secret=tat
 fi
 cat > "$test_dir/options.json" <<JSON
 {"lan_ip":"192.168.230.10","lan_subnet":"192.168.230.0/24","internal_secret":"$configured_secret","directory_url":"$directory","extensions":[{"number":"101","password":"test_only_password_101"},{"number":"102","password":"test_only_password_102"},{"number":"103","password":"test_only_password_103"}]}
@@ -93,6 +94,22 @@ for attempt in {1..30}; do
             ! grep -F 'AGI(' <<<"$dialplan" >/dev/null || { echo "Không liên thông vẫn gọi AGI" >&2; exit 1; }
         else
             grep -F 'AGI(/push.py' <<<"$dialplan" >/dev/null
+        fi
+
+        if [[ $link == 1 ]]; then
+            for attempt in {1..20}; do
+                docker logs "$container" 2>&1 | grep -F "API nội bộ đang nghe" >/dev/null && break
+                sleep 1
+            done
+            # Provisioning, tạo máy lẻ qua API 8200 (đi qua đường lưu của web quản trị).
+            docker exec -e VOIP_TEST_SECRET="$secret" "$services" python3 /tests/api_check.py
+            if [[ ${VOIP_TEST_PUSH:-0} == 1 ]]; then
+                for attempt in {1..20}; do
+                    docker logs "$container" 2>&1 | grep -F "đã ghép với danh bạ gia đình" >/dev/null && break
+                    sleep 1
+                done
+                docker logs "$container" 2>&1 | grep -F "đã ghép với danh bạ gia đình" >/dev/null
+            fi
         fi
 
         # Nguồn khác Ingress trong mạng Supervisor bị web quản trị từ chối.

@@ -1,5 +1,15 @@
 # Lịch sử thay đổi
 
+## Cài là dùng: VoIP Server 0.3.0, Danh bạ 0.4.0, Android 0.3.0
+
+Chưa thử trên điện thoại thật. Hệ thống đang chạy với `/ssl/voip-firebase.json` vẫn gửi thẳng FCM như cũ.
+
+- **Tự cấu hình:** để trống IP LAN thì tổng đài tự dò; lần chạy đầu tự tạo máy 101 và 102 với mật khẩu ngẫu nhiên. Tổng đài và danh bạ tự ghép với nhau, không cần chép `internal_secret`.
+- **Mã QR thiết lập:** trang Danh bạ tạo mã cho từng người; ứng dụng quét một lần là có tài khoản, danh bạ và đăng ký nhận cuộc gọi. Thêm người mới thì máy lẻ được tạo theo.
+- **Cầu nối push:** không có khóa Firebase thì tổng đài gửi gói đã mã hóa qua cầu nối (`push_relay`, để trống là tắt). Cầu nối phải được triển khai trước thì đường này mới chạy, xem [relay/README.md](relay/README.md).
+- **Chứng chỉ TLS:** tổng đài tự nạp chứng chỉ mới lúc không có cuộc gọi và cảnh báo khi còn dưới 21 ngày.
+- Ứng dụng nhận địa chỉ danh bạ `http://` khi là IP mạng nội bộ; mọi địa chỉ khác vẫn bắt buộc HTTPS. Các ô địa chỉ không còn giá trị điền sẵn.
+
 ## VoIP Server 0.2.7: hết mất gói khi hình phát dồn
 
 Đã thử với hai điện thoại thật qua máy Home Assistant: gọi video 720p hai chiều hơn 2 phút, đổi camera 4 lần, các lần đo đều không mất gói, hình không đứng và không phải hạ mức.

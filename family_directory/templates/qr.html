@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mã QR · Call Gia đình</title>
+<style>
+  body { font: 16px system-ui,sans-serif; background: #141221; color: #f6f2ff; margin: 24px auto; padding: 0 16px; max-width: 560px; color-scheme: dark }
+  .qr { background: #fff; padding: 12px; border-radius: 12px; width: min(90vw, 420px); margin: 16px 0 }
+  .qr svg { display: block; width: 100%; height: auto }
+  .warn { background: #4a2a2a; border-radius: 12px; padding: 10px 14px }
+  a { color: #d9c4ff }
+</style>
+<h1>Mã QR thiết lập: {{ name }}</h1>
+<p>Máy lẻ {{ number }}</p>
+{% if error %}
+<p class="warn">{{ error }}</p>
+{% else %}
+<div class="qr">{{ svg|safe }}</div>
+<p>Trong ứng dụng Android Call Gia đình, chọn quét mã thiết lập rồi quét mã này. Mã chứa mật khẩu SIP của máy lẻ: không chụp lại, không gửi cho người ngoài gia đình.</p>
+{% endif %}
+<p><a href="./">Quay lại danh bạ</a></p>
+</html>

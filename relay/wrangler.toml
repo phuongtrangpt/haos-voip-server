@@ -1,0 +1,25 @@
+name = "call-gia-dinh-push"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "push.vietphuong.io.vn"
+custom_domain = true
+
+# Khóa Firebase KHÔNG nằm ở đây: nạp bằng `wrangler secret put FIREBASE_SERVICE_ACCOUNT`.
+
+# Mỗi nhà (một IP) và mỗi điện thoại (một token) có hạn mức riêng.
+[[ratelimits]]
+name = "IP_LIMIT"
+namespace_id = "2101"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
+name = "TOKEN_LIMIT"
+namespace_id = "2102"
+simple = { limit = 40, period = 60 }
+
+[observability]
+enabled = false

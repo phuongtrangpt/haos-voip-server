@@ -27,3 +27,12 @@ jobs:
           docker run --rm --entrypoint python3 \
             -v "${{ github.workspace }}/family_directory/test_server.py:/app/test_server.py:ro" \
             voip-directory-test /app/test_server.py
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test --prefix relay

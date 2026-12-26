@@ -15,6 +15,9 @@
   button { width: fit-content; background: #d9c4ff; color: #211739; cursor: pointer; border: 0 }
   img { width: 80px; height: 80px; border-radius: 12px; object-fit: cover }
   .profile { margin-top: 12px }
+  .notice { background: #2c3a2a; border-radius: 12px; padding: 10px 14px }
+  .warn { background: #4a2a2a; border-radius: 12px; padding: 10px 14px }
+  .status { background: #231e35; border: 1px dashed #69518d; border-radius: 12px; padding: 10px 14px }
 </style>
 {% macro group_picker(selected) %}
 <fieldset>
@@ -25,6 +28,17 @@
 </fieldset>
 {% endmacro %}
 <h1>Danh bạ gia đình</h1>
+{% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
+{% if pairing == 'unpaired' %}
+<p class="warn">Chưa ghép với tổng đài. Tổng đài (add-on VoIP Server) sẽ tự ghép khi chạy; máy lẻ mới chưa được tạo trong tổng đài cho đến lúc đó.</p>
+{% elif pairing == 'manual' %}
+<p class="status">Đang dùng mã nhập tay trong tùy chọn <strong>internal_secret</strong>.</p>
+{% else %}
+<p class="status">Đã ghép với tổng đài.</p>
+{% endif %}
+{% if public_invalid %}
+<p class="warn">Tùy chọn <strong>public_url</strong> không hợp lệ. Chỉ nhận gốc https://tên-miền hoặc https://tên-miền:cổng, không kèm đường dẫn, ví dụ https://danhba.example.com. Mã QR sẽ dùng địa chỉ LAN.</p>
+{% endif %}
 <details>
   <summary><strong>Quản lý nhóm</strong> <span>{{ groups|length }} nhóm</span></summary>
   <ul>{% for group in groups %}<li>{{ group.name }}</li>{% endfor %}</ul>
@@ -37,15 +51,30 @@
 </details>
 <details>
   <summary><strong>Thêm thành viên</strong></summary>
-  <p>Dùng số máy lẻ đã tạo trong tổng đài. Ảnh sẽ được cắt vuông từ giữa khi lưu.</p>
+  <p>Dùng số máy lẻ 3 chữ số trở lên. Máy chưa có trong tổng đài sẽ được tạo tự động khi lưu (cần đã ghép với tổng đài). Ảnh sẽ được cắt vuông từ giữa khi lưu.</p>
+  {% if suggest %}<p>Danh bạ đang trống. Gợi ý: thêm máy <strong>101</strong> và <strong>102</strong> trước.</p>{% endif %}
   <form method="post" action="./" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Số máy lẻ <input name="number" inputmode="numeric" pattern="[1-9][0-9]{2,5}" required></label>
+    <label>Số máy lẻ <input name="number" inputmode="numeric" pattern="[1-9][0-9]{2,5}" value="{{ suggest }}" required></label>
     <label>Tên hiển thị <input name="name" maxlength="100" required></label>
-    {{ group_picker([]) }}
+    {{ group_picker(default_ids) }}
     <label>Ảnh đại diện <input type="file" name="avatar" accept="image/*"></label>
     <button name="action" value="save">Lưu thành viên</button>
   </form>
+</details>
+<details>
+  <summary><strong>Ghép với tổng đài</strong></summary>
+  {% if pairing == 'paired' %}
+  <p>Danh bạ đã ghép với tổng đài. Bấm bỏ ghép chỉ xóa mã ghép ở đây; tổng đài sẽ thử ghép lại theo chu kỳ của nó.</p>
+  <form method="post" action="./" onsubmit="return confirm('Bỏ ghép với tổng đài?')">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button name="action" value="unpair">Bỏ ghép</button>
+  </form>
+  {% elif pairing == 'manual' %}
+  <p>Đang dùng mã nhập tay trong tùy chọn internal_secret. Muốn ghép tự động, xóa tùy chọn đó rồi khởi động lại.</p>
+  {% else %}
+  <p>Chưa ghép. Không cần thao tác gì: khi add-on VoIP Server chạy, nó sẽ tự ghép.</p>
+  {% endif %}
 </details>
 <h2>Thành viên</h2>
 {% for contact in contacts %}
@@ -65,6 +94,11 @@
     </form>
     <label>Mã của máy {{ contact.number }} <input type="password" value="{{ contact.token }}" readonly></label>
     <label class="toggle"><input type="checkbox" onchange="this.parentElement.previousElementSibling.querySelector('input').type=this.checked?'text':'password'"> Hiện mã</label>
+    <form method="post" action="./">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="number" value="{{ contact.number }}">
+      <button name="action" value="qr">Tạo mã QR thiết lập</button>
+    </form>
     <form method="post" action="./" onsubmit="return confirm('Đổi mã sẽ yêu cầu thiết lập lại đồng bộ trên máy này. Tiếp tục?')">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="number" value="{{ contact.number }}">

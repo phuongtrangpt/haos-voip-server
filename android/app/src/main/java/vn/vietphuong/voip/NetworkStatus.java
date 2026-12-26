@@ -45,6 +45,18 @@ final class NetworkStatus {
                 || (octet[0] == 100 && octet[1] >= 64 && octet[1] <= 127);
     }
 
+    /**
+     * Máy chủ tổng đài: với TLS là tên miền hợp lệ; không mã hóa chỉ là IP riêng trong mạng nội bộ.
+     * Dùng chung cho nhập tay và mã QR.
+     */
+    static boolean validHost(String host, boolean tls) {
+        if (host == null) return false;
+        if (tls) {
+            return host.matches("(?i)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}");
+        }
+        return privateAddress(host);
+    }
+
     /** Trả thông báo lỗi, hoặc null nếu được phép kết nối SIP theo chế độ đã lưu. */
     static String blockReason(Context context, String host, boolean tls) {
         if (tls) return null;

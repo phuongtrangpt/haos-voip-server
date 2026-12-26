@@ -35,12 +35,20 @@ import androidx.appcompat.widget.PopupMenu;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.android.gms.common.moduleinstall.InstallStatusListener;
+import com.google.android.gms.common.moduleinstall.ModuleInstall;
+import com.google.android.gms.common.moduleinstall.ModuleInstallClient;
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest;
+import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.navigation.NavigationBarView;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
 import com.google.firebase.messaging.FirebaseMessaging;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanner;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -260,6 +268,16 @@ public class MainActivity extends AppCompatActivity {
             warning.setText("Cần cấp quyền để nhận cuộc gọi. Chạm để mở.");
             warning.setVisibility(View.VISIBLE);
             warning.setOnClickListener(view -> showReliability());
+        }
+
+        // Chưa có tài khoản: nút quét QR nổi bật ở lần mở đầu, nhập tay vẫn có sẵn.
+        View setup = family.findViewById(R.id.family_setup);
+        boolean noAccount = preferences.getString("host", "").isEmpty();
+        setup.setVisibility(noAccount ? View.VISIBLE : View.GONE);
+        if (noAccount) {
+            TextView setupStatus = family.findViewById(R.id.family_setup_status);
+            family.findViewById(R.id.family_setup_qr).setOnClickListener(view -> startQrSetup(setupStatus));
+            family.findViewById(R.id.family_setup_manual).setOnClickListener(view -> showAccountSettings());
         }
 
         family.findViewById(R.id.family_layout_menu).setOnClickListener(anchor -> {
@@ -626,9 +644,10 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout form = screen();
         form.addView(button("‹ Cài đặt", false, this::showSettings), wrap());
         form.addView(label("Đồng bộ danh bạ", 26, R.color.app_on_surface, true));
-        EditText address = field(form, "Địa chỉ HTTPS danh bạ", InputType.TYPE_TEXT_VARIATION_URI);
+        EditText address = field(form, "Địa chỉ danh bạ", InputType.TYPE_TEXT_VARIATION_URI);
         address.setId(R.id.directory_address);
-        address.setText(preferences.getString(DirectorySync.URL_KEY, "https://danhba.vietphuong.io.vn"));
+        address.setText(preferences.getString(DirectorySync.URL_KEY, ""));
+        address.setHint("Ví dụ: https://danhba.example.com hoặc http://192.168.1.10:8100");
         EditText code = field(form, "Mã đồng bộ", InputType.TYPE_TEXT_VARIATION_PASSWORD);
         code.setId(R.id.directory_code);
         code.setText(preferences.getString(DirectorySync.TOKEN_KEY, ""));
@@ -641,7 +660,7 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             if (!DirectorySync.validEndpoint(endpoint) || !token.matches("[A-Za-z0-9_-]{43}")) {
-                result[0].setText("Nhập địa chỉ HTTPS và mã trong trang quản lý danh bạ.");
+                result[0].setText("Nhập địa chỉ HTTPS (hoặc http với IP trong mạng nội bộ) và mã trong trang quản lý danh bạ.");
                 return;
             }
             if (!endpoint.equals(preferences.getString(DirectorySync.URL_KEY, ""))
@@ -742,14 +761,17 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout form = screen();
         form.addView(button("‹ Cài đặt", false, this::showSettings), wrap());
         form.addView(label("Tài khoản", 26, R.color.app_on_surface, true));
+        form.addView(button("Quét mã QR thiết lập", true, () -> startQrSetup(status)), block());
+        form.addView(label("Mã QR lấy từ trang quản trị danh bạ, quét bằng camera. Có thể nhập tay bên dưới.",
+                14, R.color.app_on_surface_variant, false));
         for (int i = 0; i < KEYS.length; i++) {
             EditText field = new EditText(this);
             field.setSingleLine(true);
             field.setMinHeight(dp(52));
             field.setTextColor(color(R.color.app_on_surface));
             field.setId(ACCOUNT_FIELD_IDS[i]);
-            String fallback = i == 0 ? "sip.vietphuong.io.vn" : "";
-            field.setText(preferences.getString(KEYS[i], fallback));
+            field.setText(preferences.getString(KEYS[i], ""));
+            field.setHint(i == 0 ? "Ví dụ: 192.168.1.10 hoặc tên miền" : LABELS[i]);
             if (i == 2) field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
             fields[i] = field;
             TextView fieldLabel = label(LABELS[i], 15, R.color.app_on_surface_variant, true);
@@ -910,57 +932,188 @@ public class MainActivity extends AppCompatActivity {
         pushStatus.setText(stamp + preferences.getString("push_status", "Chưa nhận được gói Push nào."));
     }
 
-    private boolean validHost(String host, boolean tls) {
-        if (tls) {
-            return host.matches("(?i)(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}");
-        }
-        // Không mã hóa chỉ dùng với địa chỉ mạng nội bộ.
-        return NetworkStatus.privateAddress(host);
-    }
-
     private void save(SharedPreferences preferences) {
         String[] values = new String[KEYS.length];
         for (int i = 0; i < KEYS.length; i++) values[i] = fields[i].getText().toString().trim();
-        if (!BuildConfig.FIREBASE_API_KEY.isEmpty()) {
-            values[3] = BuildConfig.FIREBASE_PROJECT;
-            values[4] = BuildConfig.FIREBASE_APP_ID;
-            values[5] = BuildConfig.FIREBASE_API_KEY;
-        }
-        if (!validHost(values[0], secureTransport.isChecked())
-                || !values[1].matches("[1-9][0-9]{2,5}")
-                || !values[2].matches("[A-Za-z0-9_-]{20,96}")
-                || !values[3].matches("[a-z][a-z0-9-]{4,29}")
-                || !values[4].matches("1:[0-9]+:android:[A-Za-z0-9]+")
-                || values[5].isEmpty()) {
-            status.setText("Kiểm tra IP, máy lẻ, mật khẩu và thông tin Firebase.");
+        String problem = persistAccount(preferences, values, secureTransport.isChecked(), null);
+        if (problem != null) {
+            status.setText(problem);
             return;
         }
-        FirebaseOptions options = new FirebaseOptions.Builder()
-                .setProjectId(values[3]).setApplicationId(values[4]).setApiKey(values[5])
-                .setGcmSenderId(values[4].split(":")[1]).build();
-        if (!FirebaseApp.getApps(this).isEmpty()
-                && !FirebaseApp.getInstance().getOptions().equals(options)) {
-            status.setText("Đã kết nối dự án Firebase khác. Xóa dữ liệu app trước khi đổi dự án.");
-            return;
-        }
-        DeviceSync.Config old = DeviceSync.config(this);
-        boolean changedExtension = !values[1].equals(preferences.getString("extension", ""));
-        SharedPreferences.Editor editor = preferences.edit();
-        if (changedExtension) {
-            editor.remove(DirectorySync.TOKEN_KEY).remove(DirectorySync.TAG_KEY);
-            book.replaceContacts(Collections.emptyList());
-        }
-        for (int i = 0; i < KEYS.length; i++) editor.putString(KEYS[i], values[i]);
-        editor.putBoolean("sip_tls", secureTransport.isChecked());
-        editor.apply();
-        if (changedExtension) DeviceSync.release(this, old);
-        if (FirebaseApp.getApps(this).isEmpty()) FirebaseApp.initializeApp(this, options);
         if (DeviceSync.config(this) != null) {
             DeviceSync.registerAsync(this);
             status.setText("Đã lưu. Máy tự đăng ký nhận cuộc gọi qua danh bạ.");
         } else {
             status.setText("Đã lưu. Mở Đồng bộ danh bạ và nhập mã đồng bộ để nhận cuộc gọi.");
         }
+    }
+
+    /**
+     * Kiểm tra và lưu tài khoản máy lẻ, dùng chung cho nhập tay (save) và mã QR.
+     * directory là {địa chỉ, mã đồng bộ} để lưu cùng lúc, hoặc null để giữ nguyên danh bạ.
+     * Trả thông báo lỗi, hoặc null khi đã lưu.
+     */
+    private String persistAccount(SharedPreferences preferences, String[] values, boolean tls, String[] directory) {
+        if (!BuildConfig.FIREBASE_API_KEY.isEmpty()) {
+            values[3] = BuildConfig.FIREBASE_PROJECT;
+            values[4] = BuildConfig.FIREBASE_APP_ID;
+            values[5] = BuildConfig.FIREBASE_API_KEY;
+        }
+        if (!NetworkStatus.validHost(values[0], tls)
+                || !values[1].matches("[1-9][0-9]{2,5}")
+                || !values[2].matches("[A-Za-z0-9_-]{20,96}")
+                || !values[3].matches("[a-z][a-z0-9-]{4,29}")
+                || !values[4].matches("1:[0-9]+:android:[A-Za-z0-9]+")
+                || values[5].isEmpty()) {
+            return "Kiểm tra IP, máy lẻ, mật khẩu và thông tin Firebase.";
+        }
+        FirebaseOptions options = new FirebaseOptions.Builder()
+                .setProjectId(values[3]).setApplicationId(values[4]).setApiKey(values[5])
+                .setGcmSenderId(values[4].split(":")[1]).build();
+        if (!FirebaseApp.getApps(this).isEmpty()
+                && !FirebaseApp.getInstance().getOptions().equals(options)) {
+            return "Đã kết nối dự án Firebase khác. Xóa dữ liệu app trước khi đổi dự án.";
+        }
+        DeviceSync.Config old = DeviceSync.config(this);
+        boolean changedExtension = !values[1].equals(preferences.getString("extension", ""));
+        boolean changedDirectory = directory != null
+                && (!directory[0].equals(preferences.getString(DirectorySync.URL_KEY, ""))
+                || !directory[1].equals(preferences.getString(DirectorySync.TOKEN_KEY, "")));
+        SharedPreferences.Editor editor = preferences.edit();
+        if (changedExtension) editor.remove(DirectorySync.TOKEN_KEY);
+        if (changedExtension || changedDirectory) {
+            editor.remove(DirectorySync.TAG_KEY);
+            book.replaceContacts(Collections.emptyList());
+        }
+        if (directory != null) {
+            editor.putString(DirectorySync.URL_KEY, directory[0]).putString(DirectorySync.TOKEN_KEY, directory[1]);
+        }
+        for (int i = 0; i < KEYS.length; i++) editor.putString(KEYS[i], values[i]);
+        editor.putBoolean("sip_tls", tls);
+        editor.apply();
+        if (changedExtension || changedDirectory) DeviceSync.release(this, old);
+        if (FirebaseApp.getApps(this).isEmpty()) FirebaseApp.initializeApp(this, options);
+        return null;
+    }
+
+    /** Mở trình quét mã QR của Google Play; nếu mô-đun chưa có thì tải về trước. Không cần quyền camera. */
+    private void startQrSetup(TextView feedback) {
+        GmsBarcodeScanner scanner = GmsBarcodeScanning.getClient(this);
+        ModuleInstall.getClient(this).areModulesAvailable(scanner)
+                .addOnSuccessListener(response -> {
+                    if (response.areModulesAvailable()) {
+                        scanQr(scanner, feedback);
+                    } else {
+                        installScannerModule(scanner, feedback);
+                    }
+                })
+                .addOnFailureListener(error -> feedback.setText(
+                        "Không kiểm tra được trình quét mã QR của Google Play. Có thể nhập tay."));
+    }
+
+    /**
+     * Tải mô-đun quét mã. Task của installModules chỉ báo yêu cầu đã được nhận, nên chỉ mở máy quét
+     * khi trạng thái COMPLETED (hoặc khi đã có sẵn). Listener được gỡ ngay khi kết thúc.
+     */
+    private void installScannerModule(GmsBarcodeScanner scanner, TextView feedback) {
+        feedback.setText("Đang tải trình quét mã QR của Google Play…");
+        ModuleInstallClient client = ModuleInstall.getClient(this);
+        boolean[] finished = {false};
+        InstallStatusListener listener = new InstallStatusListener() {
+            @Override
+            public void onInstallStatusUpdated(ModuleInstallStatusUpdate update) {
+                if (finished[0]) return;
+                int state = update.getInstallState();
+                if (state == ModuleInstallStatusUpdate.InstallState.STATE_COMPLETED) {
+                    finished[0] = true;
+                    client.unregisterListener(this);
+                    scanQr(scanner, feedback);
+                } else if (state == ModuleInstallStatusUpdate.InstallState.STATE_FAILED
+                        || state == ModuleInstallStatusUpdate.InstallState.STATE_CANCELED) {
+                    finished[0] = true;
+                    client.unregisterListener(this);
+                    feedback.setText("Chưa tải được trình quét mã QR. Kiểm tra mạng và dịch vụ Google Play, hoặc nhập tay.");
+                }
+            }
+        };
+        ModuleInstallRequest request = ModuleInstallRequest.newBuilder()
+                .addApi(scanner)
+                .setListener(listener)
+                .build();
+        client.installModules(request)
+                .addOnSuccessListener(response -> {
+                    // Mô-đun đã có sẵn thì không có sự kiện COMPLETED nữa; mở máy quét ngay.
+                    if (response.areModulesAlreadyInstalled() && !finished[0]) {
+                        finished[0] = true;
+                        client.unregisterListener(listener);
+                        scanQr(scanner, feedback);
+                    }
+                })
+                .addOnFailureListener(error -> {
+                    if (!finished[0]) {
+                        finished[0] = true;
+                        client.unregisterListener(listener);
+                        feedback.setText("Chưa tải được trình quét mã QR. Kiểm tra mạng và dịch vụ Google Play, hoặc nhập tay.");
+                    }
+                });
+    }
+
+    private void scanQr(GmsBarcodeScanner scanner, TextView feedback) {
+        feedback.setText("");
+        scanner.startScan()
+                .addOnSuccessListener(barcode -> handleScannedSetup(barcode.getRawValue(), feedback))
+                .addOnCanceledListener(() -> feedback.setText("Đã hủy quét mã."))
+                .addOnFailureListener(error -> feedback.setText(
+                        "Không mở được trình quét mã QR. Có thể nhập tay."));
+    }
+
+    /** Kiểm tra nội dung quét được, hiện máy chủ và số máy để người dùng xác nhận trước khi lưu. */
+    private void handleScannedSetup(String raw, TextView feedback) {
+        SetupCode setup;
+        try {
+            setup = SetupCode.parse(raw);
+        } catch (IllegalArgumentException error) {
+            feedback.setText(error.getMessage());
+            return;
+        }
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String oldHost = preferences.getString("host", "");
+        String oldExtension = preferences.getString("extension", "");
+        StringBuilder message = new StringBuilder()
+                .append("Máy chủ: ").append(setup.host)
+                .append(setup.tls ? " (Internet, TLS + SRTP)" : " (mạng nội bộ)")
+                .append("\nMáy lẻ: ").append(setup.extension)
+                .append("\n\nLưu tài khoản và tải danh bạ ngay.");
+        if (!oldHost.isEmpty() || !oldExtension.isEmpty()) {
+            message.append("\n\nĐang có tài khoản máy lẻ ").append(oldExtension)
+                    .append(" tại ").append(oldHost)
+                    .append(". Tiếp tục sẽ thay tài khoản này và xóa danh bạ cũ trong máy.");
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Xác nhận thiết lập")
+                .setMessage(message)
+                .setPositiveButton("Lưu và đồng bộ", (dialog, which) -> applyScannedSetup(setup, feedback))
+                .setNegativeButton("Hủy", null)
+                .show();
+    }
+
+    private void applyScannedSetup(SetupCode setup, TextView feedback) {
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        // Firebase của APK phát hành đã có sẵn; bản tự build chưa có khóa thì phải nhập tay Firebase trước.
+        String[] values = {setup.host, setup.extension, setup.password,
+                preferences.getString(KEYS[3], ""), preferences.getString(KEYS[4], ""),
+                preferences.getString(KEYS[5], "")};
+        String problem = persistAccount(preferences, values, setup.tls,
+                new String[]{setup.directoryUrl, setup.directoryCode});
+        if (problem != null) {
+            feedback.setText(problem);
+            return;
+        }
+        DeviceWorker.schedule(getApplicationContext());
+        if (DeviceSync.config(this) != null) DeviceSync.registerAsync(this);
+        Toast.makeText(this, "Đã lưu tài khoản và danh bạ. Đang đồng bộ…", Toast.LENGTH_LONG).show();
+        showFamily();
+        syncDirectory();
     }
 
     /** Chỉ cần cho máy chủ cũ chưa nhận đăng ký tự động. */

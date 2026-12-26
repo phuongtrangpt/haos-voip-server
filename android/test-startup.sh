@@ -76,6 +76,36 @@ tap_node() {
     adb shell input tap "$x" "$y"
 }
 
+# Ô nhập đầu tiên của màn hình (ô địa chỉ danh bạ không còn giá trị mặc định nên không tìm theo chữ).
+first_edit_center() {
+    python3 - "$work/screen.xml" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+for node in ET.parse(sys.argv[1]).iter("node"):
+    if node.get("class") == "android.widget.EditText":
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+        print((x1+x2)//2, (y1+y2)//2)
+        break
+else:
+    raise SystemExit(1)
+PY
+}
+
+tap_first_edit() {
+    local point
+    for attempt in {1..6}; do
+        if snapshot && point=$(first_edit_center); then
+            read -r x y <<< "$point"
+            adb shell input tap "$x" "$y"
+            return 0
+        fi
+    done
+    echo "Missing text field" >&2
+    return 1
+}
+
 tap_scrolled_node() {
     local point
     point=$(scroll_to_node "$1")
@@ -141,14 +171,13 @@ wait_node "Call Gia đình" >/dev/null
 echo "Verify the directory form survives Activity recreation"
 tap_node "Cài đặt"
 tap_node "Đồng bộ danh bạ"
-tap_node "https://danhba.vietphuong.io.vn"
-adb shell input keyevent KEYCODE_MOVE_END
-adb shell input text .test
+tap_first_edit
+adb shell input text "https://danhba.test"
 adb shell input keyevent KEYCODE_BACK
-wait_node "https://danhba.vietphuong.io.vn.test" >/dev/null
+wait_node "https://danhba.test" >/dev/null
 adb shell cmd uimode night yes >/dev/null
 wait_node "Lưu và đồng bộ" >/dev/null
-wait_node "https://danhba.vietphuong.io.vn.test" >/dev/null
+wait_node "https://danhba.test" >/dev/null
 adb shell cmd uimode night no >/dev/null
 tap_node "‹ Cài đặt"
 tap_node "Tài khoản"

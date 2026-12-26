@@ -3,13 +3,17 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import subprocess
 import sys
 from urllib.request import Request, urlopen
 
+import tls
+
 
 CONFDIR = Path("/run/voip-server")
+TLS_PATH = re.compile(r"/[A-Za-z0-9_./-]{1,200}")
 
 
 def configured_push_tokens(options):
@@ -33,7 +37,33 @@ def internal_secret(options):
     return secret if re.fullmatch(r"[\x21-\x7e]{32,256}", secret) else ""
 
 
-def render(options):
+def new_password(generate=None):
+    """Mật khẩu SIP sinh ngẫu nhiên, luôn đạt mọi điều kiện của render() (kể cả chế độ Internet).
+
+    token_urlsafe(24) cho 32 ký tự [A-Za-z0-9_-], nhưng khoảng 0,5% lần sinh không có chữ số,
+    khi đó render() từ chối. Nên sinh lại đến khi có cả chữ lẫn số. generate được truyền vào để kiểm thử.
+    """
+    generate = generate or (lambda: secrets.token_urlsafe(24))
+    while True:
+        password = generate()
+        if (
+            re.fullmatch(r"[A-Za-z0-9_-]{24,96}", password)
+            and re.search(r"[A-Za-z]", password)
+            and re.search(r"[0-9]", password)
+        ):
+            return password
+
+
+def active_tls_dir(confdir=None):
+    """Thư mục chứng chỉ đang nạp: đường /ssl lúc khởi động, hoặc bản đã xoay khi không có cuộc gọi."""
+    marker = tls.active(confdir or CONFDIR)
+    return marker["dir"] if marker and TLS_PATH.fullmatch(marker["dir"]) else "/ssl"
+
+
+def render(options, tls_dir=None):
+    tls_dir = tls_dir or active_tls_dir()
+    if not TLS_PATH.fullmatch(tls_dir):
+        raise ValueError("Thư mục chứng chỉ TLS không hợp lệ.")
     address = ipaddress.IPv4Address(options["lan_ip"])
     network = ipaddress.IPv4Network(options["lan_subnet"])
     private_networks = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -57,8 +87,8 @@ def render(options):
     port = 5061 if public_host else 5060
     transport_options = (
         "method=tlsv1_2\n"
-        "cert_file=/ssl/voip-fullchain.pem\n"
-        "priv_key_file=/ssl/voip-privkey.pem\n"
+        f"cert_file={tls_dir}/voip-fullchain.pem\n"
+        f"priv_key_file={tls_dir}/voip-privkey.pem\n"
         f"external_signaling_address={public_host}\n"
         f"external_media_address={public_host}\n"
         if public_host else ""
@@ -415,20 +445,24 @@ def network_summary(options, resolve=socket.getaddrinfo):
 
 def main():
     os.umask(0o077)
+    import autoconf   # nạp muộn: autoconf import run, tránh vòng import lúc nạp mô-đun
+
+    confdir = CONFDIR
+    confdir.mkdir(mode=0o700, exist_ok=True)
     try:
-        options = json.loads(Path("/data/options.json").read_text())
+        options = autoconf.bootstrap(json.loads(Path("/data/options.json").read_text()))
         configuration = render(options)
         if options.get("internet_host"):
-            for certificate in ("voip-fullchain.pem", "voip-privkey.pem"):
-                if not (Path("/ssl") / certificate).is_file():
+            for certificate in (tls.CERT_NAME, tls.KEY_NAME):
+                if not (tls.SOURCE / certificate).is_file():
                     sys.exit(f"Thiếu file /ssl/{certificate} để bật SIP TLS.")
     except ValueError as error:
         sys.exit(f"Cấu hình VoIP không hợp lệ: {error}" if str(error).startswith(("Internet yêu cầu", "internet_host"))
                  else "Cấu hình VoIP không hợp lệ. Kiểm tra IP LAN, subnet và các máy lẻ.")
     except (OSError, KeyError, TypeError):
         sys.exit("Cấu hình VoIP không hợp lệ. Kiểm tra IP LAN, subnet và các máy lẻ.")
-    confdir = CONFDIR
-    confdir.mkdir(mode=0o700, exist_ok=True)
+    if options.get("internet_host"):
+        tls.record_startup(confdir)
     write_configuration(complete_options(options), configuration, confdir)
     for line in network_summary(options):
         print(line, file=sys.stderr)

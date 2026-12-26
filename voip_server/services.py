@@ -15,8 +15,11 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.error import HTTPError
+from urllib.request import Request
 
 import targets
+import tls
 
 SUPERVISOR_NETWORK = ipaddress.ip_network("172.30.32.0/23")
 LOOPBACK = ipaddress.ip_network("127.0.0.0/8")
@@ -120,11 +123,14 @@ class ApiHandler(Handler):
     def error(self, status, code, message):
         self.json(status, {"error": {"code": code, "message": message}})
 
+    def authorized(self):
+        supplied = self.headers.get("Authorization", "").encode("latin-1", "replace")
+        return hmac.compare_digest(supplied, f"Bearer {self.server.secret}".encode())
+
     def do_GET(self):
         if not self.allowed():
             return self.error(403, "forbidden", "Nguồn truy cập không được phép.")
-        supplied = self.headers.get("Authorization", "").encode("latin-1", "replace")
-        if not hmac.compare_digest(supplied, f"Bearer {self.server.secret}".encode()):
+        if not self.authorized():
             return self.error(401, "invalid_token", "Mã không hợp lệ.")
         try:
             if self.path == "/internal/v1/health":
@@ -135,9 +141,52 @@ class ApiHandler(Handler):
                     "version": 1, "generated_at": int(time.time() * 1000),
                     "registrations": registrations(configured_numbers()),
                 })
+            match = re.fullmatch(r"/internal/v1/provisioning/([1-9][0-9]{2,5})", self.path)
+            if match:
+                return self.provisioning(match[1])
         except (OSError, ValueError, KeyError):
             return self.error(503, "asterisk_unavailable", "Tổng đài chưa sẵn sàng.")
         return self.error(404, "not_found", "Không có đường dẫn này.")
+
+    def provisioning(self, number):
+        """Thông tin để máy lẻ tự thiết lập (mật khẩu chỉ trả qua kênh nội bộ đã xác thực)."""
+        options = targets.load_options()
+        account = next((item for item in options.get("extensions", [])
+                        if item.get("number") == number), None)
+        if account is None or not isinstance(account.get("password"), str):
+            return self.error(404, "not_found", "Không có máy lẻ này.")
+        public = options.get("internet_host") or ""
+        return self.json(200, {
+            "version": 1, "number": number, "password": account["password"],
+            "host": public or options.get("lan_ip", ""), "tls": bool(public),
+            "lan_ip": options.get("lan_ip", ""),
+        })
+
+    def do_POST(self):
+        if not self.allowed():
+            return self.error(403, "forbidden", "Nguồn truy cập không được phép.")
+        if not self.authorized():
+            return self.error(401, "invalid_token", "Mã không hợp lệ.")
+        if self.path != "/internal/v1/extensions":
+            return self.error(404, "not_found", "Không có đường dẫn này.")
+        length = self.headers.get("Content-Length", "")
+        if not length.isdigit() or int(length) > 256:
+            return self.error(400, "invalid_request", "Yêu cầu không hợp lệ.")
+        try:
+            value = json.loads(self.rfile.read(int(length)))
+        except ValueError:
+            value = None
+        number = value.get("number") if isinstance(value, dict) else None
+        if not isinstance(number, str) or not re.fullmatch(r"[1-9][0-9]{2,5}", number):
+            return self.error(400, "invalid_number", "Số máy lẻ không hợp lệ.")
+        import admin   # nạp muộn: admin import services
+        try:
+            created = admin.create_extension(number)
+        except ValueError as error:
+            return self.error(400, "invalid_extension", str(error))
+        except (OSError, KeyError, TypeError, HTTPError):
+            return self.error(503, "save_failed", "Không lưu được máy lẻ. Xem nhật ký add-on.")
+        self.json(201 if created else 200, {"version": 1, "number": number, "created": created})
 
 
 def api_server(address, secret, port=API_PORT):
@@ -188,6 +237,71 @@ def keep_token_warm(key_file=Path("/ssl/voip-firebase.json"), interval=300):
         time.sleep(interval)
 
 
+def pair_once(base, secret, timeout=5):
+    """POST /internal/v1/pair tới danh bạ. Trả mã HTTP, hoặc None khi không kết nối được."""
+    request = Request(f"{base}/internal/v1/pair", data=json.dumps({"secret": secret}).encode(),
+                      headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with targets.plain_opener().open(request, timeout=timeout) as response:
+            return response.status
+    except HTTPError as error:
+        return error.code
+    except (OSError, ValueError):
+        return None
+
+
+def pairing_loop():
+    """Ghép đôi với danh bạ: thử lại mỗi 30 giây đến khi được; sau đó kiểm lại mỗi giờ (idempotent)."""
+    last = None
+    while True:
+        delay = 30
+        try:
+            options = targets.load_options()
+            base = targets.directory_endpoint(options)
+            secret = targets.internal_secret(options)
+            if base and secret:
+                status = pair_once(base, secret)
+                if status == 204:
+                    delay = 3600
+                    if last != "paired":
+                        log("đã ghép với danh bạ gia đình")
+                        last = "paired"
+                elif status == 409:
+                    delay = 3600
+                    if last != "conflict":
+                        log("danh bạ đã ghép với mã khác; bỏ ghép trên trang danh bạ rồi khởi động lại")
+                        last = "conflict"
+                elif last != "failed":
+                    log("chưa ghép được với danh bạ, sẽ thử lại")
+                    last = "failed"
+        except Exception as error:
+            log(f"lỗi khi ghép đôi với danh bạ ({type(error).__name__})")
+        time.sleep(delay)
+
+
+def tls_loop(interval=3600):
+    """Kiểm tra chứng chỉ TLS định kỳ: đổi khi có bản mới hợp lệ, cảnh báo khi sắp hết hạn."""
+    import admin   # nạp muộn: admin import services
+
+    warned_on = None
+    while True:
+        delay = interval
+        try:
+            result = admin.apply_certificate()
+            if result == "busy":
+                delay = 60   # đang có cuộc gọi: thử lại sau, không cắt cuộc gọi
+            elif result == "applied":
+                log("đã nạp chứng chỉ TLS mới, không cần khởi động lại")
+            notice = tls.warning() if targets.load_options().get("internet_host") else ""
+            today = time.strftime("%Y-%m-%d")
+            if notice and warned_on != today:
+                log(notice)
+                warned_on = today
+        except Exception as error:
+            log(f"không kiểm tra được chứng chỉ TLS ({type(error).__name__})")
+        time.sleep(delay)
+
+
 def main():
     import admin   # admin dùng lại phần HTTP của mô-đun này, nên nạp muộn để tránh import vòng
 
@@ -199,6 +313,8 @@ def main():
                          daemon=True).start()
     threading.Thread(target=serve, args=("web quản trị", admin.web_server), daemon=True).start()
     threading.Thread(target=keep_token_warm, daemon=True).start()
+    threading.Thread(target=pairing_loop, daemon=True).start()
+    threading.Thread(target=tls_loop, daemon=True).start()
     while True:
         admin.prune_history(targets.load_options().get("cdr_days") or 90)
         time.sleep(3600)

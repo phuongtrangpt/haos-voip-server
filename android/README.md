@@ -1,17 +1,22 @@
 # Call Gia đình (Android) — cài đặt trên nhiều máy
 
-Bản `0.2.0`. Yêu cầu Android 10 trở lên và Google Play services. Trong nhà dùng Wi-Fi LAN hoặc VPN; bên ngoài dùng SIP TLS + SRTP. Push cần Internet.
+Bản `0.3.0`. Yêu cầu Android 10 trở lên và Google Play services. Trong nhà dùng Wi-Fi LAN hoặc VPN; bên ngoài dùng SIP TLS + SRTP. Push cần Internet.
 
 Nên cập nhật theo thứ tự: **danh bạ → tổng đài → ứng dụng**. Ứng dụng vẫn gọi được với máy chủ cũ, nhưng không có đèn trạng thái và phải dán mã thiết bị thủ công.
 
 ## Cài mới
 
 1. Cài APK, rồi mở **Cài đặt → Quyền ứng dụng** và bấm **Thiết lập tất cả quyền cần thiết**.
-2. **Cài đặt → Tài khoản:** nhập địa chỉ tổng đài, số máy lẻ, mật khẩu SIP rồi bấm **Lưu tài khoản**. Bản APK không nhúng khóa Firebase thì nhập thêm Project ID, App ID, API key.
-3. **Cài đặt → Đồng bộ danh bạ:** nhập địa chỉ HTTPS và mã đồng bộ của máy lẻ rồi bấm **Lưu và đồng bộ**. Ứng dụng tự đăng ký Push token; không cần dán mã vào Home Assistant.
-4. **Cài đặt → Nhận cuộc gọi ổn định:** làm theo các mục còn thiếu (toàn màn hình trên Android 14+, pin, và trên Xiaomi là Tự khởi động, Hiển thị trên màn hình khóa).
+2. **Quét mã QR (khuyên dùng):** trên máy chủ, mở trang quản trị danh bạ (Ingress) và quét mã QR của thành viên bằng nút **Quét mã QR thiết lập** ở màn hình Gia đình khi chưa có tài khoản, hoặc trong **Cài đặt → Tài khoản**. Ứng dụng hiện máy chủ và số máy để bạn xác nhận, rồi lưu tài khoản, tải danh bạ và đăng ký nhận cuộc gọi trong một bước. Trình quét dùng mô-đun của Google Play nên không cần quyền camera; nếu mô-đun chưa tải được, ứng dụng báo lỗi và bạn nhập tay như bước 3.
+3. **Nhập tay (dự phòng):** **Cài đặt → Tài khoản:** nhập địa chỉ tổng đài, số máy lẻ, mật khẩu SIP rồi bấm **Lưu tài khoản**. Bản APK không nhúng khóa Firebase thì nhập thêm Project ID, App ID, API key.
+4. **Cài đặt → Đồng bộ danh bạ** (nếu chưa làm bằng QR): nhập địa chỉ danh bạ và mã đồng bộ của máy lẻ rồi bấm **Lưu và đồng bộ**. Ứng dụng tự đăng ký Push token; không cần dán mã vào Home Assistant.
+5. **Cài đặt → Nhận cuộc gọi ổn định:** làm theo các mục còn thiếu (toàn màn hình trên Android 14+, pin, và trên Xiaomi là Tự khởi động, Hiển thị trên màn hình khóa).
 
-Địa chỉ không mã hóa (tắt **Kết nối Internet**) chỉ nhận IP mạng nội bộ (10.x, 172.16–31.x, 192.168.x, 169.254.x, 100.64–127.x) và không kết nối qua 4G/5G.
+Các ô địa chỉ không có giá trị mặc định: nhập địa chỉ của chính hệ thống nhà bạn.
+
+Địa chỉ danh bạ: **https://** với mọi tên miền; **http://** chỉ khi host là IP riêng dạng số (10.x, 172.16–31.x, 192.168.x, 169.254.x, 100.64–127.x), ví dụ `http://192.168.1.10:8100`. Ứng dụng không theo chuyển hướng.
+
+Địa chỉ không mã hóa (tắt **Kết nối Internet**) chỉ nhận IP mạng nội bộ và không kết nối qua 4G/5G.
 
 **Máy chủ danh bạ cũ:** vào **Tài khoản**, bấm **Sao chép mã thiết bị** và dán vào `extensions[].push_token` của đúng máy lẻ.
 

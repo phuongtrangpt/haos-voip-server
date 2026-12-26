@@ -1,8 +1,10 @@
 package vn.vietphuong.voip;
 
+import android.content.SharedPreferences;
 import android.util.Log;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
+import java.util.Map;
 
 public class WakeService extends FirebaseMessagingService {
     static final String CHAT_STORED = "vn.vietphuong.voip.CHAT_STORED";
@@ -12,20 +14,44 @@ public class WakeService extends FirebaseMessagingService {
     }
 
     @Override public void onMessageReceived(RemoteMessage message) {
-        String extension = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getString("extension", "");
-        String call = message.getData().get("call");
-        android.content.SharedPreferences preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
-        String event = message.getData().get("event");
+        SharedPreferences preferences = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+        Map<String, String> data = message.getData();
+        if ("sealed".equals(data.get("event"))) {
+            // Gói niêm phong (docs/cau-noi-push.md mục 3): giải bằng mật khẩu và số máy đang lưu.
+            Map<String, String> opened = openSealed(preferences, data);
+            if (opened == null) {
+                Log.w("CallGiaDinh", "PUSH_SEALED_IGNORED");
+                preferences.edit().putString("push_status", "Gói Push niêm phong không giải được, đã bỏ qua.")
+                        .putLong("push_time", System.currentTimeMillis()).apply();
+                return;
+            }
+            data = opened;
+        }
+        handle(data, message.getSentTime(), preferences);
+    }
+
+    /** Giải gói niêm phong; trả null khi không giải được. Không ghi khóa, mật khẩu hay nội dung ra log. */
+    private Map<String, String> openSealed(SharedPreferences preferences, Map<String, String> data) {
+        if (!"1".equals(data.get("v"))) return null;
+        return PushSeal.open(preferences.getString("password", ""), preferences.getString("extension", ""),
+                data.get("box"));
+    }
+
+    /** Xử lý data message đã có nội dung rõ, dù đến trực tiếp hay sau khi giải niêm phong. */
+    private void handle(Map<String, String> data, long sentTime, SharedPreferences preferences) {
+        String extension = preferences.getString("extension", "");
+        String call = data.get("call");
+        String event = data.get("event");
         if ("busy_missed".equals(event)) {
-            if (extension.equals(message.getData().get("extension"))) receiveMissedCall(message);
+            if (extension.equals(data.get("extension"))) receiveMissedCall(data, sentTime);
             return;
         }
         if ("chat_message".equals(event)) {
-            if (extension.equals(message.getData().get("extension"))) receiveChat(message);
+            if (extension.equals(data.get("extension"))) receiveChat(data, sentTime);
             return;
         }
         if ("cancel_call".equals(event)
-                && extension.equals(message.getData().get("extension"))
+                && extension.equals(data.get("extension"))
                 && call != null && call.matches("[a-f0-9]{32}")) {
             Log.i("CallGiaDinh", "PUSH_CANCEL_RECEIVED call=" + call);
             CallAlerts.markCancelled(this, call);
@@ -33,29 +59,26 @@ public class WakeService extends FirebaseMessagingService {
                     .putLong("push_time", System.currentTimeMillis()).apply();
             return;
         }
-        if ("incoming_call".equals(event) && extension.equals(message.getData().get("extension"))
+        if ("incoming_call".equals(event) && extension.equals(data.get("extension"))
                 && call != null && call.matches("[a-f0-9]{32}")) {
-            long sentAt = message.getSentTime();
-            Log.i("CallGiaDinh", "PUSH_RECEIVED call=" + call + " sentMs=" + sentAt
+            Log.i("CallGiaDinh", "PUSH_RECEIVED call=" + call + " sentMs=" + sentTime
                     + " receivedMs=" + System.currentTimeMillis());
         }
         String result;
-        if (!"incoming_call".equals(message.getData().get("event"))
-                || !extension.equals(message.getData().get("extension"))
+        if (!"incoming_call".equals(data.get("event"))
+                || !extension.equals(data.get("extension"))
                 || call == null || !call.matches("[a-f0-9]{32}")) {
             result = "Gói tin nhận được nhưng máy lẻ hoặc loại cuộc gọi không khớp.";
         } else if (CallAlerts.wasCancelled(this, call)) {
             result = "Tổng đài đã hủy cuộc gọi này.";
-        } else if (message.getSentTime() + CallAlerts.WINDOW_MS <= System.currentTimeMillis()) {
+        } else if (sentTime + CallAlerts.WINDOW_MS <= System.currentTimeMillis()) {
             result = "Gói tin đã hết hạn. Kiểm tra giờ tự động trên điện thoại.";
         } else if (!getSystemService(android.app.NotificationManager.class).areNotificationsEnabled()) {
             result = "Đã nhận Push nhưng quyền thông báo đang tắt.";
         } else {
             try {
-                CallAlerts.show(this, call, message.getSentTime() + CallAlerts.WINDOW_MS,
-                        message.getData().get("caller"));
-                ActiveCallService.prewarm(this, call, message.getSentTime() + CallAlerts.WINDOW_MS,
-                        message.getData().get("caller"));
+                CallAlerts.show(this, call, sentTime + CallAlerts.WINDOW_MS, data.get("caller"));
+                ActiveCallService.prewarm(this, call, sentTime + CallAlerts.WINDOW_MS, data.get("caller"));
                 result = "Đã nhận Push và yêu cầu Android hiển thị thông báo.";
             } catch (RuntimeException error) {
                 result = "Đã nhận Push. Android từ chối thông báo: " + error.getClass().getSimpleName();
@@ -64,13 +87,14 @@ public class WakeService extends FirebaseMessagingService {
         preferences.edit().putString("push_status", result)
                 .putLong("push_time", System.currentTimeMillis()).apply();
     }
-    private void receiveMissedCall(RemoteMessage message) {
-        String id = message.getData().get("id");
-        String sender = message.getData().get("sender");
+
+    private void receiveMissedCall(Map<String, String> data, long sentTime) {
+        String id = data.get("id");
+        String sender = data.get("sender");
         if (id == null || !id.matches("[a-f0-9]{32}")
                 || sender == null || !sender.matches("[1-9][0-9]{2,5}")) return;
         try (PhoneBook book = new PhoneBook(this)) {
-            if (!book.logMissed(id, sender, message.getSentTime())) return;
+            if (!book.logMissed(id, sender, sentTime)) return;
         }
         android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
         if (!manager.areNotificationsEnabled()) return;
@@ -93,17 +117,17 @@ public class WakeService extends FirebaseMessagingService {
                 .setContentIntent(click).setAutoCancel(true).build());
     }
 
-    private void receiveChat(RemoteMessage message) {
-        String sender = message.getData().get("sender");
-        String body = message.getData().get("body");
-        String id = message.getData().get("id");
+    private void receiveChat(Map<String, String> data, long sentTime) {
+        String sender = data.get("sender");
+        String body = data.get("body");
+        String id = data.get("id");
         if (sender == null || !sender.matches("[1-9][0-9]{2,5}") || body == null
                 || body.isEmpty() || body.length() > 1000 || id == null || !id.matches("[a-f0-9]{32}")) return;
         long started = android.os.SystemClock.elapsedRealtime();
         try (PhoneBook book = new PhoneBook(this)) {
             if (!book.saveMessage(id, sender, true, body)) return;
         }
-        String traceId = message.getData().get("trace_id");
+        String traceId = data.get("trace_id");
         if (traceId == null || !traceId.matches("[a-f0-9]{32}")) traceId = id;
         Log.i("CallGiaDinh", "CHAT id=" + traceId + " phase=received_local_store elapsed_ms="
                 + (android.os.SystemClock.elapsedRealtime() - started));

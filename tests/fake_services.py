@@ -36,6 +36,10 @@ class Directory(Handler):
                          "managed": token is not None, "updated_at": 1 if token else None})
 
     def do_POST(self):
+        if self.path == "/internal/v1/pair":
+            # Ghép đôi không có Bearer: danh bạ chỉ nhận đúng mã đã cấu hình.
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            return self.reply(204 if body.get("secret") == SECRET else 409)
         self.reply(204 if self.authorized(SECRET) else 401)
 
 

@@ -56,6 +56,64 @@
         android:textSize="18sp"
         android:visibility="gone" />
 
+    <!-- Lần mở đầu, chưa có tài khoản: quét mã QR thiết lập nổi bật, nhập tay là lựa chọn phụ. -->
+    <LinearLayout
+        android:id="@+id/family_setup"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="Chưa có tài khoản máy lẻ"
+            android:textColor="@color/app_on_surface"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center"
+            android:text="Trên máy chủ, mở trang quản trị danh bạ và quét mã QR của thành viên."
+            android:textColor="@color/app_on_surface_variant"
+            android:textSize="15sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/family_setup_qr"
+            style="@style/Widget.Material3.Button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:minHeight="64dp"
+            android:text="Quét mã QR thiết lập"
+            android:textSize="20sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/family_setup_manual"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:text="Nhập tay trong Tài khoản"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/family_setup_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:textColor="@color/app_on_surface_variant"
+            android:textSize="15sp" />
+    </LinearLayout>
+
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/family_cards"
         android:layout_width="match_parent"

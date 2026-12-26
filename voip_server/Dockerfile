@@ -69,7 +69,7 @@ RUN set -eu; \
 
 FROM ${BUILD_FROM}
 ENV TZ=Asia/Ho_Chi_Minh
-RUN apk add --no-cache asterisk asterisk-srtp asterisk-opus python3 py3-google-auth py3-requests tzdata \
+RUN apk add --no-cache asterisk asterisk-srtp asterisk-opus python3 py3-google-auth py3-requests py3-cryptography tzdata \
     && ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime
 COPY --from=opus /src/res_format_attr_opus.so /src/codec_opus_open_source.so /usr/lib/asterisk/modules/
 COPY --from=rtp /src/res_rtp_asterisk.so /usr/lib/asterisk/modules/res_rtp_asterisk.so
@@ -84,7 +84,7 @@ RUN test -f /usr/lib/asterisk/modules/chan_pjsip.so \
     && test -f /usr/lib/asterisk/modules/cdr_sqlite3_custom.so \
     && python3 -c "import sqlite3"
 HEALTHCHECK --interval=30s --timeout=5s CMD asterisk -C /run/voip-server/asterisk.conf -rx "core waitfullybooted" || exit 1
-COPY run.py targets.py services.py admin.py /
+COPY run.py targets.py services.py admin.py autoconf.py tls.py /
 COPY --chmod=755 push.py /push.py
 # /push.py chạy trực tiếp bằng shebang: bản sao chép từ Windows (CRLF) sẽ làm AGI hỏng.
 RUN sed -i 's/\r$//' /push.py

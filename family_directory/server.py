@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import io
@@ -14,8 +15,10 @@ from pathlib import Path
 from threading import Lock, Thread
 from urllib.parse import urlsplit
 
+import qrcode
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request
 from PIL import Image, ImageOps
+from qrcode.constants import ERROR_CORRECT_M
 
 NUMBER = re.compile(r"[1-9][0-9]{2,5}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -23,24 +26,41 @@ Image.MAX_IMAGE_PIXELS = 20_000_000
 
 PUSH_TOKEN = re.compile(r"[A-Za-z0-9_:-]{20,4096}")
 TOKEN_HASH = re.compile(r"[0-9a-fA-F]{64}")
+PAIR_SECRET = re.compile(r"[A-Za-z0-9_-]{43}")  # 32 byte base64url không đệm
+#: Chỉ gốc https://tên-miền[:cổng], không có đường dẫn: ứng dụng Android chỉ nhận gốc như vậy.
+PUBLIC_URL = re.compile(r"https://[A-Za-z0-9.-]{1,253}(?::([0-9]{1,5}))?")
 DEFAULT_VOIP_URL = "http://172.30.32.1:8200"
+PAIR_SOURCE = "172.30.32.1"  # tổng đài chạy mạng host; chỉ nhận /pair từ địa chỉ này
+PAIR_PATH = "/internal/v1/pair"
+DEFAULT_GROUP = "Gia đình"  # tạo sẵn khi cơ sở dữ liệu mới tinh
 MIN_SECRET_LENGTH = 32
 MAX_API_BODY = 8 * 1024
 RATE_LIMIT, RATE_WINDOW = 10, 60  # số lần / giây cho mỗi máy lẻ
 REGISTRATION_CACHE = 5  # giây
 REGISTRATION_TIMEOUT = 1  # giây
 REGISTRATION_MAX_BYTES = 256 * 1024
+VOIP_TIMEOUT = 3  # giây; gọi tổng đài khi quản trị viên thao tác, không phải đường nóng
+VOIP_MAX_BYTES = 64 * 1024
 FOREGROUND_WINDOW = 75 * 1000  # mili giây
 PUSH_WINDOW = 45 * 60 * 1000  # mili giây
 PRESENCE_MAX_AGE = 15  # giây; bộ nhớ đệm trạng thái tổng đài vẫn là REGISTRATION_CACHE
 AVATAR_SIZE = 160  # cạnh tối đa (điểm ảnh)
 AVATAR_QUALITY = 75
 AVATAR_CACHE = "private, max-age=31536000, immutable"
+QR_QUIET_ZONE = 4  # số ô trắng bao quanh theo tiêu chuẩn
+NOTICES = {
+    "saved": "Đã lưu.",
+    "ext_created": "Đã lưu và tạo máy lẻ trong tổng đài.",
+    "ext_failed": "Đã lưu hồ sơ nhưng chưa tạo được máy lẻ trong tổng đài (tổng đài không trả lời hoặc từ chối). Thử lại sau hoặc tạo máy trong add-on VoIP Server.",
+    "ext_unpaired": "Đã lưu hồ sơ. Chưa ghép với tổng đài nên chưa tạo máy lẻ; tổng đài sẽ tự ghép khi chạy.",
+    "unpaired": "Đã bỏ ghép với tổng đài. Tổng đài sẽ thử ghép lại theo chu kỳ của nó.",
+}
 ERRORS = {
     400: ("invalid_request", "Yêu cầu không hợp lệ."),
     401: ("invalid_token", "Mã không hợp lệ."),
-    403: ("wrong_extension", "Mã không thuộc máy lẻ này."),
+    403: ("forbidden", "Không được phép."),
     404: ("not_found", "Không tìm thấy."),
+    409: ("conflict", "Đã ghép với mã khác."),
     413: ("too_large", "Yêu cầu quá lớn."),
     429: ("rate_limited", "Thử lại sau ít phút."),
 }
@@ -66,6 +86,18 @@ def usable_secret(value):
     return value if isinstance(value, str) and len(value) >= MIN_SECRET_LENGTH and value.strip() else ""
 
 
+def usable_public_url(value):
+    """Chỉ nhận gốc https://tên-miền[:cổng] (dấu / cuối được cắt); đường dẫn hoặc cổng ngoài 1-65535 thì trả về chuỗi rỗng, không ném lỗi."""
+    value = value.strip().rstrip("/") if isinstance(value, str) else ""
+    match = PUBLIC_URL.fullmatch(value)
+    if not match:
+        return ""
+    port = match.group(1)
+    if port is not None and not 1 <= int(port) <= 65535:
+        return ""
+    return value
+
+
 def json_body():
     try:
         body = json.loads(request.get_data())
@@ -88,24 +120,87 @@ def database(data):
         connection.close()
 
 
+def effective_secret(data, manual):
+    """Mã nội bộ đang có hiệu lực: mã nhập tay được ưu tiên; không có thì dùng mã đã ghép trong /data.
+
+    Đọc lại từ cơ sở dữ liệu mỗi lần nên ghép hoặc bỏ ghép có hiệu lực ngay, không cần khởi động lại.
+    """
+    if manual.strip():
+        return usable_secret(manual)
+    with database(data) as connection:
+        row = connection.execute("SELECT secret FROM pairing WHERE id = 1").fetchone()
+    return row["secret"] if row else ""
+
+
+def pairing_state(data, manual):
+    """'manual' khi nhập tay, 'paired' khi đã ghép, 'unpaired' khi chưa."""
+    if manual.strip():
+        return "manual"
+    with database(data) as connection:
+        row = connection.execute("SELECT 1 FROM pairing WHERE id = 1").fetchone()
+    return "paired" if row else "unpaired"
+
+
+def pair_secret(data, manual, secret):
+    """Ghép một lần, nguyên tử trong một giao dịch. Trả 204 khi chưa ghép hoặc trùng mã; 409 khi khác mã."""
+    with database(data) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT secret FROM pairing WHERE id = 1").fetchone()
+        if manual.strip():
+            expected = usable_secret(manual)
+            if not expected or not hmac.compare_digest(expected.encode(), secret.encode()):
+                return 409
+            connection.execute("""INSERT INTO pairing (id, secret) VALUES (1, ?)
+                                  ON CONFLICT(id) DO UPDATE SET secret = excluded.secret""", (secret,))
+            return 204
+        if row is None:
+            connection.execute("INSERT INTO pairing (id, secret) VALUES (1, ?)", (secret,))
+            return 204
+        return 204 if hmac.compare_digest(row["secret"].encode(), secret.encode()) else 409
+
+
+def voip_request(url, secret, method, path, payload=None):
+    """Gọi API nội bộ của tổng đài. Không theo chuyển hướng, không dùng proxy nên mã không đi nơi khác.
+
+    Trả (mã HTTP, thân tối đa VOIP_MAX_BYTES). Lỗi kết nối ném OSError/HTTPException/ValueError.
+    """
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("voip_url")
+    connector = HTTPSConnection if parts.scheme == "https" else HTTPConnection
+    connection = connector(parts.hostname, parts.port, timeout=VOIP_TIMEOUT)
+    headers = {"Authorization": b"Bearer " + secret.encode()}
+    body = None
+    if payload is not None:
+        body = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    try:
+        connection.request(method, parts.path.rstrip("/") + path, body=body, headers=headers)
+        response = connection.getresponse()
+        return response.status, response.read(VOIP_MAX_BYTES)
+    finally:
+        connection.close()
+
+
 class Registrations:
     """Trạng thái đăng ký lấy từ tổng đài, nhớ tạm cả khi thành công lẫn thất bại."""
 
-    def __init__(self, url, secret):
-        self.url, self.secret = url, secret
+    def __init__(self, url, data, manual):
+        self.url, self.data, self.manual = url, data, manual
         self.lock = Lock()
         self.fetched = None
         self.value = None
         self.failing = False
 
     def get(self):
-        """Trả về {số: (đang đăng ký, device_state)} hoặc None nếu không lấy được."""
-        if not self.secret:
-            return None
+        """Trả về {số: (đang đăng ký, device_state)} hoặc None nếu không lấy được hoặc chưa ghép."""
         with self.lock:
+            secret = effective_secret(self.data, self.manual)
+            if not secret:
+                return None
             if self.fetched is None or time.monotonic() - self.fetched >= REGISTRATION_CACHE:
                 try:
-                    self.value = self.fetch()
+                    self.value = self.fetch(secret)
                     self.failing = False
                 except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
                     self.value = None
@@ -116,17 +211,16 @@ class Registrations:
                 self.fetched = time.monotonic()
             return self.value
 
-    def fetch(self):
+    def fetch(self, secret):
         parts = urlsplit(self.url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ValueError("voip_url")
         connector = HTTPSConnection if parts.scheme == "https" else HTTPConnection
         deadline = time.monotonic() + REGISTRATION_TIMEOUT
-        # http.client không theo chuyển hướng và không dùng proxy, nên mã không bị gửi đi nơi khác.
         connection = connector(parts.hostname, parts.port, timeout=REGISTRATION_TIMEOUT)
         try:
             connection.request("GET", parts.path.rstrip("/") + "/internal/v1/registrations",
-                               headers={"Authorization": b"Bearer " + self.secret.encode()})
+                               headers={"Authorization": b"Bearer " + secret.encode()})
             response = connection.getresponse()
             if response.status != 200:
                 raise ValueError("status")
@@ -160,13 +254,66 @@ def presence_status(registration, device, now):
     return "offline"
 
 
-def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEFAULT_VOIP_URL):
+def ensure_extension_result(status):
+    return {201: "ext_created", 200: "saved"}.get(status, "ext_failed")
+
+
+def read_provisioning(body):
+    """Kiểm tra JSON provisioning của tổng đài (mục 4 hợp đồng). Ném ValueError nếu sai."""
+    info = json.loads(body)
+    if not isinstance(info, dict) or info.get("version") != 1:
+        raise ValueError("provisioning")
+    host, tls, password, lan_ip = info.get("host"), info.get("tls"), info.get("password"), info.get("lan_ip")
+    if not (isinstance(host, str) and host and isinstance(tls, bool)
+            and isinstance(password, str) and password and (lan_ip is None or isinstance(lan_ip, str))):
+        raise ValueError("provisioning")
+    return {"host": host, "tls": tls, "password": password, "lan_ip": lan_ip}
+
+
+def qr_payload(number, token, info, public):
+    """Nội dung QR (mục 5): callgiadinh: + base64url không đệm của JSON."""
+    directory = public or "http://%s:8100" % info["lan_ip"]
+    body = {"v": 1, "host": info["host"], "tls": info["tls"], "ext": number,
+            "pw": info["password"], "dir": directory, "code": token}
+    raw = json.dumps(body, separators=(",", ":")).encode()
+    return "callgiadinh:" + base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def qr_svg(text):
+    """SVG nội tuyến: nền trắng, vùng lặng đủ rộng, mỗi ô đen là một hình vuông 1x1."""
+    code = qrcode.QRCode(error_correction=ERROR_CORRECT_M, border=0)
+    code.add_data(text)
+    code.make(fit=True)
+    matrix = code.get_matrix()
+    size = len(matrix) + 2 * QR_QUIET_ZONE
+    commands = []
+    for y, row in enumerate(matrix):
+        x = 0
+        while x < len(row):
+            if not row[x]:
+                x += 1
+                continue
+            start = x
+            while x < len(row) and row[x]:
+                x += 1
+            commands.append("M%d %dh%dv1h-%dz" % (start + QR_QUIET_ZONE, y + QR_QUIET_ZONE, x - start, x - start))
+    path = "".join(commands)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" role="img" '
+            'aria-label="Mã QR thiết lập"><rect width="%d" height="%d" fill="#fff"/>'
+            '<path fill="#000" d="%s"/></svg>') % (size, size, size, size, path)
+
+
+def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEFAULT_VOIP_URL, public_url=""):
     admin = Flask("directory_admin", template_folder=str(Path(__file__).parent / "templates"))
     api = Flask("directory_api")
     admin.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
     api.config["MAX_CONTENT_LENGTH"] = MAX_API_BODY
     csrf = secrets.token_urlsafe(32)
-    registrations = Registrations(voip_url or DEFAULT_VOIP_URL, usable_secret(internal_secret))
+    manual = internal_secret or ""
+    voip_url = voip_url or DEFAULT_VOIP_URL
+    public = usable_public_url(public_url)
+    public_invalid = isinstance(public_url, str) and bool(public_url.strip()) and not public
+    registrations = Registrations(voip_url, data, manual)
     attempts = {}
     attempts_lock = Lock()
 
@@ -175,6 +322,9 @@ def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEF
 
     with db() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        # Đọc trước khi tạo bảng: cơ sở dữ liệu mới tinh thì chưa có bảng contacts.
+        fresh = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contacts'").fetchone() is None
         legacy = any(column["name"] == "team" for column in connection.execute("PRAGMA table_info(contacts)"))
         if legacy:
             connection.execute("ALTER TABLE contacts RENAME TO legacy_contacts")
@@ -186,6 +336,8 @@ def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEF
             id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE
         )""")
         connection.execute("INSERT OR IGNORE INTO groups (id,name) VALUES (1,'Admin')")
+        if fresh:
+            connection.execute("INSERT OR IGNORE INTO groups (name) VALUES (?)", (DEFAULT_GROUP,))
         connection.execute("""CREATE TABLE IF NOT EXISTS membership (
             number TEXT REFERENCES contacts(number) ON DELETE CASCADE,
             group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE,
@@ -207,6 +359,10 @@ def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEF
             number TEXT PRIMARY KEY REFERENCES contacts(number) ON DELETE CASCADE,
             push_token TEXT UNIQUE, app_version TEXT, version_code INTEGER, updated_at INTEGER,
             app_state TEXT, last_seen INTEGER
+        )""")
+        # Mã ghép với tổng đài: một dòng duy nhất, nằm trong /data.
+        connection.execute("""CREATE TABLE IF NOT EXISTS pairing (
+            id INTEGER PRIMARY KEY CHECK (id = 1), secret TEXT NOT NULL
         )""")
         shrink_photos(connection)
 
@@ -347,63 +503,127 @@ def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEF
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
+    def ensure_extension(number):
+        """Tạo máy lẻ trong tổng đài cho hồ sơ mới. Trả về mã thông báo (xem NOTICES)."""
+        secret = effective_secret(data, manual)
+        if not secret:
+            return "ext_unpaired"
+        try:
+            status, _ = voip_request(voip_url, secret, "POST", "/internal/v1/extensions", {"number": number})
+        except (OSError, HTTPException, ValueError) as error:
+            logging.warning("Không tạo được máy lẻ trong tổng đài (%s).", type(error).__name__)
+            return "ext_failed"
+        if status not in (200, 201):
+            logging.warning("Tổng đài trả mã %d khi tạo máy lẻ.", status)
+        return ensure_extension_result(status)
+
+    def qr_page(number):
+        """Tạo QR thiết lập cho một máy lẻ. Chỉ gọi khi quản trị viên bấm; không ghi log nội dung."""
+        if not NUMBER.fullmatch(number):
+            abort(400, "Số máy lẻ không hợp lệ.")
+        with db() as connection:
+            row = connection.execute("SELECT name, token FROM contacts WHERE number=?", (number,)).fetchone()
+        if not row:
+            abort(404)
+
+        def failed(message):
+            return render_template("qr.html", name=row["name"], number=number, svg="", error=message)
+
+        secret = effective_secret(data, manual)
+        if not secret:
+            return failed("Chưa ghép với tổng đài nên chưa có mã thiết lập. Kiểm tra add-on VoIP Server đang chạy.")
+        try:
+            status, body = voip_request(voip_url, secret, "GET", "/internal/v1/provisioning/" + number)
+        except (OSError, HTTPException, ValueError) as error:
+            logging.warning("Không lấy được thông tin máy lẻ từ tổng đài (%s).", type(error).__name__)
+            return failed("Không kết nối được tổng đài. Thử lại sau.")
+        if status == 404:
+            return failed("Máy %s chưa có trong tổng đài." % number)
+        if status != 200:
+            logging.warning("Tổng đài trả mã %d khi lấy thông tin máy lẻ.", status)
+            return failed("Tổng đài từ chối yêu cầu lấy thông tin máy lẻ.")
+        try:
+            info = read_provisioning(body)
+        except ValueError:
+            return failed("Phản hồi của tổng đài không đúng định dạng.")
+        if info["tls"] and not public:
+            return failed("Tổng đài đang bật chế độ Internet (TLS) nhưng chưa đặt public_url (https://...). "
+                          "Đặt tùy chọn public_url rồi khởi động lại add-on.")
+        if not public and not info["lan_ip"]:
+            return failed("Tổng đài chưa xác định được địa chỉ LAN.")
+        svg = qr_svg(qr_payload(number, row["token"], info, public))
+        return render_template("qr.html", name=row["name"], number=number, svg=svg, error="")
+
+    def manage_post():
+        action = request.form.get("action")
+        if action == "unpair":
+            with db() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.execute("DELETE FROM pairing WHERE id = 1")
+            return redirect("./?notice=unpaired", code=303)
+        if action == "qr":
+            return qr_page(request.form.get("number", "").strip())
+        with db() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if action == "group_add":
+                name = request.form.get("group_name", "").strip()
+                if not 1 <= len(name) <= 60:
+                    abort(400, "Tên nhóm phải có từ 1 đến 60 ký tự.")
+                if connection.execute("SELECT COUNT(*) FROM groups").fetchone()[0] >= 100:
+                    abort(400, "Đã đủ 100 nhóm.")
+                try:
+                    connection.execute("INSERT INTO groups (name) VALUES (?)", (name,))
+                except sqlite3.IntegrityError:
+                    abort(409, "Tên nhóm đã tồn tại.")
+                return redirect("./", code=303)
+            number = request.form.get("number", "").strip()
+            if not NUMBER.fullmatch(number):
+                abort(400, "Số máy lẻ phải có từ 3 đến 6 chữ số.")
+            existing = connection.execute("SELECT * FROM contacts WHERE number=?", (number,)).fetchone()
+            if action == "rotate":
+                connection.execute("UPDATE contacts SET token=? WHERE number=?",
+                                   (secrets.token_urlsafe(32), number))
+                # Máy cũ mất quyền thì cũng không được nhận cuộc gọi đánh thức nữa.
+                connection.execute("""UPDATE devices SET push_token=NULL,app_state=NULL,last_seen=NULL
+                                      WHERE number=?""", (number,))
+                return redirect("./", code=303)
+            if action == "delete":
+                connection.execute("DELETE FROM contacts WHERE number=?", (number,))
+                return redirect("./", code=303)
+            name = request.form.get("name", "").strip()
+            group_ids = set(request.form.getlist("groups"))
+            known = {str(row["id"]) for row in connection.execute("SELECT id FROM groups")}
+            if action != "save" or not 1 <= len(name) <= 100 or not group_ids or not group_ids <= known:
+                abort(400, "Kiểm tra tên hiển thị và chọn ít nhất một nhóm.")
+            if not existing and connection.execute("SELECT COUNT(*) FROM contacts").fetchone()[0] >= 200:
+                abort(400, "Danh bạ đã đủ 200 thành viên.")
+            upload = request.files.get("avatar")
+            photo = existing["avatar"] if existing else None
+            if upload and upload.filename:
+                try:
+                    photo = prepare_photo(upload.stream)
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    abort(400, "Không đọc được ảnh hoặc ảnh quá lớn.")
+            elif request.form.get("clear") == "yes":
+                photo = None
+            digest = hashlib.sha256(photo).hexdigest() if photo else ""
+            connection.execute("""
+                INSERT INTO contacts (number,name,digest,avatar,token)
+                VALUES (?,?,?,?,?) ON CONFLICT(number) DO UPDATE SET
+                name=excluded.name,digest=excluded.digest,avatar=excluded.avatar
+            """, (number, name, digest, photo, secrets.token_urlsafe(32)))
+            connection.execute("DELETE FROM membership WHERE number=?", (number,))
+            connection.executemany("INSERT INTO membership VALUES (?,?)",
+                                   [(number, group_id) for group_id in group_ids])
+        # Gọi tổng đài sau khi đã lưu, không giữ khóa ghi trong lúc chờ mạng.
+        notice = ensure_extension(number) if existing is None else "saved"
+        return redirect("./?notice=" + notice, code=303)
+
     @admin.route("/", methods=["GET", "POST"])
     def manage():
+        if request.method == "POST":
+            return manage_post()
         with db() as connection:
-            if request.method == "POST":
-                connection.execute("BEGIN IMMEDIATE")
-                action = request.form.get("action")
-                if action == "group_add":
-                    name = request.form.get("group_name", "").strip()
-                    if not 1 <= len(name) <= 60:
-                        abort(400, "Tên nhóm phải có từ 1 đến 60 ký tự.")
-                    if connection.execute("SELECT COUNT(*) FROM groups").fetchone()[0] >= 100:
-                        abort(400, "Đã đủ 100 nhóm.")
-                    try:
-                        connection.execute("INSERT INTO groups (name) VALUES (?)", (name,))
-                    except sqlite3.IntegrityError:
-                        abort(409, "Tên nhóm đã tồn tại.")
-                    return redirect("./", code=303)
-                number = request.form.get("number", "").strip()
-                if not NUMBER.fullmatch(number):
-                    abort(400, "Số máy lẻ phải có từ 3 đến 6 chữ số.")
-                existing = connection.execute("SELECT * FROM contacts WHERE number=?", (number,)).fetchone()
-                if action == "rotate":
-                    connection.execute("UPDATE contacts SET token=? WHERE number=?",
-                                       (secrets.token_urlsafe(32), number))
-                    # Máy cũ mất quyền thì cũng không được nhận cuộc gọi đánh thức nữa.
-                    connection.execute("""UPDATE devices SET push_token=NULL,app_state=NULL,last_seen=NULL
-                                          WHERE number=?""", (number,))
-                    return redirect("./", code=303)
-                if action == "delete":
-                    connection.execute("DELETE FROM contacts WHERE number=?", (number,))
-                    return redirect("./", code=303)
-                name = request.form.get("name", "").strip()
-                group_ids = set(request.form.getlist("groups"))
-                known = {str(row["id"]) for row in connection.execute("SELECT id FROM groups")}
-                if action != "save" or not 1 <= len(name) <= 100 or not group_ids or not group_ids <= known:
-                    abort(400, "Kiểm tra tên hiển thị và chọn ít nhất một nhóm.")
-                if not existing and connection.execute("SELECT COUNT(*) FROM contacts").fetchone()[0] >= 200:
-                    abort(400, "Danh bạ đã đủ 200 thành viên.")
-                upload = request.files.get("avatar")
-                photo = existing["avatar"] if existing else None
-                if upload and upload.filename:
-                    try:
-                        photo = prepare_photo(upload.stream)
-                    except (OSError, ValueError, Image.DecompressionBombError):
-                        abort(400, "Không đọc được ảnh hoặc ảnh quá lớn.")
-                elif request.form.get("clear") == "yes":
-                    photo = None
-                digest = hashlib.sha256(photo).hexdigest() if photo else ""
-                connection.execute("""
-                    INSERT INTO contacts (number,name,digest,avatar,token)
-                    VALUES (?,?,?,?,?) ON CONFLICT(number) DO UPDATE SET
-                    name=excluded.name,digest=excluded.digest,avatar=excluded.avatar
-                """, (number, name, digest, photo, secrets.token_urlsafe(32)))
-                connection.execute("DELETE FROM membership WHERE number=?", (number,))
-                connection.executemany("INSERT INTO membership VALUES (?,?)",
-                                       [(number, group_id) for group_id in group_ids])
-                return redirect("./", code=303)
             rows = connection.execute("""
                 SELECT contacts.number,name,digest,token,push_token IS NOT NULL AS push
                 FROM contacts LEFT JOIN devices ON devices.number = contacts.number
@@ -412,7 +632,12 @@ def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEF
             memberships = {}
             for row in connection.execute("SELECT number,group_id FROM membership"):
                 memberships.setdefault(row["number"], set()).add(row["group_id"])
-        return render_template("index.html", contacts=rows, groups=groups, memberships=memberships, csrf=csrf)
+            defaults = [row["id"] for row in connection.execute(
+                "SELECT id FROM groups WHERE name = ?", (DEFAULT_GROUP,))]
+        return render_template("index.html", contacts=rows, groups=groups, memberships=memberships,
+                               csrf=csrf, default_ids=defaults, pairing=pairing_state(data, manual),
+                               notice=NOTICES.get(request.args.get("notice"), ""),
+                               public_invalid=public_invalid, suggest="" if rows else "101")
 
     def photo_response(digest):
         if not DIGEST.fullmatch(digest):
@@ -451,22 +676,22 @@ def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEF
     return admin, api
 
 
-def create_internal_app(data, internal_secret):
-    """API nội bộ (8101) cho tổng đài. Trả về None khi chưa cấu hình mã nội bộ.
+def create_internal_app(data, internal_secret=""):
+    """API nội bộ (8101) cho tổng đài. Luôn được tạo; khi chưa có mã thì mọi đường trừ /pair trả 401.
 
     Gọi sau create_apps() vì create_apps() tạo và nâng cấp cơ sở dữ liệu.
     """
-    secret = usable_secret(internal_secret)
-    if not secret:
-        return None
+    manual = internal_secret or ""
     internal = Flask("directory_internal")
     internal.config["MAX_CONTENT_LENGTH"] = MAX_API_BODY
-    expected = b"Bearer " + secret.encode()
 
     @internal.before_request
     def authenticate():
+        if request.method == "POST" and request.path == PAIR_PATH:
+            return None  # /pair không dùng Bearer; kiểm tra địa chỉ nguồn trong handler
+        expected = effective_secret(data, manual)
         received = request.headers.get("Authorization", "").encode("latin-1", "replace")
-        if not hmac.compare_digest(received, expected):
+        if not expected or not hmac.compare_digest(received, b"Bearer " + expected.encode()):
             return error_response(401)
 
     @internal.after_request
@@ -478,6 +703,19 @@ def create_internal_app(data, internal_secret):
     @internal.errorhandler(404)
     def missing(_):
         return error_response(404)
+
+    @internal.post(PAIR_PATH)
+    def pair():
+        # remote_addr là địa chỉ socket thật; waitress không tin X-Forwarded-For khi không có proxy tin cậy.
+        if request.remote_addr != PAIR_SOURCE:
+            return error_response(403)
+        secret = json_body().get("secret")
+        if not isinstance(secret, str) or not 1 <= len(secret) <= 256:
+            fail(400)
+        # Khi nhập tay, mã phải trùng đúng chuỗi nhập tay (có thể dài hơn 43 ký tự) nên không kiểm định dạng.
+        if not manual.strip() and not PAIR_SECRET.fullmatch(secret):
+            fail(400)
+        return Response(status=pair_secret(data, manual, secret))
 
     @internal.get("/internal/v1/push-targets/<number>")
     def push_target(number):
@@ -553,14 +791,17 @@ if __name__ == "__main__":
     data = Path("/data")
     options = load_options(data)
     secret = options.get("internal_secret") or ""
-    admin, api = create_apps(data, internal_secret=secret, voip_url=options.get("voip_url") or DEFAULT_VOIP_URL)
+    if not isinstance(secret, str):
+        secret = ""
+    if secret.strip() and not usable_secret(secret):
+        logging.warning("internal_secret ngắn hơn %s ký tự nên dùng mã nhập tay bị tắt.", MIN_SECRET_LENGTH)
+    admin, api = create_apps(data, internal_secret=secret,
+                             voip_url=options.get("voip_url") or DEFAULT_VOIP_URL,
+                             public_url=options.get("public_url") or "")
     internal = create_internal_app(data, secret)
-    if internal:
-        # 8101 không khai báo trong "ports" nên chỉ mạng nội bộ của Supervisor gọi được.
-        Thread(target=serve, args=(internal,), kwargs={"port": 8101, "threads": 1,
-               "max_request_body_size": 2 * MAX_API_BODY}, daemon=True).start()
-    elif secret:
-        logging.warning("internal_secret ngắn hơn %s ký tự nên liên thông bị tắt.", MIN_SECRET_LENGTH)
+    # 8101 không khai báo trong "ports" nên chỉ mạng nội bộ của Supervisor gọi được.
+    Thread(target=serve, args=(internal,), kwargs={"port": 8101, "threads": 1,
+           "max_request_body_size": 2 * MAX_API_BODY}, daemon=True).start()
     Thread(target=serve, args=(admin,), kwargs={"port": 8099, "threads": 2,
            "max_request_body_size": 5 * 1024 * 1024}, daemon=True).start()
     serve(api, port=8100, threads=2, max_request_body_size=2 * MAX_API_BODY)

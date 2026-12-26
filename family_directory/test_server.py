@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import io
 import json
@@ -15,34 +16,59 @@ from threading import Thread
 from unittest import mock
 
 import server
+import zxingcpp  # bộ giải mã QR thật, dùng để giải mã ngược nội dung mã QR
 from PIL import Image
-from server import create_apps, create_internal_app
+from server import create_apps, create_internal_app, pair_secret
 from waitress.server import create_server
 
 SECRET = "noi-bo-" + "x" * 40
 INTERNAL = {"Authorization": "Bearer " + SECRET}
+PAIR_SECRET_VALUE = "A" * 43  # mã ghép hợp lệ về định dạng
+PAIR_PATH = "/internal/v1/pair"
+LAN_SOURCE = {"REMOTE_ADDR": "172.30.32.1"}  # địa chỉ tổng đài trong mạng host
 
 
 class FakeVoip:
-    """Tổng đài giả cho GET /internal/v1/registrations."""
+    """Tổng đài giả: GET /internal/v1/registrations, GET .../provisioning/<số>, POST /internal/v1/extensions."""
 
     def __init__(self):
         self.rows, self.body, self.status, self.delay, self.calls = [], None, 200, 0, []
+        self.provisioned = {}  # số máy -> JSON provisioning; không có thì 404
+        self.created, self.create_status = [], 201  # create_status 500 để giả lập tổng đài lỗi
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                fake.calls.append((self.path, self.headers.get("Authorization")))
-                time.sleep(fake.delay)
-                body = fake.body if fake.body is not None else json.dumps(
-                    {"version": 1, "generated_at": 1, "registrations": fake.rows}).encode()
+            def reply(self, status, body):
                 try:
-                    self.send_response(fake.status)
+                    self.send_response(status)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
                 except OSError:
                     pass
+
+            def do_GET(self):
+                fake.calls.append((self.path, self.headers.get("Authorization")))
+                time.sleep(fake.delay)
+                if self.path.startswith("/internal/v1/provisioning/"):
+                    number = self.path.rsplit("/", 1)[1]
+                    if number in fake.provisioned:
+                        return self.reply(200, json.dumps(fake.provisioned[number]).encode())
+                    return self.reply(404, b'{"error":{"code":"not_found"}}')
+                body = fake.body if fake.body is not None else json.dumps(
+                    {"version": 1, "generated_at": 1, "registrations": fake.rows}).encode()
+                self.reply(fake.status, body)
+
+            def do_POST(self):
+                fake.calls.append((self.path, self.headers.get("Authorization")))
+                length = int(self.headers.get("Content-Length") or 0)
+                number = json.loads(self.rfile.read(length) or b"{}").get("number")
+                if fake.create_status != 201:
+                    return self.reply(fake.create_status, b"{}")
+                if number in fake.created:
+                    return self.reply(200, b"{}")
+                fake.created.append(number)
+                self.reply(201, b"{}")
 
             def log_message(self, *args):
                 pass
@@ -187,8 +213,10 @@ class DeviceTest(unittest.TestCase):
         self.assertEqual(self.target("999").status_code, 404)
         self.assertEqual(self.target("999").json["error"]["code"], "not_found")
         self.assertEqual(self.internal.get("/v1/directory", headers=INTERNAL).status_code, 404)
+        # 8101 luôn mở; mã nhập tay quá ngắn thì không có mã hiệu lực nên mọi đường đều 401.
         for secret in ["", "x" * 31, " " * 40, None]:
-            self.assertIsNone(create_internal_app(self.folder, secret))
+            app = create_internal_app(self.folder, secret).test_client()
+            self.assertEqual(app.get("/internal/v1/push-targets/101", headers=INTERNAL).status_code, 401)
 
     def test_presence_order_windows_and_visibility(self):
         result = self.presence()
@@ -221,6 +249,7 @@ class DeviceTest(unittest.TestCase):
 
     def test_presence_cache_failures_and_disabled(self):
         self.voip.rows = [{"number": "102", "registered": True, "device_state": "idle"}]
+        self.voip.calls.clear()  # chỉ đếm lệnh gọi trạng thái đăng ký, không tính lệnh tạo máy lẻ lúc chuẩn bị
         for _ in range(3):
             self.assertNotIn("stale", self.api.get("/v1/presence", headers=self.headers("101")).json)
         self.assertEqual(len(self.voip.calls), 1)
@@ -247,7 +276,7 @@ class DeviceTest(unittest.TestCase):
         self.start(secret="")
         assert_stale()
         self.assertEqual(len(self.voip.calls), calls)
-        self.assertIsNone(self.internal)
+        self.assertEqual(self.target("101").status_code, 401)  # chưa ghép và không có mã nhập tay
         self.assertEqual(self.register("102").status_code, 200)
 
     def test_rotate_delete_and_admin_page(self):
@@ -351,6 +380,11 @@ class DeviceTest(unittest.TestCase):
         connection.close()
         self.assertTrue(set(before) <= set(after))
         self.assertTrue(any("CREATE TABLE devices" in line for line in after))
+        self.assertTrue(any("CREATE TABLE pairing" in line for line in after))
+        # Cơ sở dữ liệu cũ không phải mới tinh nên không được tự thêm nhóm "Gia đình".
+        connection = sqlite3.connect(folder / "directory.db")
+        self.assertEqual(connection.execute("SELECT name FROM groups").fetchall(), [("Admin",)])
+        connection.close()
 
 
 class DirectoryTest(unittest.TestCase):
@@ -521,6 +555,299 @@ class DirectoryTest(unittest.TestCase):
                         "Authorization": "Bearer " + char * 43, "X-Family-Extension": number,
                     })
                     self.assertEqual([row["number"] for row in response.json["contacts"]], expected)
+
+
+class PanelTest(unittest.TestCase):
+    """Nền chung: cơ sở dữ liệu mới, tổng đài giả, giao diện quản trị, API nội bộ 8101."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        self.voip = FakeVoip()
+        self.addCleanup(self.voip.close)
+
+    def start(self, manual="", public_url=""):
+        admin, api = create_apps(self.folder, ingress_ip="127.0.0.1", internal_secret=manual,
+                                 voip_url=self.voip.url, public_url=public_url)
+        self.admin, self.api = admin.test_client(), api.test_client()
+        self.internal = create_internal_app(self.folder, manual).test_client()
+
+    def page(self):
+        return self.admin.get("/").get_data(as_text=True)
+
+    def csrf(self):
+        return re.search(r'name="csrf" value="([^"]+)"', self.page())[1]
+
+    def write(self, **fields):
+        return self.admin.post("/", data=dict(csrf=self.csrf(), **fields))
+
+    def sql(self, statement, *values):
+        connection = sqlite3.connect(self.folder / "directory.db")
+        try:
+            with connection:
+                return connection.execute(statement, values).fetchall()
+        finally:
+            connection.close()
+
+    def pair(self, secret=PAIR_SECRET_VALUE, environ=LAN_SOURCE):
+        return self.internal.post(PAIR_PATH, json={"secret": secret}, environ_overrides=environ)
+
+    def get_target(self, secret, number="101"):
+        return self.internal.get("/internal/v1/push-targets/" + number,
+                                 headers={"Authorization": "Bearer " + secret}).status_code
+
+
+class PairingTest(PanelTest):
+    def setUp(self):
+        super().setUp()
+        self.start()
+        self.write(action="save", number="101", name="Máy 101", groups=["2"])
+
+    def test_unpaired_only_pair_route_is_open(self):
+        bad = {"Authorization": "Bearer " + SECRET}
+        for method, path in [("get", "/internal/v1/push-targets/101"), ("get", PAIR_PATH),
+                             ("post", "/internal/v1/push-targets/101/invalidate"),
+                             ("get", "/internal/v1/nothing"), ("post", "/internal/v1/nothing")]:
+            send = getattr(self.internal, method)
+            for headers in [{}, bad]:
+                self.assertEqual(send(path, headers=headers).status_code, 401, (method, path))
+        # /pair không dùng Bearer: sai địa chỉ nguồn thì 403, kể cả khi mạng nội bộ khác.
+        self.assertEqual(self.pair(environ={"REMOTE_ADDR": "192.168.1.4"}).status_code, 403)
+        self.assertEqual(self.pair(environ={"REMOTE_ADDR": "172.30.32.2"}).status_code, 403)
+
+    def test_pair_rules(self):
+        self.assertEqual(self.pair().status_code, 204)
+        self.assertEqual(self.pair().status_code, 204)  # trùng mã đã ghép
+        self.assertEqual(self.pair("B" * 43).status_code, 409)  # khác mã đã ghép
+        for body in [{"secret": "ngan"}, {"secret": "A" * 42 + "+"}, {"secret": "A" * 42 + "="},
+                     {"secret": 1}, {}]:
+            self.assertEqual(self.internal.post(PAIR_PATH, json=body, environ_overrides=LAN_SOURCE).status_code,
+                             400, body)
+        self.assertEqual(self.internal.post(PAIR_PATH, data=b"[", environ_overrides=LAN_SOURCE).status_code, 400)
+
+    def test_pairing_takes_effect_and_survives_restart(self):
+        self.pair()
+        self.assertEqual(self.get_target(PAIR_SECRET_VALUE), 200)
+        self.assertEqual(self.get_target(SECRET), 401)
+        restarted = create_internal_app(self.folder).test_client()  # khởi động lại add-on
+        self.assertEqual(restarted.get("/internal/v1/push-targets/101",
+                                       headers={"Authorization": "Bearer " + PAIR_SECRET_VALUE}).status_code, 200)
+        self.assertNotIn(PAIR_SECRET_VALUE, self.page())  # trang quản trị không hiện mã ghép
+
+    def test_unpair_from_admin_panel_needs_csrf(self):
+        self.pair()
+        self.assertIn("Đã ghép với tổng đài", self.page())
+        self.assertEqual(self.admin.post("/", data={"action": "unpair"}).status_code, 403)
+        response = self.write(action="unpair")
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("notice=unpaired", response.headers["Location"])
+        self.assertEqual(self.get_target(PAIR_SECRET_VALUE), 401)
+        self.assertEqual(self.pair().status_code, 204)  # tổng đài thử lại thì ghép lại được
+
+    def test_manual_secret_has_priority(self):
+        self.start(manual=SECRET)
+        self.assertEqual(self.pair("B" * 43).status_code, 409)  # khác mã nhập tay
+        self.assertEqual(self.pair(SECRET).status_code, 204)  # đúng mã nhập tay
+        page = self.page()
+        self.assertIn("mã nhập tay", page)
+        self.assertNotIn('value="unpair"', page)
+        self.assertEqual(self.get_target(SECRET), 200)
+        # Bỏ tùy chọn nhập tay: mã đã ghép (cùng giá trị) vẫn dùng được.
+        self.start()
+        self.assertEqual(self.get_target(SECRET), 200)
+
+    def test_pair_is_atomic(self):
+        results = []
+        threads = [Thread(target=lambda s=s: results.append(pair_secret(self.folder, "", s)))
+                   for s in ["C" * 43, "D" * 43]]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(results), [204, 409])
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM pairing"), [(1,)])
+
+    def test_only_socket_address_counts_over_waitress(self):
+        http = create_server(create_internal_app(self.folder), host="127.0.0.1", port=0)
+        Thread(target=http.run, daemon=True).start()
+        self.addCleanup(http.close)
+
+        def post(forwarded):
+            client = HTTPConnection("127.0.0.1", http.effective_port, timeout=5)
+            body = json.dumps({"secret": PAIR_SECRET_VALUE})
+            headers = {"Content-Type": "application/json", "X-Forwarded-For": forwarded} if forwarded else {
+                "Content-Type": "application/json"}
+            client.request("POST", PAIR_PATH, body=body, headers=headers)
+            status = client.getresponse().status
+            client.close()
+            return status
+
+        # Socket đến từ 127.0.0.1, không phải 172.30.32.1: X-Forwarded-For không được tin.
+        self.assertEqual(post("172.30.32.1"), 403)
+        with mock.patch.object(server, "PAIR_SOURCE", "127.0.0.1"):
+            self.assertEqual(post(None), 204)
+            self.assertEqual(post("10.0.0.9"), 204)
+
+
+class AdminTest(PanelTest):
+    def setUp(self):
+        super().setUp()
+        self.start(manual=SECRET)
+
+    def test_fresh_database_defaults(self):
+        self.assertEqual(self.sql("SELECT id FROM groups WHERE name = 'Gia đình'"), [(2,)])
+        page = self.page()
+        self.assertIn("Gợi ý: thêm máy <strong>101</strong> và <strong>102</strong>", page)
+        self.assertIn('value="101"', page)
+        self.assertIn('name="groups" value="2" checked', page)  # nhóm mặc định khi thêm thành viên
+
+    def test_new_member_creates_extension_in_directory(self):
+        response = self.write(action="save", number="103", name="Máy 103", groups=["2"])
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("notice=ext_created", response.headers["Location"])
+        self.assertEqual(self.voip.created, ["103"])
+        self.assertIn("Đã lưu và tạo máy lẻ", self.admin.get("/?notice=ext_created").get_data(as_text=True))
+
+        calls = len(self.voip.calls)
+        response = self.write(action="save", number="103", name="Máy 103 sửa", groups=["2"])
+        self.assertIn("notice=saved", response.headers["Location"])
+        self.assertEqual(len(self.voip.calls), calls)  # sửa hồ sơ cũ không gọi tổng đài
+
+    def test_unreachable_or_refusing_voip_still_saves_with_warning(self):
+        self.voip.create_status = 500
+        response = self.write(action="save", number="104", name="Máy 104", groups=["2"])
+        self.assertIn("notice=ext_failed", response.headers["Location"])
+        self.assertEqual(self.sql("SELECT name FROM contacts WHERE number='104'"), [("Máy 104",)])
+        self.assertIn("chưa tạo được máy lẻ", self.admin.get("/?notice=ext_failed").get_data(as_text=True))
+
+    def test_unpaired_member_is_saved_without_calling_voip(self):
+        self.start()  # không có mã nhập tay, chưa ghép
+        calls = len(self.voip.calls)
+        response = self.write(action="save", number="105", name="Máy 105", groups=["2"])
+        self.assertIn("notice=ext_unpaired", response.headers["Location"])
+        self.assertEqual(len(self.voip.calls), calls)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM contacts WHERE number='105'"), [(1,)])
+
+    def test_unknown_notice_is_ignored(self):
+        self.assertNotIn("<script>", self.admin.get("/?notice=<script>").get_data(as_text=True))
+
+
+PROVISION = {"version": 1, "number": "101", "password": "mat-khau-sip-kiem-thu-101", "host": "192.168.1.10",
+             "tls": False, "lan_ip": "192.168.1.10"}
+
+
+def decode_qr(svg):
+    """Giải mã ngược: đọc lại các ô đen từ SVG rồi nhờ bộ giải mã QR thật đọc."""
+    size = int(re.search(r'viewBox="0 0 (\d+) ', svg)[1])
+    image = Image.new("L", (size, size), 255)
+    for x, y, width in re.findall(r"M(\d+) (\d+)h(\d+)v1h-\d+z", svg):
+        for dx in range(int(width)):
+            image.putpixel((int(x) + dx, int(y)), 0)
+    image = image.resize((size * 10, size * 10), Image.NEAREST)
+    return [item.text for item in zxingcpp.read_barcodes(image)]
+
+
+def qr_payload_from(text):
+    assert text.startswith("callgiadinh:"), text[:20]
+    encoded = text[len("callgiadinh:"):]
+    return json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+
+
+class QrTest(PanelTest):
+    def setUp(self):
+        super().setUp()
+        self.voip.provisioned["101"] = dict(PROVISION)
+        self.start(manual=SECRET)
+        self.write(action="save", number="101", name="Máy 101", groups=["2"])
+        self.token = self.sql("SELECT token FROM contacts WHERE number='101'")[0][0]
+
+    def qr(self, number="101"):
+        return self.admin.post("/", data={"csrf": self.csrf(), "action": "qr", "number": number})
+
+    def test_qr_round_trip_decodes_to_the_same_content(self):
+        output = io.StringIO()
+        handler = logging.StreamHandler(output)
+        logging.getLogger().addHandler(handler)
+        self.addCleanup(logging.getLogger().removeHandler, handler)
+        with redirect_stderr(output), redirect_stdout(output):
+            response = self.qr()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+        html = response.get_data(as_text=True)
+        svg = re.search(r"<svg.*?</svg>", html, re.S)[0]
+        self.assertIn('fill="#fff"', svg)  # nền trắng
+        texts = decode_qr(svg)
+        self.assertEqual(len(texts), 1)
+        self.assertEqual(qr_payload_from(texts[0]), {
+            "v": 1, "host": "192.168.1.10", "tls": False, "ext": "101",
+            "pw": PROVISION["password"], "dir": "http://192.168.1.10:8100", "code": self.token})
+        # Mã QR chứa mật khẩu SIP và mã đồng bộ: không được xuất hiện trong log.
+        for secret in [PROVISION["password"], self.token]:
+            self.assertNotIn(secret, output.getvalue())
+
+    def test_qr_is_post_only_and_not_on_api_port(self):
+        page = self.admin.get("/?action=qr&number=101").get_data(as_text=True)
+        self.assertNotIn("<svg", page)
+        self.assertEqual(self.admin.post("/", data={"action": "qr", "number": "101"}).status_code, 403)
+        account = {"Authorization": "Bearer " + self.token, "X-Family-Extension": "101"}
+        self.assertEqual(self.api.post("/internal/v1/qr", headers=account).status_code, 404)
+        self.assertEqual(self.api.get(PAIR_PATH, headers=account).status_code, 404)
+
+    def test_tls_without_public_url_warns_instead_of_broken_qr(self):
+        self.voip.provisioned["101"]["tls"] = True
+        html = self.qr().get_data(as_text=True)
+        self.assertNotIn("<svg", html)
+        self.assertIn("public_url", html)
+        self.start(manual=SECRET, public_url="https://danhba.example.com")
+        texts = decode_qr(re.search(r"<svg.*?</svg>", self.qr().get_data(as_text=True), re.S)[0])
+        payload = qr_payload_from(texts[0])
+        self.assertEqual((payload["tls"], payload["dir"]), (True, "https://danhba.example.com"))
+
+    def test_invalid_public_url_is_warned_and_ignored(self):
+        self.start(manual=SECRET, public_url="http://danhba.example.com/")
+        self.assertIn("không hợp lệ", self.page())
+        texts = decode_qr(re.search(r"<svg.*?</svg>", self.qr().get_data(as_text=True), re.S)[0])
+        self.assertEqual(qr_payload_from(texts[0])["dir"], "http://192.168.1.10:8100")
+
+    def test_public_url_accepts_only_bare_origin_like_android(self):
+        # Ứng dụng Android (DirectorySync.validEndpoint) chỉ nhận gốc không có đường dẫn.
+        for value, expected in [
+            ("https://danhba.example.com", "https://danhba.example.com"),
+            ("https://danhba.example.com/", "https://danhba.example.com"),
+            ("https://danhba.example.com:8443/", "https://danhba.example.com:8443"),
+            ("https://danhba.example.com:1", "https://danhba.example.com:1"),
+            ("https://danhba.example.com:65535", "https://danhba.example.com:65535"),
+            ("https://danhba.example.com/danhba", ""),
+            ("https://danhba.example.com/danhba/", ""),
+            ("https://danhba.example.com:0", ""),
+            ("https://danhba.example.com:65536", ""),
+            ("https://danhba.example.com:", ""),
+            ("https://danhba.example.com?x=1", ""),
+            ("http://danhba.example.com", ""),
+            ("", ""),
+            (None, ""),
+        ]:
+            with self.subTest(value=value):
+                self.assertEqual(server.usable_public_url(value), expected)
+
+    def test_public_url_with_path_is_warned_and_qr_uses_lan(self):
+        self.start(manual=SECRET, public_url="https://danhba.example.com/danhba")
+        self.assertIn("không hợp lệ", self.page())
+        texts = decode_qr(re.search(r"<svg.*?</svg>", self.qr().get_data(as_text=True), re.S)[0])
+        self.assertEqual(qr_payload_from(texts[0])["dir"], "http://192.168.1.10:8100")
+
+    def test_tls_missing_public_url_message_names_tls_mode(self):
+        self.voip.provisioned["101"]["tls"] = True
+        html = self.qr().get_data(as_text=True)
+        self.assertIn("Tổng đài đang bật chế độ Internet (TLS) nhưng", html)
+
+    def test_qr_errors_for_unknown_unpaired_and_missing_extension(self):
+        self.assertEqual(self.qr("999").status_code, 404)
+        self.voip.provisioned.pop("101")
+        self.assertIn("chưa có trong tổng đài", self.qr().get_data(as_text=True))
+        self.start()  # chưa ghép, không có mã nhập tay
+        self.assertIn("Chưa ghép với tổng đài", self.qr().get_data(as_text=True))
 
 
 if __name__ == "__main__":

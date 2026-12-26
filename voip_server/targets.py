@@ -46,6 +46,11 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def plain_opener():
+    """Trình mở URL không dùng proxy và không theo chuyển hướng (token không bị gửi tới nơi khác)."""
+    return build_opener(ProxyHandler({}), _NoRedirect())
+
+
 def internal_request(url, secret, body=None, timeout=TIMEOUT):
     """Trả (mã HTTP, JSON hoặc None). (None, None) khi không có phản hồi trong thời hạn.
 
@@ -61,8 +66,7 @@ def internal_request(url, secret, body=None, timeout=TIMEOUT):
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         try:
-            opener = build_opener(ProxyHandler({}), _NoRedirect())
-            with opener.open(Request(url, data=data, headers=headers), timeout=timeout) as response:
+            with plain_opener().open(Request(url, data=data, headers=headers), timeout=timeout) as response:
                 raw = response.read(16384)
                 result[0] = (response.status, json.loads(raw) if raw else None)
         except HTTPError as error:

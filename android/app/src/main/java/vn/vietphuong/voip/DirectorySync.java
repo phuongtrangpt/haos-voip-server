@@ -9,6 +9,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -17,7 +20,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import javax.net.ssl.HttpsURLConnection;
 
 final class DirectorySync {
     static final String URL_KEY = "directory_url";
@@ -37,22 +39,47 @@ final class DirectorySync {
         }
     }
 
+    /**
+     * Gốc danh bạ: HTTPS, hoặc HTTP chỉ khi host là IP riêng dạng số trong mạng LAN.
+     * Không cho tên miền HTTP, không userinfo, query hay fragment.
+     */
     static boolean validEndpoint(String endpoint) {
+        if (endpoint == null) return false;
         try {
-            java.net.URI uri = new java.net.URI(endpoint);
-            return "https".equals(uri.getScheme()) && uri.getHost() != null
-                    && uri.getRawUserInfo() == null && uri.getRawQuery() == null
+            URI uri = new URI(endpoint);
+            return uri.getHost() != null && uri.getRawUserInfo() == null && uri.getRawQuery() == null
                     && uri.getRawFragment() == null
-                    && (uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()));
-        } catch (java.net.URISyntaxException error) {
+                    && (uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()))
+                    && allowedScheme(uri);
+        } catch (URISyntaxException error) {
             return false;
         }
+    }
+
+    /** https luôn được; http chỉ cho IP riêng (NetworkStatus.privateAddress). Không bao giờ lùi về http qua WAN. */
+    static boolean allowedScheme(URI uri) {
+        if ("https".equals(uri.getScheme())) return true;
+        return "http".equals(uri.getScheme()) && uri.getHost() != null && NetworkStatus.privateAddress(uri.getHost());
+    }
+
+    /** Mở kết nối tới một địa chỉ danh bạ sau khi kiểm tra giao thức. Không theo chuyển hướng. */
+    static HttpURLConnection openConnection(String address) throws IOException {
+        URI uri;
+        try {
+            uri = new URI(address);
+        } catch (URISyntaxException error) {
+            throw new IOException("Địa chỉ danh bạ sai dạng");
+        }
+        if (!allowedScheme(uri)) throw new IOException("Địa chỉ danh bạ phải là HTTPS hoặc http trong mạng LAN");
+        HttpURLConnection request = (HttpURLConnection) new URL(address).openConnection();
+        request.setInstanceFollowRedirects(false);
+        return request;
     }
 
     static Snapshot load(Context context, String endpoint, String token, String extension, String tag) throws Exception {
         if (!validEndpoint(endpoint)) throw new IOException("Invalid directory origin");
         String base = endpoint.replaceFirst("/$", "");
-        HttpsURLConnection request = null;
+        HttpURLConnection request = null;
         byte[] body;
         String nextTag;
         try {
@@ -66,9 +93,9 @@ final class DirectorySync {
                 request = directory(base, token, extension, tag);
                 code = request.getResponseCode();
             }
-            if (code == HttpsURLConnection.HTTP_NOT_MODIFIED) return null;
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) return null;
             if (code == 401 || code == 403) throw new AccessDenied();
-            if (code != HttpsURLConnection.HTTP_OK) throw new IOException("Directory HTTP " + code);
+            if (code != HttpURLConnection.HTTP_OK) throw new IOException("Directory HTTP " + code);
             nextTag = request.getHeaderField("ETag");
             body = read(request);
         } finally {
@@ -108,9 +135,9 @@ final class DirectorySync {
         return new Snapshot(!complete || nextTag == null ? "" : nextTag, contacts);
     }
 
-    private static HttpsURLConnection directory(String base, String token, String extension, String tag)
+    private static HttpURLConnection directory(String base, String token, String extension, String tag)
             throws IOException {
-        HttpsURLConnection request = connect(base + "/v1/directory", token);
+        HttpURLConnection request = connect(base + "/v1/directory", token);
         request.setRequestProperty("X-Family-Extension", extension);
         if (!tag.isEmpty()) request.setRequestProperty("If-None-Match", tag);
         return request;
@@ -130,10 +157,10 @@ final class DirectorySync {
         File cached = new File(folder, digest + ".jpg");
         if (cached.isFile()) return Uri.fromFile(cached).toString();
 
-        HttpsURLConnection request = connect(base + "/v1/avatar/" + digest, token);
+        HttpURLConnection request = connect(base + "/v1/avatar/" + digest, token);
         byte[] body;
         try {
-            if (request.getResponseCode() != HttpsURLConnection.HTTP_OK) throw new IOException("Avatar unavailable");
+            if (request.getResponseCode() != HttpURLConnection.HTTP_OK) throw new IOException("Avatar unavailable");
             body = read(request);
         } finally {
             request.disconnect();
@@ -156,16 +183,15 @@ final class DirectorySync {
         return Uri.fromFile(cached).toString();
     }
 
-    private static HttpsURLConnection connect(String address, String token) throws IOException {
-        HttpsURLConnection request = (HttpsURLConnection) new URL(address).openConnection();
-        request.setInstanceFollowRedirects(false);
+    private static HttpURLConnection connect(String address, String token) throws IOException {
+        HttpURLConnection request = openConnection(address);
         request.setConnectTimeout(DeviceSync.CONNECT_TIMEOUT_MS);
         request.setReadTimeout(DeviceSync.READ_TIMEOUT_MS);
         request.setRequestProperty("Authorization", "Bearer " + token);
         return request;
     }
 
-    private static byte[] read(HttpsURLConnection request) throws IOException {
+    private static byte[] read(HttpURLConnection request) throws IOException {
         try (InputStream input = request.getInputStream();
              ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];

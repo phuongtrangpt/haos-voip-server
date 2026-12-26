@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 test_ui*.png
 *.apk
+node_modules/
+.wrangler/
+.dev.vars
+*firebase*.json

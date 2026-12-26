@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Asterisk AGI sends an expiring wake message to the configured Android handset."""
+"""Asterisk AGI gửi tin đánh thức máy lẻ (cuộc gọi, hủy, gọi nhỡ, chat).
+
+Chọn đường gửi theo hợp đồng docs/cau-noi-push.md mục 1:
+1. Có /ssl/voip-firebase.json: gửi thẳng FCM (payload không đổi, không bao giờ gọi cầu nối).
+2. Không có khóa và push_relay khác rỗng: gửi gói niêm phong qua cầu nối.
+3. Còn lại: không gửi gì, tổng đài gọi SIP thẳng.
+
+Cầu nối chỉ thấy token, kích thước và TTL; nội dung được niêm phong bằng mật khẩu SIP của máy nhận.
+Không ghi mật khẩu, token hay gói tin ra log.
+"""
 
 import base64
 from datetime import timezone
@@ -20,24 +29,103 @@ from urllib.request import Request, urlopen
 
 
 KEY_FILE = Path("/ssl/voip-firebase.json")
+DEFAULT_RELAY = "https://push.vietphuong.io.vn"
+RELAY_URL = re.compile(r"https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?")
+RELAY_TIMEOUT = 4
+# Hằng số hợp đồng niêm phong (mục 3): đổi là đổi phía Android và cầu nối.
+RELAY_SALT = b"call-gia-dinh/push/v1"
+RELAY_AAD = b"call-gia-dinh/push/v1"
+TTLS = {"incoming_call": 60, "cancel_call": 60, "busy_missed": 3600, "chat_message": 86400}
+
+
+class RelayRejected(Exception):
+    """Cầu nối trả mã lỗi HTTP; chỉ giữ mã số để ghi log."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def relay_url(options):
+    """Địa chỉ cầu nối đã kiểm tra, hoặc chuỗi rỗng nếu tắt.
+
+    Thiếu khóa push_relay (bản cài cũ) thì dùng mặc định, giống cách Supervisor điền.
+    """
+    value = options.get("push_relay", DEFAULT_RELAY)
+    if value is None or value == "":
+        return ""
+    value = value.strip().rstrip("/") if isinstance(value, str) else ""
+    if RELAY_URL.fullmatch(value):
+        return value
+    print("VoIP relay disabled: PUSH_RELAY_INVALID", file=sys.stderr)
+    return ""
+
+
+def choose_route(options):
+    """"fcm", "relay" hoặc None (gọi SIP thẳng). Không đọc mạng, nên rất nhanh."""
+    if KEY_FILE.exists():
+        return "fcm"
+    return "relay" if relay_url(options) else None
+
+
+def event_data(extension, call_id, cancel=False, chat=None, missed=None, caller=None):
+    """Dict `data` của tin FCM (cũng là bản rõ khi niêm phong) và TTL (giây)."""
+    if chat is not None:
+        sender, body = chat
+        return {"event": "chat_message", "extension": extension, "id": call_id,
+                "sender": sender, "body": body}, TTLS["chat_message"]
+    if missed is not None:
+        return {"event": "busy_missed", "extension": extension, "id": call_id,
+                "sender": missed}, TTLS["busy_missed"]
+    data = {
+        "event": "cancel_call" if cancel else "incoming_call",
+        "extension": extension, "call": call_id,
+        # Mạng yếu: tin đến hết hạn đổ chuông (60 giây) thay vì bị bỏ sau 30 giây.
+        "deadline": str(int(time.time() * 1000) + 60_000),
+    }
+    if caller and re.fullmatch(r"[1-9][0-9]{2,5}", caller):
+        data["caller"] = caller
+    return data, 60
 
 
 def message(token, extension, call_id, caller=None):
-    payload = {
-        "message": {
-            "token": token,
-            "data": {
-                "event": "incoming_call", "extension": extension, "call": call_id,
-                "deadline": str(int(time.time() * 1000) + 60_000),
-            },
-            # Mạng yếu: FCM giữ tin đến hết hạn đổ chuông (60 giây) thay vì bỏ sau 30 giây.
-            "android": {"priority": "high", "ttl": "60s"},
-        }
-    }
+    """Payload FCM cho cuộc gọi đến (giữ tên cũ cho kiểm thử)."""
+    data, ttl = event_data(extension, call_id, caller=caller)
+    return fcm_payload(token, data, ttl)
 
-    if caller and re.fullmatch(r"[1-9][0-9]{2,5}", caller):
-        payload["message"]["data"]["caller"] = caller
-    return payload
+
+def fcm_payload(token, data, ttl):
+    return {"message": {"token": token, "data": data,
+                        "android": {"priority": "high", "ttl": f"{ttl}s"}}}
+
+
+def base64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def seal(data, password, number, nonce=None):
+    """Niêm phong `data` cho máy `number` (docs/cau-noi-push.md mục 3).
+
+    Thư viện mã hóa được nạp muộn, chỉ ở đường cầu nối: đường FCM trực tiếp không phải chờ.
+    """
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    if not all(isinstance(value, str) for value in data.values()):
+        raise ValueError("Gói tin niêm phong chỉ chứa chuỗi")
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=RELAY_SALT,
+               info=number.encode()).derive(password.encode())
+    nonce = nonce or secrets.token_bytes(12)
+    plaintext = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    return base64url(nonce + AESGCM(key).encrypt(nonce, plaintext, RELAY_AAD))
+
+
+def account_password(options, number):
+    for account in options.get("extensions", []):
+        if account.get("number") == number and isinstance(account.get("password"), str):
+            return account["password"]
+    return None
 
 
 def cached_access(cache_file, identity, margin):
@@ -122,30 +210,7 @@ def unregistered(error):
         return False
 
 
-def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None, timings=None,
-         token=None, options=None):
-    options = options or targets.load_options()
-    token = token or targets.resolve(extension, options)
-    if not token and (cancel or missed is not None):
-        return   # máy không dùng Push thì không có gì để báo
-    if not token or not re.fullmatch("[a-f0-9]{32}", call_id):
-        raise ValueError("Invalid push target")
-    project, access_token = firebase_access(timings=timings)
-    payload = message(token, extension, call_id, caller)
-    if chat is not None:
-        sender, body = chat
-        payload = {"message": {"token": token, "data": {
-            "event": "chat_message", "extension": extension, "id": call_id,
-            "sender": sender, "body": body,
-        }, "android": {"priority": "high", "ttl": "86400s"}}}
-    elif missed is not None:
-        payload = {"message": {"token": token, "data": {
-            "event": "busy_missed", "extension": extension, "id": call_id, "sender": missed,
-        }, "android": {"priority": "high", "ttl": "3600s"}}}
-    elif cancel:
-        payload["message"]["data"]["event"] = "cancel_call"
-        # Không ngắn hơn TTL cuộc gọi đến, nếu không máy nhận được cuộc gọi mà mất lệnh hủy.
-        payload["message"]["android"]["ttl"] = "60s"
+def post_fcm(project, access_token, payload, timings):
     request = Request(
         f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
         data=json.dumps(payload).encode(),
@@ -157,13 +222,67 @@ def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None, 
         with urlopen(request, timeout=4) as response:
             if response.status != 200:
                 raise RuntimeError("FCM delivery request failed")
-    except HTTPError as error:
-        if unregistered(error):
-            targets.invalidate(extension, token, options)
-        raise
     finally:
         if timings is not None:
             timings["http_ms"] = elapsed_ms(http_started)
+
+
+def post_relay(relay, token, number, password, data, ttl, timings):
+    """Gửi gói niêm phong tới cầu nối. Không theo chuyển hướng; 410 là token đã chết."""
+    seal_started = time.monotonic()
+    box = seal(data, password, number)
+    if timings is not None:
+        timings["seal_ms"] = elapsed_ms(seal_started)
+    request = Request(
+        f"{relay}/v1/push",
+        data=json.dumps({"token": token, "box": box, "ttl": ttl}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    opener = targets.plain_opener()
+    http_started = time.monotonic()
+    try:
+        with opener.open(request, timeout=RELAY_TIMEOUT) as response:
+            if response.status != 200:
+                raise RelayRejected(response.status)
+    except HTTPError as error:
+        raise RelayRejected(error.code) from None
+    finally:
+        if timings is not None:
+            timings["http_ms"] = elapsed_ms(http_started)
+
+
+def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None, timings=None,
+         token=None, options=None):
+    """Gửi một tin đánh thức. Trả đường đã dùng ("fcm"/"relay") hoặc None nếu không có kênh."""
+    options = options or targets.load_options()
+    route = choose_route(options)
+    if route is None:
+        return None
+    token = token or targets.resolve(extension, options)
+    if not token and (cancel or missed is not None):
+        return None   # máy không dùng Push thì không có gì để báo
+    if not token or not re.fullmatch("[a-f0-9]{32}", call_id):
+        raise ValueError("Invalid push target")
+    data, ttl = event_data(extension, call_id, cancel=cancel, chat=chat, missed=missed,
+                           caller=caller)
+    try:
+        if route == "fcm":
+            project, access_token = firebase_access(timings=timings)
+            post_fcm(project, access_token, fcm_payload(token, data, ttl), timings)
+        else:
+            password = account_password(options, extension)
+            if password is None:
+                raise ValueError("Invalid push target")
+            post_relay(relay_url(options), token, extension, password, data, ttl, timings)
+    except (HTTPError, RelayRejected) as error:
+        # Cầu nối trả 410 hoặc FCM trả UNREGISTERED: token không còn dùng, báo danh bạ bỏ đi.
+        if route == "relay" and isinstance(error, RelayRejected) and error.code == 410:
+            targets.invalidate(extension, token, options)
+        elif route == "fcm" and unregistered(error):
+            targets.invalidate(extension, token, options)
+        raise
+    return route
 
 
 def set_variable(name, value):
@@ -184,13 +303,13 @@ def main():
         try:
             send(sys.argv[3], secrets.token_hex(16), missed=sys.argv[2])
         except Exception as error:
-            print(f"VoIP missed push failed: {type(error).__name__}", file=sys.stderr)
+            print(f"VoIP missed push failed: {_label(error)}", file=sys.stderr)
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--cancel":
         try:
             send(sys.argv[2], sys.argv[3], cancel=True)
         except Exception as error:
-            print(f"VoIP cancel push failed: {type(error).__name__}", file=sys.stderr)
+            print(f"VoIP cancel push failed: {_label(error)}", file=sys.stderr)
         return
     for line in sys.stdin:
         if not line.strip():
@@ -223,37 +342,43 @@ def main():
                 if body and len(body.encode()) <= 1000:
                     send(destination, secrets.token_hex(16), chat=(sender, body))
             except Exception as error:
-                print(f"VoIP chat push failed: {type(error).__name__}", file=sys.stderr)
+                print(f"VoIP chat push failed: {_label(error)}", file=sys.stderr)
         return
     started = time.monotonic()
     timings = {}
     try:
         extension, call_id, *caller = sys.argv[1:]
         options = targets.load_options()
-        token = targets.resolve(extension, options)
-        if token and not KEY_FILE.exists():
-            # Chưa cấu hình FCM: không thể đánh thức, gọi SIP trực tiếp như máy không có token.
-            print("VoIP push disabled: KEY_FILE_MISSING", file=sys.stderr)
-            token = None
+        # Chọn kênh trước khi tra token: khi không có kênh nào thì không gọi danh bạ, gọi SIP ngay.
+        route = choose_route(options)
+        token = targets.resolve(extension, options) if route else None
         # Dialplan chọn luồng theo biến này, đặt trước khi gửi để bỏ máy giữa chừng vẫn có hủy Push.
         set_variable("VOIP_PUSH_TARGET", "1" if token else "0")
         if not token:
             return
-        send(extension, call_id, caller=caller[0] if caller else None, timings=timings,
-             token=token, options=options)
+        route = send(extension, call_id, caller=caller[0] if caller else None, timings=timings,
+                     token=token, options=options)
     except FileNotFoundError:
         result = "KEY_FILE_MISSING"
     except PermissionError:
         result = "KEY_FILE_UNREADABLE"
+    except RelayRejected as error:
+        result = f"RELAY_HTTP_{error.code}"
     except HTTPError as error:
         result = f"FCM_HTTP_{error.code}"
     except Exception as error:
-        result = type(error).__name__
+        result = _label(error)
     else:
-        result = f"FCM_ACCEPTED {elapsed_ms(started)}ms"
+        via = " via=relay" if route == "relay" else ""
+        result = f"FCM_ACCEPTED {elapsed_ms(started)}ms{via}"
         set_variable("VOIP_PUSH_SENT", "1")
     details = "".join(f" {name}={value}" for name, value in timings.items())
     set_variable("VOIP_PUSH_RESULT", f'"{result}{details}"')
+
+
+def _label(error):
+    """Tên lỗi để ghi log: chỉ tên lớp, không kèm thông điệp (có thể chứa URL hoặc mã)."""
+    return type(error).__name__
 
 
 if __name__ == "__main__":

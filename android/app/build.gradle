@@ -10,7 +10,7 @@ android {
         minSdk 29
         targetSdk 35
         versionCode((System.getenv('VOIP_VERSION_CODE') ?: '35') as Integer)
-        versionName '0.2.0'
+        versionName '0.3.0'
         def projectId = System.getenv('VOIP_FIREBASE_PROJECT') ?: 'ipphone-21931'
         def firebaseId = System.getenv('VOIP_FIREBASE_APP_ID') ?: '1:366113579477:android:0fc3dc987f742d04641d5c'
         def apiKey = System.getenv('VOIP_FIREBASE_API_KEY') ?: ''
@@ -28,5 +28,7 @@ dependencies {
     implementation 'androidx.recyclerview:recyclerview:1.4.0'
     implementation 'com.github.bumptech.glide:glide:4.16.0'
     implementation 'com.google.firebase:firebase-messaging:24.1.2'
+    // Quét mã QR thiết lập: mô-đun của Google Play, không cần quyền camera.
+    implementation 'com.google.android.gms:play-services-code-scanner:16.1.0'
     implementation 'org.linphone:linphone-sdk-android:5.4.100'
 }

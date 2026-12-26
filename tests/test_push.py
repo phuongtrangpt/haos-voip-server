@@ -1,11 +1,11 @@
-"""push.py: biến AGI theo token, và xử lý UNREGISTERED của FCM. Cần Linux (fcntl)."""
+"""push.py: chọn đường gửi, AGI theo token và xử lý UNREGISTERED của FCM. Cần Linux (fcntl)."""
 
 import io
 import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "voip_server"))
@@ -14,42 +14,62 @@ import targets
 
 CALL = "a" * 32
 TOKEN = "test_directory_token_102_abcdefgh"
+HERE = Path(__file__)   # tệp tồn tại: đóng vai voip-firebase.json
 
 
 class AgiTest(unittest.TestCase):
-    def run_agi(self, token, key_exists=True, send=None):
+    def run_agi(self, token, key_exists=True, send=None, options=None, route="relay"):
         output = io.StringIO()
+        sender = MagicMock(side_effect=send, return_value=route)
         with patch.object(sys, "argv", ["/push.py", "102", CALL, "101"]), \
                 patch.object(sys, "stdin", io.StringIO("agi_request: x\n\n" + "200 result=1\n" * 4)), \
                 patch.object(sys, "stdout", output), patch.object(sys, "stderr", io.StringIO()), \
-                patch.object(targets, "load_options", return_value={}), \
-                patch.object(targets, "resolve", return_value=token), \
-                patch.object(push, "KEY_FILE", Path(__file__) if key_exists else Path("/missing")), \
-                patch.object(push, "send", side_effect=send) as sender:
+                patch.object(targets, "load_options", return_value=options or {}), \
+                patch.object(targets, "resolve", return_value=token) as resolve, \
+                patch.object(push, "KEY_FILE", HERE if key_exists else Path("/missing")), \
+                patch.object(push, "send", sender):
             push.main()
-        return output.getvalue().splitlines(), sender
+        return output.getvalue().splitlines(), sender, resolve
 
     def test_no_token_means_direct_dial(self):
-        lines, sender = self.run_agi(None)
+        lines, sender, _ = self.run_agi(None)
         self.assertEqual(lines, ["SET VARIABLE VOIP_PUSH_TARGET 0"])
         sender.assert_not_called()
 
     def test_token_marks_target_before_sending(self):
-        lines, sender = self.run_agi(TOKEN)
+        lines, sender, _ = self.run_agi(TOKEN, route="fcm")
         self.assertEqual(lines[:2], ["SET VARIABLE VOIP_PUSH_TARGET 1", "SET VARIABLE VOIP_PUSH_SENT 1"])
         self.assertIn('VOIP_PUSH_RESULT "FCM_ACCEPTED', lines[2])
+        self.assertNotIn("via=relay", lines[2])
         self.assertEqual(sender.call_args.kwargs["token"], TOKEN)
         self.assertNotIn(TOKEN, "".join(lines))
 
     def test_failed_send_keeps_push_route(self):
-        lines, _ = self.run_agi(TOKEN, send=RuntimeError("x"))
+        lines, _, _ = self.run_agi(TOKEN, send=RuntimeError("x"))
         self.assertEqual(lines, ["SET VARIABLE VOIP_PUSH_TARGET 1",
                                  'SET VARIABLE VOIP_PUSH_RESULT "RuntimeError"'])
 
-    def test_without_firebase_key_calls_stay_direct(self):
-        lines, sender = self.run_agi(TOKEN, key_exists=False)
+    def test_relay_success_is_logged_with_via_field(self):
+        lines, _, _ = self.run_agi(TOKEN, key_exists=False, route="relay")
+        self.assertEqual(lines[:2], ["SET VARIABLE VOIP_PUSH_TARGET 1", "SET VARIABLE VOIP_PUSH_SENT 1"])
+        self.assertIn('VOIP_PUSH_RESULT "FCM_ACCEPTED', lines[2])
+        self.assertIn("via=relay", lines[2])
+
+    def test_relay_rejection_has_its_own_label(self):
+        lines, _, _ = self.run_agi(TOKEN, key_exists=False,
+                                   send=push.RelayRejected(503), route="relay")
+        self.assertEqual(lines[-1], 'SET VARIABLE VOIP_PUSH_RESULT "RELAY_HTTP_503"')
+
+    def test_disabled_relay_and_no_key_keeps_calls_direct_without_lookup(self):
+        lines, sender, resolve = self.run_agi(TOKEN, key_exists=False, options={"push_relay": ""})
         self.assertEqual(lines, ["SET VARIABLE VOIP_PUSH_TARGET 0"])
         sender.assert_not_called()
+        resolve.assert_not_called()   # không có kênh nào thì không hỏi danh bạ, gọi SIP ngay
+
+    def test_missing_key_uses_relay_by_default(self):
+        lines, sender, _ = self.run_agi(TOKEN, key_exists=False, options={}, route="relay")
+        self.assertEqual(sender.call_args.kwargs["token"], TOKEN)
+        self.assertEqual(lines[0], "SET VARIABLE VOIP_PUSH_TARGET 1")
 
 
 class MessageTest(unittest.TestCase):
@@ -57,12 +77,18 @@ class MessageTest(unittest.TestCase):
         android = push.message(TOKEN, "102", CALL, "101")["message"]["android"]
         self.assertEqual(android, {"priority": "high", "ttl": "60s"})
 
+    def test_fcm_payload_keys_are_unchanged(self):
+        data = push.message(TOKEN, "102", CALL, "101")["message"]["data"]
+        self.assertEqual(list(data), ["event", "extension", "call", "deadline", "caller"])
+        self.assertEqual(data["event"], "incoming_call")
+
 
 class UnregisteredTest(unittest.TestCase):
     def send(self, status, error_code):
         body = json.dumps({"error": {"details": [{"errorCode": error_code}]}}).encode()
         error = HTTPError("https://fcm.invalid", status, "x", {}, io.BytesIO(body))
-        with patch.object(push, "firebase_access", return_value=("project", "access")), \
+        with patch.object(push, "KEY_FILE", HERE), \
+                patch.object(push, "firebase_access", return_value=("project", "access")), \
                 patch.object(push, "urlopen", side_effect=error), \
                 patch.object(targets, "invalidate") as invalidate:
             with self.assertRaises(HTTPError):

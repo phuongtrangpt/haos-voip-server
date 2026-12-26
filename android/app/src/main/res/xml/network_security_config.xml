@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cho phép HTTP thuần ở tầng hệ điều hành để danh bạ trong mạng LAN (IP riêng) dùng được.
+  Việc giới hạn thật nằm trong mã: DirectorySync.allowedScheme chỉ cho http tới IP riêng dạng số,
+  mọi tên miền bắt buộc HTTPS. HTTPS vẫn kiểm tra chứng chỉ như bình thường.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
