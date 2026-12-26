@@ -2,7 +2,7 @@
 
 ## Cài là dùng: VoIP Server 0.3.0, Danh bạ 0.4.0, Android 0.3.0
 
-Chưa thử trên điện thoại thật. Hệ thống đang chạy với `/ssl/voip-firebase.json` vẫn gửi thẳng FCM như cũ.
+Đã thử trên một điện thoại Xiaomi (Android 16) với tổng đài không có khóa Firebase: quét mã QR, nhận tin nhắn, đổ chuông khi ứng dụng đã tắt hẳn (khoảng 7 giây), hủy và đàm thoại hai chiều. Chưa thử gọi video và gọi nhỡ qua cầu nối. Hệ thống đang chạy với `/ssl/voip-firebase.json` vẫn gửi thẳng FCM như cũ.
 
 - **Tự cấu hình:** để trống IP LAN thì tổng đài tự dò; lần chạy đầu tự tạo máy 101 và 102 với mật khẩu ngẫu nhiên. Tổng đài và danh bạ tự ghép với nhau, không cần chép `internal_secret`.
 - **Mã QR thiết lập:** trang Danh bạ tạo mã cho từng người; ứng dụng quét một lần là có tài khoản, danh bạ và đăng ký nhận cuộc gọi. Thêm người mới thì máy lẻ được tạo theo.
