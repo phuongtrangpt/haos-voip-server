@@ -29,6 +29,9 @@ Mọi máy nên cùng dùng 1197 trở lên. Bản 1175 và 1179 có lỗi sập
 | Báo bận dù máy rảnh | Log `VoIP Busy` nêu khóa đang bị giữ | `voip-claim` và `rtp_timeout` trong `run.py` |
 | Chuông Redmi chỉ kêu một hồi hoặc ra loa trong | `RING_STATE` | `CallSession`, `CallAlerts` |
 | Đèn trạng thái mờ ở mọi người | Trang danh bạ, mục "Ghép với tổng đài"; danh bạ trả `stale` khi không hỏi được cổng 8200 của tổng đài | Cập nhật danh bạ lên 0.4.0 trở lên; khởi động lại VoIP Server để ghép lại |
+| Tin nhắn chậm | Log `CHAT`: `live_sent` là đi thẳng; `live_miss` rồi `sip_sent` là đi qua tổng đài và FCM (máy kia không mở ứng dụng, hoặc danh bạ dưới 0.5.0) | `LiveChannel`, `ChatSender`, `family_directory/live.py` |
+| Tin báo "đã gửi" nhưng máy kia không có | Log tổng đài `VoIP chat push failed`; tổng đài dưới 0.3.2 làm mất tin có `)` rồi `:` hoặc dài hơn 767 byte | Cập nhật tổng đài |
+| Ảnh, tệp không chuyển được | Chữ trên bong bóng; log `FILE` ở hai máy; danh bạ từ 0.5.0 chưa; hai máy cùng có mạng không | `FileTransferWorker`; hợp đồng [chat-truc-tiep.md](chat-truc-tiep.md) |
 | Trang danh bạ báo "Tùy chọn public_url không hợp lệ" hoặc không tạo được mã QR | Tùy chọn `public_url` của add-on Danh bạ phải là `https://tên-miền`, không phải `http://`, không kèm đường dẫn | Sửa tùy chọn rồi khởi động lại add-on |
 
 ## Lấy log
@@ -107,6 +110,8 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 - Không gọi lớp của Linphone (kể cả `CaptureTextureView.setAspectRatio`) trước khi Core được tạo: thư viện native chưa nạp sẽ làm ứng dụng văng (`UnsatisfiedLinkError`, bản 1179).
 
 ## Chưa kiểm chứng hoặc còn mở
+
+- **Chat trực tiếp và gửi tệp (28/12/2026, danh bạ 0.5.0, tổng đài 0.3.2, ứng dụng sau 1197):** đạt trong `tools/chat_e2e.py` (Android 15 ảo, danh bạ thật, chạy ở job `chat` của CI). Chưa thử trên điện thoại thật: độ trễ qua Internet và Cloudflare, nhận tệp khi ứng dụng đang tắt trên Xiaomi, đổi mạng giữa lúc chuyển, tạm dừng khi có cuộc gọi, và việc làm ấm SIP bằng tin tới `giu-am`. Số đo để so sánh, bản 1197 trên hai máy thật: tin đầu hoặc sau 15 giây nghỉ 1,1–5,1 giây, tin liền nhau 0,8–2,0 giây.
 
 - Bản sau 1178, cần thử trên máy thật: khung xem trước, cửa sổ thu nhỏ khi bên kia xoay máy (cả hai chiều, và sau khi tắt rồi mở màn hình), chữ trên nút nguồn tiếng, tắt màn hình khi đang gọi rồi cúp máy từ bên kia.
 - Đứng hình sau khi máy gửi đổi camera hoặc xoay (đo trên bản 1178, tổng đài 0.2.6, có mã hóa): camera và luồng gửi vẫn chạy, nhưng máy nhận mất 3–8% gói hình, không dựng được khung khóa và có lần đứng khoảng 33 giây. Tiếng không mất gói. **Nguyên nhân:** khung khóa 720p phát dồn (upload vọt 4,7–5,8 Mbps) làm tràn bộ đệm nhận UDP của tổng đài; xem `RcvbufErrors` trong `/proc/net/snmp`. Tổng đài 0.2.7 tăng bộ đệm lên 2 MB (Home Assistant OS cho tối đa 4 MB). Cần xác nhận trên máy thật: dòng log `RTP: bộ đệm nhận UDP` và `lossChain` gần 0 khi đổi camera.
