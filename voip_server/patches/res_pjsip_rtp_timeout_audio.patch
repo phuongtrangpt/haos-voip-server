@@ -1,0 +1,14 @@
+--- a/res_pjsip_sdp_rtp.c
++++ b/res_pjsip_sdp_rtp.c
+@@ -2374,7 +2374,10 @@
+ 
+ 	rtp_timeout = ast_rtp_instance_get_timeout(session_media->rtp);
+ 
+-	if (rtp_timeout) {
++	/* Bản vá VoIP: chỉ luồng TIẾNG được canh thời gian chờ RTP. Hình im (ví dụ máy gửi video một
++	 * chiều hoặc tắt camera) không được cúp cuộc gọi khi tiếng vẫn chạy. Bản gốc đặt timer cho
++	 * mọi luồng, nên luồng video im quá rtp_timeout kéo theo cả cuộc gọi. */
++	if (rtp_timeout && session_media->type == AST_MEDIA_TYPE_AUDIO) {
+ 		session_media->timeout_sched_id = ast_sched_add_variable(sched,	rtp_timeout*1000, rtp_check_timeout,
+ 			session_media, 1);
+ 	}

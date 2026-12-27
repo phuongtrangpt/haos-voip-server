@@ -4,7 +4,7 @@ set -euo pipefail
 # Git Bash trên Windows: không tự đổi đường dẫn trong container, chỉ đổi đường dẫn máy chủ.
 export MSYS_NO_PATHCONV=1
 # Không Push thì chạy hai lượt: bật liên thông nhưng danh bạ hỏng, rồi không liên thông.
-if [[ ${VOIP_TEST_PUSH:-0} != 1 && -z ${VOIP_TEST_LINK:-} ]]; then
+if [[ ${VOIP_TEST_PUSH:-0} != 1 && -z ${VOIP_TEST_LINK:-} && ${VOIP_TEST_RTP:-0} != 1 && ${VOIP_TEST_OUTAGE:-0} != 1 ]]; then
     VOIP_TEST_LINK=1 bash "$0"
     VOIP_TEST_LINK=0 bash "$0"
     exit 0
@@ -12,11 +12,28 @@ fi
 link=${VOIP_TEST_LINK:-1}
 # VOIP_TEST_STALE=1: kiểm thử cuộc gọi treo (tests/sip_stale.py), dùng tiền tố tên stale-.
 stale=${VOIP_TEST_STALE:-0}
+# VOIP_TEST_RTP=1: thời gian chờ RTP 20 giây, chỉ tính luồng tiếng (tests/sip_rtp_timeout.py). Chạy một lượt, không push.
+rtp=${VOIP_TEST_RTP:-0}
+# VOIP_TEST_OUTAGE=1: A đứt giữa cuộc gọi, B gửi tin trong hội thoại, A đổi địa chỉ (tests/sip_outage.py). Một lượt.
+outage=${VOIP_TEST_OUTAGE:-0}
+# Chọn ca chạy (msg info 481 reinvite), để trống thì chạy hết. Chỉ đọc khi VOIP_TEST_OUTAGE=1.
+outage_cases=
+if [[ $outage == 1 ]]; then outage_cases=${VOIP_TEST_OUTAGE_CASES:-}; fi
+if [[ $((stale + rtp + outage)) -gt 1 ]]; then
+    echo "VOIP_TEST_STALE, VOIP_TEST_RTP và VOIP_TEST_OUTAGE không dùng cùng lúc" >&2
+    exit 2
+fi
 client_script=sip_lan.py
 prefix=voip-test
 if [[ $stale == 1 ]]; then
     client_script=sip_stale.py
     prefix=stale
+elif [[ $rtp == 1 ]]; then
+    client_script=sip_rtp_timeout.py
+    prefix=rtpt
+elif [[ $outage == 1 ]]; then
+    client_script=sip_outage.py
+    prefix=outage
 fi
 host_path() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 image=${VOIP_IMAGE:-voip-server-test}
@@ -122,8 +139,12 @@ except urllib.error.HTTPError as error:
 else:
     raise SystemExit("Web quản trị chấp nhận nguồn lạ")
 '
+        if [[ $outage == 1 ]]; then
+            # Ghi vết SIP của pjsip vào log container để đối chiếu thời điểm BYE (408 hay hết RTP).
+            asterisk_rx "pjsip set logger on" >/dev/null
+        fi
         client=$(docker create --name "$prefix-client-$$" --network "$network" --ip 192.168.230.11 --entrypoint python3 \
-            -v "$tests_dir:/tests:ro" "${client_environment[@]}" "$image" "/tests/$client_script" 192.168.230.10 192.168.230.11)
+            -v "$tests_dir:/tests:ro" "${client_environment[@]}" "$image" "/tests/$client_script" 192.168.230.10 192.168.230.11 ${outage_cases})
         docker network connect --ip 172.30.32.2 "$hassio" "$client"
         if ! docker start -a "$client"; then
             docker logs "$container"

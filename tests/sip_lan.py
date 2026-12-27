@@ -721,6 +721,8 @@ class Call:
         self.call_id, self.a_contact, self.a_to = call_id, a_contact, a_to
         self.b_tag, self.b_remote, self.a_from = b_tag, b_remote, a_from
         self.cseq = {"A": 2, "B": 0}
+        # Địa chỉ RTP tổng đài dành cho chân B (từ SDP INVITE gửi B); establish() gán sau khi tạo.
+        self.b_rtp = None
 
 
 def establish(caller, callee):
@@ -759,7 +761,9 @@ def establish(caller, callee):
     caller.request("ACK", a_contact, a_to, call_id, 2)
     receive(callee, lambda first, _: first.startswith("ACK "))
     b_remote = re.search(r"<([^>]+)>", header(incoming, "contact"))[1]
-    return Call(caller, callee, call_id, a_contact, a_to, b_tag, b_remote, header(incoming, "from"))
+    call = Call(caller, callee, call_id, a_contact, a_to, b_tag, b_remote, header(incoming, "from"))
+    call.b_rtp = media_peer(offer)
+    return call
 
 
 def dialog_reinvite(call, side, offer_sdp, reply):
@@ -1327,6 +1331,10 @@ def reinvite_media(call, kind, offer, forward=False):
 def verify_source_change(caller, callee, kind):
     """Wi-Fi -> 4G: A đổi cổng nguồn RTP, re-INVITE giữ nguyên SDP. Kiểm: phục hồi, đổi qua lại, chống gói giả."""
     call = establish(caller, callee)
+    # B vẫn gửi tiếng đều như điện thoại thật (im lặng cũng là gói RTP). Không có luồng này, tổng đài
+    # cắt chân tiếng của B sau rtp_timeout 20 giây (cả khi kịch bản là video), và kịch bản đổi nguồn bị hỏng.
+    b_talks = threading.Event()
+    threading.Thread(target=pump, args=(callee.media, call.b_rtp, 8, 6, b_talks, 160, 160), daemon=True).start()
     first = media_sock(caller, kind)
     second = udp_socket()  # nguồn mới của A (cổng khác, IP cùng máy kiểm thử)
     if kind == "video":
@@ -1377,6 +1385,7 @@ def verify_source_change(caller, callee, kind):
     print(f"  [{kind}] gói giả chen vào khi luồng đang chạy: B nhận thật {real_n}, giả {fake_n}", flush=True)
     assert fake_n == 0, f"{kind}: gói giả cướp luồng đang chạy ({fake_n} gói)"
     assert real_n >= 60, f"{kind}: luồng thật bị gián đoạn ({real_n} gói)"
+    b_talks.set()
     end_call(call)
     attacker.close()
     print(f"PASS: {kind}: đổi nguồn giữ SDP phục hồi, đổi ngược phục hồi, gói giả không cướp luồng đang chạy",

@@ -14,9 +14,10 @@ from sip_lan import (CALLEE, CALLER, CLIENT_IP, SERVER, SERVER_IP, Phone, codec_
                      media_peer, receive, send, token, udp_socket, wait_for)
 
 
-# Thời gian tối đa chờ tổng đài cúp cuộc gọi sau khi máy gọi biến mất. Sản phẩm dùng rtp_timeout 60 giây.
+# Thời gian tối đa chờ tổng đài cúp cuộc gọi sau khi máy gọi biến mất. Sản phẩm dùng rtp_timeout 20 giây.
 STALE_LIMIT = 100
-MIN_HANGUP_SECONDS = 45
+# Tổng đài cắt sau 20 giây không tiếng; cắt sớm hơn 15 giây là lỗi.
+MIN_HANGUP_SECONDS = 15
 
 
 def establish(caller, callee):

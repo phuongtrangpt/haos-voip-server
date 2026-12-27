@@ -1,0 +1,91 @@
+--- a/chan_pjsip.c
++++ b/chan_pjsip.c
+@@ -2811,6 +2811,79 @@
+ 	return data;
+ }
+ 
++/*
++ * Bản vá VoIP: tin nhắn trong hội thoại được gửi như một giao dịch riêng, không gắn với hộp thoại.
++ *
++ * Dây SIP không đổi: cùng Call-ID, thẻ From/To, tuyến Route, transport và CSeq lấy từ bộ đếm của hộp
++ * thoại. Khác biệt duy nhất là giao dịch không thuộc hộp thoại. Lý do: khi máy nhận đã đứt mạng, giao dịch
++ * MESSAGE treo tới Timer F (32 giây) rồi nhận 408 nội bộ. Với giao dịch thuộc hộp thoại, pjsip coi 408 đó
++ * là hộp thoại chết (RFC 3261 12.2.1.2) và gửi BYE Reason 408, làm rớt cuộc gọi dù tiếng vẫn chạy.
++ * Tin trong cuộc gọi chỉ là dữ liệu phụ, không đáng kết thúc cuộc gọi. Máy nhận trả 481 thật thì vẫn
++ * kết thúc cuộc gọi như trước (xem forwarded_message_done).
++ */
++
++/*! \brief Bản vá VoIP: kết thúc cuộc gọi trong luồng serializer, sau khi máy nhận trả 481 cho MESSAGE. */
++static int hangup_after_forwarded_481(void *data)
++{
++	struct ast_sip_session *session = data;
++
++	if (session->channel) {
++		ast_queue_hangup(session->channel);
++	}
++	ao2_cleanup(session);
++	return 0;
++}
++
++/*! \brief Bản vá VoIP: nhận kết quả giao dịch MESSAGE đã chuyển, chạy trong luồng pjsip. */
++static void forwarded_message_done(void *token, pjsip_event *e)
++{
++	struct ast_sip_session *session = token;
++	int status = e->body.tsx_state.tsx->status_code;
++
++	if (status == PJSIP_SC_CALL_TSX_DOES_NOT_EXIST) {
++		/* 481 thật: máy nhận không còn hội thoại, cuộc gọi kết thúc. */
++		ao2_ref(session, +1);
++		if (ast_sip_push_task(session->serializer, hangup_after_forwarded_481, session)) {
++			ao2_cleanup(session);
++		}
++	} else if (status >= 300) {
++		/* Hết giờ, mất kết nối hoặc máy nhận từ chối khác: tin bị bỏ, cuộc gọi vẫn giữ. */
++		ast_debug(1, "Tin trong hội thoại không được máy nhận xác nhận (%d), cuộc gọi vẫn giữ\n", status);
++	}
++	ao2_cleanup(session);
++}
++
++/*! \brief Bản vá VoIP: gửi MESSAGE đã dựng trong hộp thoại bằng giao dịch riêng (xem chú thích phía trên). */
++static void send_message_outside_dialog(pjsip_tx_data *tdata, struct ast_sip_session *session)
++{
++	pjsip_dialog *dlg = session->inv_session->dlg;
++	pjsip_cseq_hdr *cseq = PJSIP_MSG_CSEQ_HDR(tdata->msg);
++	pj_status_t status;
++
++	/* Giống pjsip_dlg_send_request: CSeq và transport lấy từ hộp thoại tại thời điểm gửi. */
++	pjsip_dlg_inc_lock(dlg);
++	cseq->cseq = dlg->local.cseq++;
++	pjsip_tx_data_invalidate_msg(tdata);
++	pjsip_tx_data_set_transport(tdata, &dlg->tp_sel);
++	if (dlg->via_addr.host.slen > 0) {
++		tdata->via_addr = dlg->via_addr;
++		tdata->via_tp = dlg->via_tp;
++	}
++	pjsip_dlg_dec_lock(dlg);
++
++	/*
++	 * Giữ phiên tới khi giao dịch kết thúc. Nếu không tạo được giao dịch (hết bộ nhớ) thì pjsip
++	 * không gọi lại, tham chiếu này rò một lần: chấp nhận vì hiếm và không ảnh hưởng cuộc gọi.
++	 */
++	ao2_ref(session, +1);
++	status = pjsip_endpt_send_request(ast_sip_get_pjsip_endpoint(), tdata, -1, session,
++		forwarded_message_done);
++	if (status != PJ_SUCCESS) {
++		ast_log(LOG_WARNING, "Không gửi được tin trong hội thoại tới %s (%d)\n",
++			ast_sorcery_object_get_id(session->endpoint), status);
++	}
++}
++
+ static int sendtext(void *obj)
+ {
+ 	struct sendtext_data *data = obj;
+@@ -2874,7 +2947,7 @@
+ 			pjsip_tx_data_invalidate_msg(tdata);
+ 		}
+ 
+-		ast_sip_send_request(tdata, data->session->inv_session->dlg, data->session->endpoint, NULL, NULL);
++		send_message_outside_dialog(tdata, data->session);
+ 	}
+ 
+ 	ao2_cleanup(data);

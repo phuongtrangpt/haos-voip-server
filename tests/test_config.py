@@ -128,16 +128,17 @@ class ConfigurationTest(unittest.TestCase):
             self.assertNotIn("\n#", "\n" + content, name)
 
     def test_downloads_retry_verify_and_fall_back_in_both_stages(self):
-        # Hai tầng tải (opus, rtp) đều qua fetch-verified.sh: thử lại, kiểm SHA-256 ghim, có nguồn dự phòng.
+        # Ba tầng tải (opus, rtp, sdp) đều qua fetch-verified.sh: thử lại, kiểm SHA-256 ghim, có nguồn dự phòng.
         dockerfile = (ROOT / "voip_server/Dockerfile").read_text(encoding="utf-8")
         script = (ROOT / "voip_server/fetch-verified.sh").read_text(encoding="utf-8")
         self.assertNotIn("wget -q \"$ast", dockerfile)
-        self.assertEqual(dockerfile.count("fetch-verified res_"), 2)
+        self.assertEqual(dockerfile.count("fetch-verified res_"), 3)
         self.assertEqual(dockerfile.count("fetch-verified ex_opus.h") + dockerfile.count("fetch-verified codec_opus"), 2)
         for pin in ("1a9b13f3c181e9409faa21592cf9be5858a9aee1cd3369c448ae9aff8cce24f3",
                     "b35e8917fb42cb371e8ef37a45a46aca3988130ebc38b7b8c0ff533d65756bba",
                     "4cfd088a445233ae0c9b7d823d7918dd2561cbaf7e2f458d5f4c552fe8f504f3",
-                    "c6326f68f80d3f66f22635ceb85da4b6ba4f13f41f4eff4647b541e7f3b7b461"):
+                    "c6326f68f80d3f66f22635ceb85da4b6ba4f13f41f4eff4647b541e7f3b7b461",
+                    "8d29b696ef5897db56b4a043aed54e9eca7e932cde1c24404442cee931c2d805"):
             self.assertIn(pin, dockerfile)
         self.assertIn("codeload.github.com/asterisk/asterisk/tar.gz/refs/tags/22.9.0#", dockerfile)
         self.assertIn("codeload.github.com/traud/asterisk-opus/tar.gz/a959f072d3f364be983dd27e6e250b038aaef747", dockerfile)
@@ -192,10 +193,19 @@ class ConfigurationTest(unittest.TestCase):
         self.assertNotIn("videonativeformat", dialplan)
 
     def test_stale_calls_are_hung_up_by_rtp_timeout(self):
-        # Máy mất mạng không gửi BYE: tổng đài phải cúp sau 60 giây không RTP, giữ máy được 600 giây.
+        # Máy mất mạng không gửi BYE: tổng đài phải cúp sau 20 giây không tiếng, giữ máy được 600 giây.
         config = voip.render(self.options)["pjsip.conf"]
-        self.assertIn("\nrtp_timeout=60\nrtp_timeout_hold=600\n", config)
-        self.assertGreater(60, 45)  # lớn hơn 45 giây nortp của ứng dụng
+        self.assertIn("\nrtp_timeout=20\nrtp_timeout_hold=600\n", config)
+
+    def test_audio_only_rtp_timeout_patch_is_pinned_and_applied(self):
+        # Bản vá chỉ hẹn giờ cho luồng tiếng; Dockerfile phải ghim đúng mã nguồn và áp bản vá với fuzz 0.
+        root = Path(__file__).resolve().parents[1]
+        patch = (root / "voip_server" / "patches" / "res_pjsip_rtp_timeout_audio.patch").read_text(encoding="utf-8")
+        self.assertIn("if (rtp_timeout && session_media->type == AST_MEDIA_TYPE_AUDIO) {", patch)
+        dockerfile = (root / "voip_server" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("8d29b696ef5897db56b4a043aed54e9eca7e932cde1c24404442cee931c2d805", dockerfile)
+        self.assertIn("patch -p1 --forward --fuzz=0 res_pjsip_sdp_rtp.c < res_pjsip_rtp_timeout_audio.patch", dockerfile)
+        self.assertIn("-lpjsip -lpjmedia -lpj;", dockerfile)
 
     def test_busy_lock_logs_which_key_is_held(self):
         # Mỗi đường báo bận ghi NOTICE: khóa máy nhận, khóa máy gọi, hoặc chính mình.

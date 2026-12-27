@@ -67,15 +67,99 @@ RUN set -eu; \
     readelf -d res_rtp_asterisk.so | grep NEEDED | sort > new.needed; \
     diff pkg.needed new.needed
 
+# Dựng lại res_pjsip_sdp_rtp.so với bản vá hẹn giờ RTP chỉ cho luồng tiếng (patches/res_pjsip_rtp_timeout_audio.patch).
+# Bản gốc đặt timer cho mọi luồng: hình im quá rtp_timeout cúp cả cuộc gọi dù tiếng vẫn chạy.
+# Ghim SHA-256 mã nguồn 22.9.0; bản vá phải khớp hoàn toàn (fuzz 0), gói phải đúng 22.9.0, nếu không build lỗi.
+# Phụ thuộc vào tầng rtp để buộc BuildKit đợi, tránh hai tầng cùng tải GitHub.
+FROM ${BUILD_FROM} AS sdp
+RUN apk add --no-cache asterisk~22.9.0 asterisk-dev~22.9.0 pjproject-dev openssl-dev gcc musl-dev patch binutils
+WORKDIR /src
+COPY patches/res_pjsip_rtp_timeout_audio.patch /src/
+COPY --from=rtp /src/res_rtp_asterisk.so /tmp/thu-tu-sau-tang-rtp
+COPY --chmod=755 fetch-verified.sh /usr/local/bin/fetch-verified
+RUN sed -i 's/\r$//' /usr/local/bin/fetch-verified
+RUN set -eu; \
+    apk list -I asterisk asterisk-dev | grep -Eq '^asterisk-22\.9\.0-r[0-9]+ ' \
+        && apk list -I asterisk-dev | grep -Eq '^asterisk-dev-22\.9\.0-r[0-9]+ ' \
+        || { echo "Gói asterisk/asterisk-dev không phải 22.9.0: $(apk list -I asterisk asterisk-dev)" >&2; exit 1; }; \
+    ast=https://raw.githubusercontent.com/asterisk/asterisk/22.9.0; \
+    fetch-verified res_pjsip_sdp_rtp.c 8d29b696ef5897db56b4a043aed54e9eca7e932cde1c24404442cee931c2d805 \
+        "$ast/res/res_pjsip_sdp_rtp.c" "https://codeload.github.com/asterisk/asterisk/tar.gz/refs/tags/22.9.0#asterisk-22.9.0/res/res_pjsip_sdp_rtp.c"; \
+    patch -p1 --forward --fuzz=0 res_pjsip_sdp_rtp.c < res_pjsip_rtp_timeout_audio.patch; \
+    if gcc -dM -E -x c /dev/null | grep -q '#define __BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__'; then \
+        endian='-DPJ_IS_LITTLE_ENDIAN=1 -DPJ_IS_BIG_ENDIAN=0'; else endian='-DPJ_IS_LITTLE_ENDIAN=0 -DPJ_IS_BIG_ENDIAN=1'; fi; \
+    gcc -shared -fPIC -O2 -pthread $endian -DAST_MODULE="\"res_pjsip_sdp_rtp\"" \
+        -DAST_MODULE_SELF_SYM="__internal_res_pjsip_sdp_rtp_self" \
+        -o res_pjsip_sdp_rtp.so res_pjsip_sdp_rtp.c -lpjsip -lpjmedia -lpj; \
+    nm -D --undefined-only /usr/lib/asterisk/modules/res_pjsip_sdp_rtp.so | awk '{print $2}' | sort -u > pkg.syms; \
+    nm -D --undefined-only res_pjsip_sdp_rtp.so | awk '{print $2}' | sort -u > new.syms; \
+    if comm -13 pkg.syms new.syms | grep -q .; then echo "Mô-đun mới có ký hiệu không có trong gói:" >&2; comm -13 pkg.syms new.syms >&2; exit 1; fi; \
+    readelf -d /usr/lib/asterisk/modules/res_pjsip_sdp_rtp.so | grep NEEDED | sort > pkg.needed; \
+    readelf -d res_pjsip_sdp_rtp.so | grep NEEDED | sort > new.needed; \
+    diff pkg.needed new.needed
+
+# Dựng lại chan_pjsip.so với bản vá tin trong hội thoại (patches/chan_pjsip_message_outside_dialog.patch).
+# MESSAGE chuyển trong cuộc gọi được gửi như giao dịch riêng: máy nhận đã đứt mạng không làm 408 của
+# hộp thoại kết thúc cuộc gọi. Dây SIP giữ nguyên; 481 thật vẫn kết thúc cuộc gọi. Mô-đun gồm ba tệp
+# nguồn như Asterisk; ghim SHA-256 từng tệp, bản vá phải khớp hoàn toàn (fuzz 0).
+# Phụ thuộc vào tầng sdp để buộc BuildKit đợi, tránh hai tầng cùng tải GitHub.
+FROM ${BUILD_FROM} AS chan
+RUN apk add --no-cache asterisk~22.9.0 asterisk-dev~22.9.0 pjproject-dev openssl-dev gcc musl-dev patch binutils
+WORKDIR /src
+COPY patches/chan_pjsip_message_outside_dialog.patch /src/
+COPY --from=sdp /src/res_pjsip_sdp_rtp.so /tmp/thu-tu-sau-tang-sdp
+COPY --chmod=755 fetch-verified.sh /usr/local/bin/fetch-verified
+RUN sed -i 's/\r$//' /usr/local/bin/fetch-verified
+RUN set -eu; \
+    apk list -I asterisk asterisk-dev | grep -Eq '^asterisk-22\.9\.0-r[0-9]+ ' \
+        && apk list -I asterisk-dev | grep -Eq '^asterisk-dev-22\.9\.0-r[0-9]+ ' \
+        || { echo "Gói asterisk/asterisk-dev không phải 22.9.0: $(apk list -I asterisk asterisk-dev)" >&2; exit 1; }; \
+    ast=https://raw.githubusercontent.com/asterisk/asterisk/22.9.0; \
+    fa=https://codeload.github.com/asterisk/asterisk/tar.gz/refs/tags/22.9.0; \
+    mkdir -p pjsip/include; \
+    fetch-verified chan_pjsip.c 4ed124e6e088f9dfeabd06887a4693d7d53b2121d0cc6bac8e6821e0cf2945ea \
+        "$ast/channels/chan_pjsip.c" "$fa#asterisk-22.9.0/channels/chan_pjsip.c"; \
+    fetch-verified pjsip/include/chan_pjsip.h 59d439f5096f3bac556a2c7aee5f8b36a368fc51fc478385898743c0f5e32a74 \
+        "$ast/channels/pjsip/include/chan_pjsip.h" "$fa#asterisk-22.9.0/channels/pjsip/include/chan_pjsip.h"; \
+    fetch-verified pjsip/include/dialplan_functions.h ecc5a2284f4a471f26caa823b48fef2218509cf62944a5d759a0d478b20be44d \
+        "$ast/channels/pjsip/include/dialplan_functions.h" "$fa#asterisk-22.9.0/channels/pjsip/include/dialplan_functions.h"; \
+    fetch-verified pjsip/include/cli_functions.h 9a350a4ef369de6d99eaf742e063ce384dc2c45a1a07e3b275f8f21ee3b7dc5f \
+        "$ast/channels/pjsip/include/cli_functions.h" "$fa#asterisk-22.9.0/channels/pjsip/include/cli_functions.h"; \
+    fetch-verified pjsip/dialplan_functions.c c163470ae19a8b56599656729f96da1153ce20b35dd5174dcba31b7cbbae0a6a \
+        "$ast/channels/pjsip/dialplan_functions.c" "$fa#asterisk-22.9.0/channels/pjsip/dialplan_functions.c"; \
+    fetch-verified pjsip/cli_commands.c 941cf503d205b22f38945276f601469f679c2cde4a21acefb3dbb5e9a65771af \
+        "$ast/channels/pjsip/cli_commands.c" "$fa#asterisk-22.9.0/channels/pjsip/cli_commands.c"; \
+    patch -p1 --forward --fuzz=0 chan_pjsip.c < chan_pjsip_message_outside_dialog.patch; \
+    if gcc -dM -E -x c /dev/null | grep -q '#define __BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__'; then \
+        endian='-DPJ_IS_LITTLE_ENDIAN=1 -DPJ_IS_BIG_ENDIAN=0'; else endian='-DPJ_IS_LITTLE_ENDIAN=0 -DPJ_IS_BIG_ENDIAN=1'; fi; \
+    gcc -shared -fPIC -O2 -pthread $endian -DAST_MODULE="\"chan_pjsip\"" \
+        -DAST_MODULE_SELF_SYM="__internal_chan_pjsip_self" \
+        -o chan_pjsip.so chan_pjsip.c pjsip/dialplan_functions.c pjsip/cli_commands.c \
+        -lpjsip-ua -lpjsip-simple -lpjsip -lpjmedia -lpj; \
+    nm -D --undefined-only /usr/lib/asterisk/modules/chan_pjsip.so | awk '{print $2}' | sort -u > pkg.syms; \
+    nm -D --undefined-only chan_pjsip.so | awk '{print $2}' | sort -u > new.syms; \
+    # Ký hiệu mới chỉ được phép lấy từ libpjsip (pjsip_endpt_send_request, pjsip_tx_data_set_transport).
+    nm -D --defined-only /usr/lib/libpjsip.so.2 | awk '{print $3}' | sort -u > libpjsip.syms; \
+    if comm -13 pkg.syms new.syms | comm -23 - libpjsip.syms | grep -q .; then \
+        echo "Mô-đun mới có ký hiệu không có trong gói hoặc libpjsip:" >&2; \
+        comm -13 pkg.syms new.syms | comm -23 - libpjsip.syms >&2; exit 1; \
+    fi; \
+    readelf -d /usr/lib/asterisk/modules/chan_pjsip.so | grep NEEDED | sort > pkg.needed; \
+    readelf -d chan_pjsip.so | grep NEEDED | sort > new.needed; \
+    diff pkg.needed new.needed
+
 FROM ${BUILD_FROM}
 ENV TZ=Asia/Ho_Chi_Minh
 RUN apk add --no-cache asterisk asterisk-srtp asterisk-opus python3 py3-google-auth py3-requests py3-cryptography tzdata \
     && ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime
 COPY --from=opus /src/res_format_attr_opus.so /src/codec_opus_open_source.so /usr/lib/asterisk/modules/
 COPY --from=rtp /src/res_rtp_asterisk.so /usr/lib/asterisk/modules/res_rtp_asterisk.so
+COPY --from=sdp /src/res_pjsip_sdp_rtp.so /usr/lib/asterisk/modules/res_pjsip_sdp_rtp.so
+COPY --from=chan /src/chan_pjsip.so /usr/lib/asterisk/modules/chan_pjsip.so
 RUN grep -q 'RTP NAT STUN' /usr/lib/asterisk/modules/res_rtp_asterisk.so \
  && grep -q 'RTP NAT relearn' /usr/lib/asterisk/modules/res_rtp_asterisk.so \
  && grep -q 'bộ đệm nhận UDP' /usr/lib/asterisk/modules/res_rtp_asterisk.so
+RUN grep -q 'Tin trong hội thoại không được máy nhận xác nhận' /usr/lib/asterisk/modules/chan_pjsip.so
 RUN test -f /usr/lib/asterisk/modules/chan_pjsip.so \
     && test -f /usr/lib/asterisk/modules/res_pjsip_registrar.so \
     && test -f /usr/lib/asterisk/modules/res_srtp.so \

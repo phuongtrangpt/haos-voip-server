@@ -123,10 +123,11 @@ rtp_symmetric=yes
 force_rport=yes
 rewrite_contact=yes
 rtp_keepalive=2
-; Máy rớt mạng không gửi BYE: không có RTP quá 60 giây thì tổng đài cúp cuộc gọi và nhả khóa
-; voip-line (ứng dụng tự thoát sau 45 giây nortp). Giữ máy (sendonly/inactive) được 600 giây.
-; Video một chiều vẫn có thoại hai chiều nên không bị coi là mất RTP.
-rtp_timeout=60
+; Máy rớt mạng không gửi BYE: không có TIẾNG (RTP luồng âm thanh) quá 20 giây thì tổng đài cúp cuộc
+; gọi và nhả khóa voip-line; tổng đài cắt trước thời gian 45 giây nortp của ứng dụng.
+; Chỉ luồng tiếng được tính (bản vá res_pjsip_rtp_timeout_audio.patch): hình im không cúp cuộc gọi.
+; Giữ máy (sendonly/inactive) được 600 giây.
+rtp_timeout=20
 rtp_timeout_hold=600
 {endpoint_options}
 """]
