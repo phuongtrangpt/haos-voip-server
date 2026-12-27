@@ -194,6 +194,12 @@ final class CallSession {
     private final NetRecovery netRecover = new NetRecovery();
     /** Thời điểm đổi mạng gần nhất (elapsedRealtime), dùng cho log NET_RECOVER. */
     private long netSwitchedAt = -1;
+    /** Bản thử .thu: bật CGDSdk và CALL_STACK (vòng 8: phương án B đã áp dụng cho mọi bản). */
+    private boolean trialBuild;
+    /** Cổng gửi trong hộp thoại sau đổi/mất mạng: chỉ mở sau REGISTERED mới (vòng 8). */
+    private final DialogGate dialogGate = new DialogGate();
+    /** SDK vừa báo lỗi IO kênh; trạng thái Updating sau đó được coi là giả. */
+    private boolean ioStale;
     /** Nhịp kiểm tra nối lại sau đổi mạng; chỉ chạy khi {@link NetRecovery#active()}. */
     private final Runnable netRecoverTick = this::onNetRecoverTick;
     private static final long NET_RECOVER_TICK_MS = 500;
@@ -467,6 +473,12 @@ final class CallSession {
             core.setRing(null);
             core.setRingDuringIncomingEarlyMedia(false);
         }
+        // Sửa hộp thoại sau đổi mạng: phương án B (ứng dụng tự làm, tắt repair của SDK) hoặc A (SDK tự làm).
+        // Chỉ bản thử ".thu"; cấu hình phải đặt trước core.start().
+        repairByApp = NetRepairPlan.useAppRepair(context.getPackageName(), Log.isLoggable("CGDRepair", Log.DEBUG));
+        trialBuild = NetRepairPlan.isTrial(context.getPackageName());
+        if (repairByApp) core.getConfig().setInt("sip", "repair_broken_calls", 0);
+        Log.i("CallGiaDinh", "NET_REPAIR mode=" + (repairByApp ? "app" : "sdk") + " call=" + (wakeId == null ? "-" : wakeId));
         SipTuning.apply(core);
         // Video: Core chỉ khai báo khả năng. Cờ capture tắt: camera chỉ được tạo khi người dùng bấm bật
         // (syncCamera); cuộc gọi bắt đầu bằng thoại và chính sách không tự khởi tạo hay tự chấp nhận video.
@@ -500,6 +512,7 @@ final class CallSession {
         core.addListener(new CoreListenerStub() {
             @Override public void onAccountRegistrationStateChanged(Core c, Account account,
                     RegistrationState state, String message) {
+                if (state == RegistrationState.Failed) lastRegFailAt = SystemClock.elapsedRealtime();
                 if (state == RegistrationState.Ok) SipIndicator.setRegistered(c, true);
                 else if (state == RegistrationState.Failed || state == RegistrationState.Cleared) {
                     SipIndicator.setRegistered(c, false);
@@ -509,6 +522,15 @@ final class CallSession {
                         || state == RegistrationState.Failed || state == RegistrationState.Cleared) {
                     sipRegistered = state == RegistrationState.Ok;
                     netDisturbedAt = SystemClock.elapsedRealtime();
+                    regOkAt = state == RegistrationState.Ok ? netDisturbedAt : -1;
+                    if (state == RegistrationState.Progress) sdkProgressAt = netDisturbedAt;
+                    if (state == RegistrationState.Ok) {
+                        sdkOkAt = netDisturbedAt;
+                        rtcpRegAt = netDisturbedAt;
+                        dialogGate.onRegistered(netDisturbedAt);
+                        // Mở cổng: đẩy vòng sửa hộp thoại chạy để gửi việc đã hoãn sau re-INVITE đầu tiên.
+                        if (repairByApp && dialogGate.size() > 0) handler.post(repairTick);
+                    }
                     netRecover.onRegistration(netDisturbedAt, state == RegistrationState.Ok ? NetRecovery.Reg.OK
                             : state == RegistrationState.Progress ? NetRecovery.Reg.PROGRESS
                             : state == RegistrationState.Failed ? NetRecovery.Reg.FAILED : NetRecovery.Reg.CLEARED);
@@ -518,8 +540,15 @@ final class CallSession {
                 if (state == RegistrationState.Ok) {
                     trace("SIP_REGISTERED");
                     finishSipDiagnostics("registered");
-                    // Đăng ký lại giữa cuộc gọi (đổi mạng) không được đè trạng thái.
-                    if (talking) return;
+                    // Đăng ký lại giữa cuộc gọi (đổi mạng) không được đè trạng thái; nếu chữ đăng ký lỗi đang nằm lại thì
+                    // khôi phục trạng thái đàm thoại (vòng 14).
+                    if (talking) {
+                        if (CallStatusRule.isRegFailedText(status)) {
+                            show(CallStatusRule.talkStatus(held, active != null
+                                    && active.getState() == Call.State.PausedByRemote));
+                        }
+                        return;
+                    }
                     if (outgoing == null) {
                         if (!awaitingAnswer) show(decline ? "Đang gửi từ chối…" : "Đã đăng ký. Đang nhận cuộc gọi…");
                     } else if (!dialStarted) {
@@ -548,8 +577,9 @@ final class CallSession {
                 }
                 if (state == RegistrationState.Failed) {
                     trace("SIP_REGISTER_FAILED");
-                    finishSipDiagnostics("registration_failed");
-                    show("Đăng ký SIP thất bại. Kiểm tra mạng và mật khẩu.");
+                    // Chẩn đoán cuộc gọi đã kết thúc khi đàm thoại; lỗi đăng ký giữa cuộc gọi không đóng nó (vòng 14).
+                    if (!talking) finishSipDiagnostics("registration_failed");
+                    if (CallStatusRule.regFailedShowsText(talking)) show(CallStatusRule.REG_FAILED);
                 }
             }
 
@@ -580,7 +610,7 @@ final class CallSession {
                 } else if (sameCall(call, active) || (active == null && outgoing != null && dialStarted
                         && state == Call.State.OutgoingInit)) {
                     if (active == null) active = call;
-                    onActiveCallState(call, state);
+                    onActiveCallState(call, state, message);
                 } else {
                     Log.i("CallGiaDinh", "CALL_STATE_IGNORED state=" + state
                             + " sameNative=" + sameCall(call, active) + " hasActive=" + (active != null));
@@ -607,14 +637,27 @@ final class CallSession {
     }
 
     private void onActiveCallState(Call call, Call.State state) {
+        onActiveCallState(call, state, null);
+    }
+
+    private void onActiveCallState(Call call, Call.State state, String sdkMessage) {
+        if (DialogGate.isIoErrorMessage(sdkMessage)) ioStale = true;
+        else if (state == Call.State.StreamsRunning) ioStale = false;
         if (state == Call.State.Connected || state == Call.State.StreamsRunning) {
             handler.removeCallbacks(connectCheck);
         }
         // Chỉ ghi trong lúc đổi mức hoặc re-INVITE video đang bay: đối chiếu thời điểm từng trạng thái SIP/luồng.
-        if (levelChange.active() || videoUpdating) {
+        // Mọi lần đổi trạng thái SIP/luồng (kể cả Updating treo sau đổi mạng), kèm giữ máy và đăng ký.
+        {
             long since = levelChange.active() ? SystemClock.elapsedRealtime() - levelChange.stageStartedAt() : -1;
             Log.i("CallGiaDinh", "CALL_STATE call=" + (wakeId == null ? "-" : wakeId) + " state=" + state.name()
-                    + " stage=" + levelChange.stage().name() + " elapsedMs=" + since);
+                    + " stage=" + (levelChange.active() ? levelChange.stage().name() : "-") + " elapsedMs=" + since
+                    + " held=" + held + " reg=" + sipRegistered + " video=" + videoUpdating
+                    + " sdk=" + sdkText(sdkMessage));
+            // Chỉ trạng thái Updating: ghi ngăn xếp Java để biết đường đi vào SDK (core.iterate hay lệnh của ứng dụng).
+            if (state == Call.State.Updating && trialBuild) {
+                Log.i("CallGiaDinh", "CALL_STACK call=" + (wakeId == null ? "-" : wakeId) + " state=Updating frames=" + javaStack());
+            }
         }
         if (state == Call.State.OutgoingRinging && !ending && !earlyMedia && !answered) {
             ringing = true;
@@ -679,6 +722,9 @@ final class CallSession {
         mediaPackets = -1;
         mediaProgressAt = SystemClock.elapsedRealtime();
         mediaFlow = new MediaFlow(mediaProgressAt);
+        outage.onTalkStart(mediaProgressAt);
+        handler.removeCallbacks(outageTick);
+        handler.post(outageTick);
         handler.post(this::sampleQuality);
         show("Đang đàm thoại");
         traceCodec();
@@ -741,10 +787,24 @@ final class CallSession {
 
     void toggleHold() {
         if (active == null || !talking || ending) return;
+        if (dialogGate.defer("hold", this::holdNow)) {
+            Log.i("CallGiaDinh", "APP_CALL name=hold phase=deferred reason=gate");
+            return;
+        }
+        if (peerGate.defer("hold", this::holdNow, SystemClock.elapsedRealtime())) {
+            Log.i("CallGiaDinh", "APP_CALL name=hold phase=deferred reason=peer");
+            return;
+        }
+        holdNow();
+    }
+
+    /** Giữ/tiếp tục theo trạng thái đọc lúc gửi, để không dùng trạng thái cũ sau khi cổng mở. */
+    private void holdNow() {
+        if (active == null || !talking || ending) return;
         Call.State state = active.getState();
         // Bỏ qua khi đang thương lượng lại, tránh gửi hai re-INVITE chồng nhau.
-        if (state == Call.State.Paused) active.resume();
-        else if (state == Call.State.StreamsRunning || state == Call.State.PausedByRemote) active.pause();
+        if (state == Call.State.Paused) { appBefore("resume"); active.resume(); appAfter("resume", 0); }
+        else if (state == Call.State.StreamsRunning || state == Call.State.PausedByRemote) { appBefore("pause"); active.pause(); appAfter("pause", 0); }
     }
 
     boolean speakerOn() {
@@ -784,7 +844,10 @@ final class CallSession {
     }
 
     void sendDtmf(char digit) {
-        if (talking && !ending && active != null) active.sendDtmf(digit);
+        if (talking && !ending && active != null) {
+            if (dialogGate.defer("dtmf#" + System.nanoTime(), () -> sendDtmf(digit))) return;
+            active.sendDtmf(digit);
+        }
     }
 
     // ===== Gọi video =====
@@ -839,7 +902,11 @@ final class CallSession {
                 + " upKbps=" + video.getUploadBandwidth() + " downKbps=" + video.getDownloadBandwidth()
                 + " lossMine=" + video.getSenderLossRate() + " lossChain=" + video.getReceiverLossRate()
                 + " jitterMineMs=" + video.getSenderInterarrivalJitter() * 1000f
-                + " jitterChainMs=" + video.getReceiverInterarrivalJitter() * 1000f);
+                + " jitterChainMs=" + video.getReceiverInterarrivalJitter() * 1000f
+                // Mức đặt (kbps video, upload của Core gồm âm thanh) để so với upKbps đo được ở trên.
+                + " level=" + qualityLevel
+                + " setKbps=" + VideoQuality.kbps(qualityLevel, networkUnmetered())
+                + " setUpKbps=" + VideoQuality.uploadKbps(qualityLevel, networkUnmetered()));
     }
     private boolean highAllowed;
     private VideoQuality.Level remoteCapLevel;
@@ -902,6 +969,8 @@ final class CallSession {
     }
     /** Máy nhận tự đề nghị nhận hình khi chiều nhận tắt mà dữ liệu hình vẫn tới (VideoRecovery.ReceiveReoffer). */
     private final VideoRecovery.ReceiveReoffer receiveReoffer = new VideoRecovery.ReceiveReoffer();
+    /** Đã ghi log VIDEO_LEVEL_HOLD cho lần chờ hiện tại (vòng 15). */
+    private boolean levelQuietLogged;
     private final Runnable levelRetry = () -> {
         levelRetryPending = false;
         if (!talking || ending || completed || active == null || !levelChange.active()) return;
@@ -923,6 +992,86 @@ final class CallSession {
     private final VideoRecovery.KeyframeRequest keyframe = new VideoRecovery.KeyframeRequest();
     /** Đếm khung khóa hỏng lặp để hạ trần nhận (xem VideoRecovery.KeyframeStorm). */
     private final VideoRecovery.KeyframeStorm storm = new VideoRecovery.KeyframeStorm();
+    /** Hình đứng (fps giải mã thấp): xin khung khóa sớm và hạ trần nhận khi đứng lâu hoặc lặp lại (VideoRecovery.FreezeWatch). */
+    private final VideoRecovery.FreezeWatch freeze = new VideoRecovery.FreezeWatch();
+    /** Tự tắt camera tạm khi mạng nghẽn nặng (không re-INVITE), giữ tiếng (VideoRecovery.LinkRelief). */
+    private final VideoRecovery.LinkRelief linkRelief = new VideoRecovery.LinkRelief();
+    /** Camera bị tắt tạm khi đang dùng 4G/5G, đến khi mức đã hạ về trần di động (khác với người dùng tự tắt). */
+    private boolean meteredPaused;
+    /** Giám sát kẹt/mất tiếng sau đổi mạng (xem CallWatch). */
+    private final CallWatch linkWatch = new CallWatch();
+    /** Mất kết nối giữa cuộc gọi (mất mạng hẳn hoặc hết gói tiếng): NƠI DUY NHẤT quyết định, xem {@link NetOutage}. */
+    private final NetOutage outage = new NetOutage();
+    /** Kiểm lại mất mạng hẳn sau onLost (vòng 11), xem NetLossCheck. */
+    private final NetLossCheck netLossCheck = new NetLossCheck();
+    /** Bên kia có thể đang đứt: hoãn cap, VFU của ứng dụng, re-INVITE và giữ máy; BYE không qua đây (vòng 10). */
+    private final PeerGate peerGate = new PeerGate();
+    private boolean peerHoldLogged;
+    private final Runnable outageTick = this::onOutageTick;
+    private static final long OUTAGE_TICK_MS = 500;
+    /** Đang hiện "Đang kết nối lại…" do {@link NetOutage}; khi đúng thì không để chữ mất luồng ghi đè. */
+    private boolean outageShowing;
+    /** Đứng hình do bên kia tạm tắt hình (xem VideoRecovery.StillPeer). */
+    private final VideoRecovery.StillPeer stillPeer = new VideoRecovery.StillPeer();
+    private boolean stillLogged;
+    /** Mốc đăng ký Ok gần nhất, -1 nếu không đăng ký Ok. */
+    private long regOkAt = -1;
+    /** Bước đổi mức đang chạy là hạ mức (không phải lên mức). */
+    private boolean levelDownStep;
+    private long lastWatchLogAt = -1;
+    /** Phương án B: ứng dụng tự sửa hộp thoại sau đổi mạng (SDK đã tắt repair_broken_calls). Xem NetRepairPlan. */
+    private boolean repairByApp;
+    private final NetRepairPlan repairPlan = new NetRepairPlan();
+    private final Runnable repairTick = this::runRepairTick;
+    /** Đóng cửa sổ CGDSdk (bản .thu) sau 12 giây kể từ đổi mạng. */
+    private final Runnable sdkTraceEnd = SdkVideoLog::endSdkTrace;
+    /** Mốc REGISTER Progress / Ok gần nhất của SDK (không đặt lại theo trạng thái), -1 nếu chưa có. */
+    private long sdkProgressAt = -1;
+    private long sdkOkAt = -1;
+    /** Dự phòng đăng ký lại: chạy sau SDK_REG_GRACE_MS nếu SDK không tự đăng ký sau đổi mạng. */
+    private final Runnable registerFallback = this::runRegisterFallback;
+    /** Áp dụng lại hình sau đổi mạng, sau khi SDK đã tự nối lại hộp thoại (xem REAPPLY_SETTLE_MS). */
+    private final Runnable reapplyLater = this::runReapplyLater;
+
+    private void runRegisterFallback() {
+        if (!live() || core == null || netSwitchedAt < 0) return;
+        if (!CallWatch.fallbackRefreshNeeded(netSwitchedAt, sdkProgressAt, sdkOkAt)) {
+            Log.i("CallGiaDinh", "NET_RECOVER step=register_fallback action=skip sdk=active call="
+                    + (wakeId == null ? "-" : wakeId));
+            return;
+        }
+        Log.i("CallGiaDinh", "NET_RECOVER step=register_fallback action=refresh call=" + (wakeId == null ? "-" : wakeId));
+        { appBefore("refresh_registers"); core.refreshRegisters(); appAfter("refresh_registers", 0); }
+    }
+
+    private void runReapplyLater() {
+        if (!live() || !talking || active == null || videoUpdating) return;
+        Log.i("CallGiaDinh", "NET_RECOVER step=reapply call=" + (wakeId == null ? "-" : wakeId));
+        applyVideo(wantCamera);
+    }
+
+    /** Camera đang bị tắt tạm: do 4G/5G (meteredPaused) hoặc do nghẽn nặng (LinkRelief). */
+    private boolean autoCameraPaused() {
+        return meteredPaused || linkRelief.paused();
+    }
+
+    /**
+     * Vừa hết tự tắt hình: nếu hướng hiện tại vẫn chỉ nhận thì xin re-INVITE về SendRecv. Camera bật riêng không đủ
+     * (đo 09:28:19 trên 101: sang 4G, repair mã hóa RecvOnly lúc đang tắt, lúc có lại mạng hình vẫn không gửi tới 09:28:43).
+     */
+    private void resumeSendIfNeeded() {
+        if (!VideoRecovery.sendResumeNeeded(wantCamera, videoNegotiated(), localSends(), autoCameraPaused())) return;
+        Log.i("CallGiaDinh", "VIDEO_RELIEF action=send_resume call=" + (wakeId == null ? "-" : wakeId));
+        applyVideo(true);
+    }
+    /** Mốc nghẽn nặng gần nhất (elapsedRealtime), -1 nếu chưa có. */
+    private long lastSevereAt = -1;
+    /** Mốc đổi/mất mạng gần nhất cho nhiễu RTCP (onLost, NET_SWITCH), -1 nếu chưa có. Xem VideoRecovery.rtcpNoisy. */
+    private long rtcpSwitchAt = -1;
+    /** Mốc REGISTERED Ok gần nhất cho nhiễu RTCP, -1 nếu chưa có. */
+    private long rtcpRegAt = -1;
+    /** Mốc đăng ký SIP thất bại gần nhất, -1 nếu chưa có. */
+    private long lastRegFailAt = -1;
     /** Thời điểm luồng video đầu tiên của cuộc gọi về StreamsRunning; -1 nếu chưa có. */
     private long firstStreamsAt = -1;
     /** Khoảng sau luồng đầu tiên mà yêu cầu khung khóa chưa được tính vào bộ đếm (khởi động ban đầu). */
@@ -957,8 +1106,25 @@ final class CallSession {
     }
 
     /** Gửi yêu cầu khung khóa (INFO picture_fast_update khi không có AVPF) và ghi log để đối chiếu. */
-    private void requestKeyframe(String kind, int n, float rxFps, float lossVideo) {
-        if (!nativeLive()) return;
+    private boolean requestKeyframe(String kind, int n, float rxFps, float lossVideo) {
+        if (!nativeLive()) return false;
+        if (dialogGate.defer("vfu", () -> requestKeyframe(kind, n, rxFps, lossVideo))) {
+            Log.i("CallGiaDinh", "APP_CALL name=vfu phase=deferred reason=gate kind=" + kind);
+            return false;
+        }
+        // SIP INFO FIR do ứng dụng yêu cầu đi qua đây: hoãn khi bên kia đang đứt. SDK cũng tự gửi INFO FIR (đo v9-xia-full.log,
+        // VFU_TX không kèm VIDEO_KEYFRAME nào của ứng dụng); phần do SDK gửi không đi qua cổng này (vòng 11, chưa xử lý).
+        if (peerGate.defer("vfu", () -> requestKeyframe(kind, n, rxFps, lossVideo),
+                SystemClock.elapsedRealtime())) {
+            Log.i("CallGiaDinh", "VIDEO_KEYFRAME action=deferred reason=peer kind=" + kind);
+            return false;
+        }
+        // Tối đa một FIR/INFO mỗi giây cho cả ba đường (startup, stall, freeze) và cả lượt của SDK.
+        long now = SystemClock.elapsedRealtime();
+        if (!VideoRecovery.vfuAllowed(sinceLastVfuMs(now))) {
+            Log.i("CallGiaDinh", "VIDEO_KEYFRAME action=throttled kind=" + kind + " call=" + (wakeId == null ? "-" : wakeId));
+            return false;
+        }
         // sdkVfuSince: số yêu cầu khung khóa mà SDK tự gửi từ lần yêu cầu trước (đo trùng lặp; log SDK có thể trễ).
         int vfuNow = SdkVideoLog.vfuSent();
         int sdkVfuSince = Math.max(0, vfuNow - vfuAtLastRequest);
@@ -971,6 +1137,7 @@ final class CallSession {
         }
         vfuAtLastRequest = SdkVideoLog.vfuSent();
         ownVfuAt = SystemClock.elapsedRealtime();
+        return true;
     }
 
     /**
@@ -986,7 +1153,7 @@ final class CallSession {
             Log.i("CallGiaDinh", "VIDEO_KEYFRAME action=yield_to_sdk call=" + (wakeId == null ? "-" : wakeId));
             return;
         }
-        requestKeyframe(kind, n, rxFps, lossVideo);
+        if (!requestKeyframe(kind, n, rxFps, lossVideo)) return;
         if (countable(now, restartGrace)) countStorm(now);
     }
 
@@ -1015,6 +1182,28 @@ final class CallSession {
                 + " holdMs=" + VideoRecovery.KeyframeStorm.HOLD_MS);
         sendCap(after, unmetered, now);
     }
+    /** Ms kể từ lần xin khung khóa gần nhất (của ta hoặc của SDK), -1 nếu chưa có lần nào. */
+    private long sinceLastVfuMs(long now) {
+        long own = ownVfuAt >= 0 ? now - ownVfuAt : -1L;
+        long sdk = SdkVideoLog.lastVfuAt();
+        long sdkGap = sdk >= 0 ? now - sdk : -1L;
+        if (own < 0) return sdkGap;
+        if (sdkGap < 0) return own;
+        return Math.min(own, sdkGap);
+    }
+
+    /** Hạ trần nhận một bậc vì hình đứng (giữ 60 giây, rồi tăng lại từng bậc theo ReceiveCap). */
+    private void lowerForFreeze(long now) {
+        VideoQuality.Level before = recvCap.level();
+        VideoQuality.Level forced = VideoQuality.lower(before);
+        if (forced == null) return;
+        VideoQuality.Level after = recvCap.setCeiling(forced, now + VideoRecovery.FreezeWatch.HOLD_MS);
+        boolean unmetered = networkUnmetered();
+        Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=recv"
+                + " old=" + before + " new=" + after + " reason=hinh dung holdMs=" + VideoRecovery.FreezeWatch.HOLD_MS);
+        sendCap(after, unmetered, now);
+    }
+
     private final Runnable reoffer = this::onReoffer;
 
     /** Mời lại video sau khi bên kia thoáng inactive, nếu người dùng vẫn muốn camera. */
@@ -1066,7 +1255,7 @@ final class CallSession {
     private void syncCamera() {
         if (talking) audioRoute.setVideo(videoActive());
         if (core != null) core.setVideoCaptureEnabled(wantCamera);
-        if (active != null && videoNegotiated()) active.setCameraEnabled(wantCamera);
+        if (active != null && videoNegotiated()) { appBefore("camera"); active.setCameraEnabled(wantCamera && !autoCameraPaused()); appAfter("camera", 0); }
     }
 
     /**
@@ -1131,11 +1320,13 @@ final class CallSession {
             }
         }
         wantCamera = on;
+        // Người dùng tự bật/tắt thì bỏ trạng thái tự tắt (do 4G/5G hoặc do nghẽn).
+        meteredPaused = false;
+        linkRelief.userToggled();
         // Tắt thì dừng camera ngay, không chờ re-INVITE xong; đổi mức đang chạy thì hủy trước.
-        if (!on) {
-            abortLevelChangeForCameraOff();
-            syncCamera();
-        }
+        // Bật/tắt hình cục bộ ngay (không cần re-INVITE), kể cả khi đang kẹt Updating.
+        if (!on) abortLevelChangeForCameraOff();
+        syncCamera();
         applyVideo(on);
         owner.onSessionChanged();
     }
@@ -1160,7 +1351,7 @@ final class CallSession {
         previewView = preview;
         if (core == null) return;
         core.setNativeVideoWindowId(remote);
-        if (active != null) active.setNativeVideoWindowId(remote);
+        if (active != null) { appBefore("video_window"); active.setNativeVideoWindowId(remote); appAfter("video_window", 0); }
         if (cameraOn()) bindPreview(true);
     }
 
@@ -1178,7 +1369,7 @@ final class CallSession {
     }
 
     private void bindPreview(boolean on) {
-        if (core != null) core.setNativePreviewWindowId(on ? previewView : null);
+        if (core != null) { appBefore("preview"); core.setNativePreviewWindowId(on ? previewView : null); appAfter("preview", 0); }
     }
 
     /** Video đã đàm phán: luồng hình đang chạy theo params hiện tại. */
@@ -1227,7 +1418,7 @@ final class CallSession {
         VideoPlan.Mode mode = VideoPlan.mode(send, receiving);
         boolean video = VideoPlan.hasVideo(mode);
         params.setVideoEnabled(video);
-        params.setCameraEnabled(video && send);
+        params.setCameraEnabled(video && send && !autoCameraPaused());
         params.setVideoDirection(direction(mode));
     }
 
@@ -1266,6 +1457,17 @@ final class CallSession {
             bindPreview(send && wantCamera && localSends());
             return;
         }
+        long nowCalm = SystemClock.elapsedRealtime();
+        if (!VideoRecovery.linkCalm(nowCalm, lastSevereAt, lastRegFailAt) || peerGate.hold(nowCalm)) {
+            // Bên kia có thể đang đứt (PeerGate): re-INVITE cũng chờ, thử lại sau CALM_RETRY_MS (bị chặn bởi hạn hoãn).
+            // Mạng đang nghẽn hoặc vừa đăng ký lại hỏng: re-INVITE lúc này dễ treo ở Updating. Giữ lệnh, thử lại sau.
+            Log.i("CallGiaDinh", "VIDEO_UPDATE action=hold_link call=" + (wakeId == null ? "-" : wakeId) + " send=" + send);
+            pendingVideo = true;
+            retrySend = send;
+            handler.removeCallbacks(applyRetry);
+            handler.postDelayed(applyRetry, VideoRecovery.CALM_RETRY_MS);
+            return;
+        }
         boolean unmetered = networkUnmetered();
         // Bắt đầu gửi hình: chọn mức = min(khả năng gửi, trần bên kia) và đặt cấu hình Core TRƯỚC re-INVITE.
         if (send && !localSends()) prepareSendLevel(unmetered);
@@ -1279,7 +1481,7 @@ final class CallSession {
         bindPreview(send);
         trace("VIDEO_UPDATE_SENT");
         logVideo("update_sent");
-        int rc = active.update(params);
+        int rc = appUpdate("video", params);
         if (rc != 0) {
             // SDK từ chối ngay (thường do re-INVITE 491 còn chờ thử lại). Không im lặng bỏ lệnh: thử lại ngắn, rồi để
             // pendingVideo áp dụng ở lần StreamsRunning kế tiếp. Ý muốn camera (wantCamera) được giữ.
@@ -1359,7 +1561,7 @@ final class CallSession {
         if (params == null) return;
         fillVideoParams(params, wantCamera, true);
         syncCamera();
-        if (active.update(params) != 0) {
+        if (appUpdate("reoffer", params) != 0) {
             Log.w("CallGiaDinh", "VIDEO_RX_REOFFER action=rejected");
             return;
         }
@@ -1470,6 +1672,9 @@ final class CallSession {
      */
     private void videoStop() {
         wantCamera = false;
+        meteredPaused = false;
+        linkRelief.reset();
+        lastSevereAt = -1;
         pendingVideo = false;
         videoRequested = false;
         videoUpdating = false;
@@ -1499,12 +1704,37 @@ final class CallSession {
      * nhịp (15 giây khi có hình, 60 giây khi chỉ có thoại); (2) chiều gửi khi máy đang gửi hình: tính mức theo
      * trần bên kia, mạng của mình và fps guard, rồi đổi mức qua {@link VideoQuality.LevelChange}.
      */
+    /**
+     * Giám sát Updating/SIP kẹt sau đổi mạng (xem CallWatch). Kẹt Updating CHỈ được ghi log: đo máy thật cho thấy cuộc gọi
+     * kẹt vẫn có tiếng và hình, và đặt lại lớp SIP không gỡ được. Mất tiếng do NetOutage xử lý, không ở đây.
+     */
+    private void watchLink(long now) {
+        if (active == null || completed || ending || lostConnection || !talking) return;
+        Call.State st = active.getState();
+        boolean paused = st == Call.State.Paused || st == Call.State.PausedByRemote || st == Call.State.Pausing;
+        boolean settled = st == Call.State.StreamsRunning || paused || held;
+        linkWatch.onState(now, settled);
+        String id = wakeId == null ? "-" : wakeId;
+        if (!settled && (lastWatchLogAt < 0 || now - lastWatchLogAt >= 10_000)) {
+            lastWatchLogAt = now;
+            Log.w("CallGiaDinh", "CALL_WAIT call=" + id + " state=" + st.name() + " stuckMs=" + linkWatch.stuckMs(now)
+                    + " reg=" + sipRegistered + " regOkAgoMs=" + (regOkAt < 0 ? -1 : now - regOkAt)
+                    + " audioPkts=" + (audioStatsNow() == null ? -1 : audioStatsNow().getRtpPacketRecv()));
+        }
+    }
+
+    /** Số liệu thống kê âm thanh hiện tại của cuộc gọi (null nếu chưa có). Dùng cho nhật ký. */
+    private CallStats audioStatsNow() {
+        return active == null ? null : active.getAudioStats();
+    }
+
     private void tuneVideo() {
         if (!talking || ending || completed || active == null) {
             qualityTicking = false;
             return;
         }
         handler.postDelayed(this::tuneVideo, 3_000);
+        watchLink(SystemClock.elapsedRealtime());
         if (active.getState() != Call.State.StreamsRunning) return;
         long now = SystemClock.elapsedRealtime();
         trackRemoteVideo();
@@ -1526,6 +1756,43 @@ final class CallSession {
         CallStats video = videoNegotiated() ? active.getVideoStats() : null;
         boolean withVideo = videoNegotiated();
         boolean receivingVideo = withVideo && remoteSendsVideo();
+        // Nghẽn nặng: ghi mốc (chặn re-INVITE mới) và tự tắt camera tạm nếu kéo dài, không cần re-INVITE.
+        float lossChainNow = video == null ? -1f : video.getReceiverLossRate();
+        float lossAudioNow = audio == null ? -1f : audio.getSenderLossRate();
+        // Mất gói chiều nhận chỉ tính khi thật sự nhận hình (bitrate nhận đủ), xem VideoRecovery.receivedLoss.
+        float lossMineNow = video == null ? -1f
+                : VideoRecovery.receivedLoss(video.getSenderLossRate(), video.getDownloadBandwidth());
+        // Số đo RTCP bao trùm lúc đổi mạng là nhiễu (đo: lossChain=41 đúng lúc REGISTERED): không tính vào nghẽn.
+        boolean rtcpNoise = VideoRecovery.rtcpNoisy(now, rtcpSwitchAt, rtcpRegAt);
+        if (rtcpNoise) linkRelief.quiet();
+        float reliefChain = rtcpNoise ? -1f : lossChainNow;
+        float reliefAudio = rtcpNoise ? -1f : lossAudioNow;
+        float reliefMine = rtcpNoise ? -1f : lossMineNow;
+        if (VideoRecovery.severeLoss(reliefChain, reliefAudio, reliefMine)) lastSevereAt = now;
+        VideoRecovery.LinkRelief.Action relief = linkRelief.update(now, active != null && withVideo, wantCamera,
+                reliefChain, reliefAudio, reliefMine);
+        if (relief == VideoRecovery.LinkRelief.Action.PAUSE) {
+            syncCamera();
+            Log.w("CallGiaDinh", "VIDEO_RELIEF action=pause call=" + (wakeId == null ? "-" : wakeId)
+                    + " lossChain=" + lossChainNow + " lossAudio=" + lossAudioNow + " lossMine=" + lossMineNow);
+            showTransient("Mạng yếu: tạm tắt hình để giữ tiếng.");
+        } else if (relief == VideoRecovery.LinkRelief.Action.RESUME) {
+            syncCamera();
+            Log.i("CallGiaDinh", "VIDEO_RELIEF action=resume call=" + (wakeId == null ? "-" : wakeId));
+            resumeSendIfNeeded();
+        }
+
+        // Đã hạ về trần 4G/5G (LOW) xong: bật lại hình theo ý người dùng, không cần re-INVITE thêm.
+        if (meteredPaused && !levelChange.active() && !videoUpdating && sipRegistered
+                && active.getState() == Call.State.StreamsRunning
+                && VideoRecovery.meteredResumeAllowed(qualityLevel, VideoQuality.effectiveCap(false, highAllowed, null),
+                        now, regOkAt)) {
+            meteredPaused = false;
+            syncCamera();
+            Log.i("CallGiaDinh", "VIDEO_RELIEF action=resume reason=metered_cap level=" + qualityLevel
+                    + " call=" + (wakeId == null ? "-" : wakeId));
+            resumeSendIfNeeded();
+        }
 
         if (audio != null) {
             // Chiều nhận: RTCP do máy này gửi phản ánh chất lượng luồng đến nó. Khi đang nhận hình thì lấy mức xấu
@@ -1537,7 +1804,9 @@ final class CallSession {
             // Khoảng khởi động lại do đổi mức: không coi là đứng hình, bỏ qua mất gói (không phải mạng).
             boolean ignoreVideo = restartGrace || frozenGate.ignoreLoss(now, restartGrace ? -1f : rxNowFps,
                     startupKeyframe.recent(now));
-            float lossVideo = video == null || ignoreVideo ? 0f : video.getSenderLossRate();
+            // Trần nhận: mất gói hình chỉ tính khi thật sự nhận hình, không hạ trần vì vài gói lẻ (xem receivedLoss).
+            float lossVideo = video == null || ignoreVideo ? 0f
+                    : VideoRecovery.receivedLoss(video.getSenderLossRate(), video.getDownloadBandwidth());
             float jitterAudio = audio.getSenderInterarrivalJitter() * 1000f;
             float jitterVideo = video == null || ignoreVideo ? 0f : video.getSenderInterarrivalJitter() * 1000f;
             float loss = VideoQuality.signalLoss(lossAudio, lossVideo, receivingVideo);
@@ -1549,7 +1818,8 @@ final class CallSession {
                         + " old=" + before + " new=" + recv + " net=" + (unmetered ? "wifi" : "mobile")
                         + " lossAudio=" + lossAudio + " lossVideo=" + lossVideo + " jitter=" + jitter);
             }
-            long interval = withVideo ? 15_000 : 60_000;
+            // Trần định kỳ 30 giây khi có hình (vòng 10, bớt tin trong hộp thoại); đổi trần/mạng vẫn gửi ngay.
+            long interval = withVideo ? VideoQuality.CAP_PERIOD_VIDEO_MS : 60_000;
             if (recv != before || netChanged || capSentAt < 0 || now - capSentAt >= interval) {
                 sendCap(recv, unmetered, now);
             }
@@ -1591,9 +1861,21 @@ final class CallSession {
                 noteKeyframeRequest("startup", startupKeyframe.sent(), rxFps, lossVideo, now, restartGrace);
             }
             boolean settled = now - renegotiatedAt >= VideoRecovery.SETTLE_UP_MS;
-            if (keyframe.update(now, running, settled, rxFps, lossVideo)) {
+            // Bên kia tạm tắt hình (ảnh tĩnh): không xin khung khóa lặp lại và không hạ trần vì đứng hình.
+            boolean stillNow = stillPeer.update(now, receivingVideo, rxFps, downKbps, lossVideo, lossChainNow);
+            if (stillNow != stillLogged) {
+                stillLogged = stillNow;
+                Log.i("CallGiaDinh", "VIDEO_STILL action=" + (stillNow ? "on" : "off") + " call="
+                        + (wakeId == null ? "-" : wakeId) + " rxFps=" + rxFps + " downKbps=" + downKbps);
+            }
+            if (keyframe.update(now, running && !stillNow, settled, rxFps, lossVideo)) {
                 noteKeyframeRequest("stall", keyframe.sent(), rxFps, lossVideo, now, restartGrace);
             }
+            // Hình đứng: xin khung khóa từ 1,5 giây, cách nhau tối thiểu 1 giây (kể cả lượt của SDK); đứng 3 giây hoặc lặp lại thì hạ trần nhận.
+            boolean freezeActive = running && !restartGrace && !held && !stillNow;
+            VideoRecovery.FreezeWatch.Result fr = freeze.update(now, freezeActive, rxFps, sinceLastVfuMs(now));
+            if (fr.keyframe) requestKeyframe("freeze", freeze.keyframes(), rxFps, lossVideo);
+            if (fr.lower) lowerForFreeze(now);
             // SDK tự xin khung khóa (decoder lỗi) lúc hình đứng: vẫn là một lần đứng, đếm vào bộ đếm (mỗi yêu cầu một lần).
             long sdkAt = sdkVfuAt();
             if (sdkAt >= 0 && sdkAt > lastSdkVfuSeen) {
@@ -1606,6 +1888,8 @@ final class CallSession {
             }
         } else {
             keyframe.update(now, false, false, -1f, -1f);
+            freeze.update(now, false, -1f, -1L);
+            stillPeer.update(now, false, -1f, -1f, -1f, -1f);
         }
         if (levelChange.active()) {
             // Đang đổi mức: chỉ xử lý quá hạn khi không có lịch thử lại đang chờ.
@@ -1619,7 +1903,9 @@ final class CallSession {
         float upKbps = video == null ? -1f : video.getUploadBandwidth();
         boolean busy = videoUpdating || levelChange.active();
         // Lưới an toàn: upload gần 0 khi đang muốn gửi đủ lâu thì gắn lại preview/camera (có giới hạn số lần).
-        if (sendWatch.update(now, wantCamera, localSends(), busy, upKbps)) {
+        // Camera đang bị tự tắt (nghẽn nặng hoặc 4G/5G) thì upload gần 0 là đương nhiên: không gắn lại (đo: VIDEO_REVIVE
+        // chạy đúng lúc LinkRelief đang tắt hình).
+        if (sendWatch.update(now, wantCamera, localSends(), busy || autoCameraPaused(), upKbps)) {
             Log.w("CallGiaDinh", "VIDEO_REVIVE call=" + (wakeId == null ? "-" : wakeId)
                     + " n=" + sendWatch.revives() + " upKbps=" + upKbps);
             syncCamera();
@@ -1640,9 +1926,24 @@ final class CallSession {
             return;
         }
         boolean up = target.ordinal() > qualityLevel.ordinal();
+        // Mạng nghẽn nặng gần đây: không bắt đầu re-INVITE LÊN mức (sẽ treo ở Updating). Hạ mức chỉ cần đăng ký Ok ổn 3 giây.
+        boolean downStep = !up;
+        if (downStep ? !VideoRecovery.downgradeAllowed(now, sipRegistered, regOkAt)
+                : !VideoRecovery.linkCalm(now, lastSevereAt, lastRegFailAt)) {
+            quality.forceLevel(qualityLevel);
+            if (decision.changed) {
+                Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=send"
+                        + " deferred=" + target + " reason=mang nghen");
+            }
+            return;
+        }
         // Chưa đủ thời gian ổn định sau re-INVITE (hoặc đến lượt bên kia, nếu là bên được gọi): giữ mức hiện tại.
         // Mạng vừa đổi hoặc vừa đăng ký lại: hoãn đổi mức tới khi đăng ký xong và ổn đủ 5 giây (re-INVITE lúc này dễ mất).
-        if (!VideoRecovery.networkSettled(now, netDisturbedAt, sipRegistered)) {
+        // Bên kia báo trần thấp hơn mức đang gửi (thường vì hình bên kia đứng): không chờ hết cửa sổ mạng 5 giây.
+        VideoQuality.Level peerCap = remoteCapFresh(now);
+        boolean peerDown = peerCap != null && peerCap.ordinal() < qualityLevel.ordinal() && target.ordinal() < qualityLevel.ordinal();
+        boolean urgent = peerDown && VideoRecovery.urgentDownAllowed(now, netDisturbedAt, sipRegistered);
+        if (!downStep && !urgent && !VideoRecovery.networkSettled(now, netDisturbedAt, sipRegistered)) {
             quality.forceLevel(qualityLevel);
             if (decision.changed) {
                 Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=send"
@@ -1684,6 +1985,7 @@ final class CallSession {
         videoUpdating = true;
         changeReceives = localReceives();
         VideoQuality.Level origin = qualityLevel;
+        levelDownStep = next.ordinal() < origin.ordinal();
         selfRestart = true;
         VideoQuality.LevelChange.Action first;
         oneStepStuckLogged = false;
@@ -1742,7 +2044,9 @@ final class CallSession {
         long elapsed = now - levelChange.stageStartedAt();
         VideoQuality.Level target = levelChange.levelToApply();
         int[] tx = sentVideoSize();
-        boolean sizeOk = VideoQuality.sameSize(tx[0], tx[1], target);
+        // So với cỡ SDK áp được (không phải cỡ danh nghĩa của mức): mức không có trong danh sách thì cỡ thật là cỡ thay thế.
+        int[] applied = VideoQuality.supportedDefinition(target.width, target.height);
+        boolean sizeOk = VideoQuality.sameDefinition(tx[0], tx[1], applied[0], applied[1]);
         boolean restartSeen = SdkVideoLog.displayRestarts() != restartsAtBegin;
         boolean running = active != null && active.getState() == Call.State.StreamsRunning;
         VideoQuality.OneStep verdict = VideoQuality.oneStepVerdict(elapsed, SdkVideoLog.listenerActive(),
@@ -1797,6 +2101,29 @@ final class CallSession {
             deferForUpdating(action);
             return;
         }
+        // Mạng nghẽn nặng gần đây: mọi re-INVITE đổi mức đều chờ (tránh treo ở Updating), cùng cơ chế chờ như trên.
+        boolean sendsInvite = action == VideoQuality.LevelChange.Action.SEND_RECV_ONLY
+                || action == VideoQuality.LevelChange.Action.APPLY_AND_SEND;
+        long nowGate = SystemClock.elapsedRealtime();
+        // Vòng 15–16: không BẮT ĐẦU đổi mức (bước ngừng gửi hình) khi đang hiện im lặng thật (NetOutage). Chỉ dùng
+        // NetOutage, không dùng PeerGate: PeerGate đo nhanh nên có thể báo đứt thoáng qua với DTX, và đổi mức không được
+        // bị chặn vô thời hạn vì DTX. Bước gửi trở lại (APPLY_AND_SEND) không bị chặn ở đây.
+        if (action == VideoQuality.LevelChange.Action.SEND_RECV_ONLY && outage.silenceShown()) {
+            if (!levelQuietLogged) {
+                levelQuietLogged = true;
+                Log.i("CallGiaDinh", "VIDEO_LEVEL_HOLD call=" + (wakeId == null ? "-" : wakeId)
+                        + " reason=peer_silent");
+            }
+            deferForUpdating(action);
+            return;
+        }
+        levelQuietLogged = false;
+        // Bên kia có thể đang đứt (PeerGate, vòng 10): re-INVITE đổi mức cũng chờ, cùng cơ chế chờ Updating.
+        if (sendsInvite && (peerGate.hold(nowGate) || !(levelDownStep ? VideoRecovery.downgradeAllowed(nowGate, sipRegistered, regOkAt)
+                : VideoRecovery.linkCalm(nowGate, lastSevereAt, lastRegFailAt)))) {
+            deferForUpdating(action);
+            return;
+        }
         updatingSince = -1;
         updatingStuckLogged = false;
         if (action == VideoQuality.LevelChange.Action.SEND_RECV_ONLY) {
@@ -1842,7 +2169,7 @@ final class CallSession {
         if (oneStep && levelChange.stage() != VideoQuality.LevelChange.Stage.ONESTEP) {
             setDisplayMode(displayInStream);
         }
-        scheduleLevelActionAfter(next, unmetered, VideoRecovery.LEVEL_STEP_GAP_MS);
+        scheduleLevelActionAfter(next, unmetered, VideoRecovery.LEVEL_REJECT_GAP_MS);
     }
 
     /** Đặt kiểu hiển thị trong Core (ghi nhật ký khi đổi). */
@@ -1934,7 +2261,7 @@ final class CallSession {
             restartsAtBegin = SdkVideoLog.displayRestarts();
         }
         // Chỉ đổi preview/camera khi update() đã được chấp nhận. Bị từ chối thì giữ nguyên hình đang gửi.
-        int rc = active.update(params);
+        int rc = appUpdate("level", params);
         if (rc != 0) {
             // Ghi mã trả về khác 0 của update() để phân biệt: lệnh bị từ chối ngay, hay đã gửi nhưng không có phản hồi.
             Log.w("CallGiaDinh", "VIDEO_LEVEL_UPDATE_REJECTED call=" + (wakeId == null ? "-" : wakeId)
@@ -1968,7 +2295,13 @@ final class CallSession {
     /** Đặt cấu hình Core theo mức: kích thước, khung hình và upload (video + âm thanh). Không gửi re-INVITE. */
     private void applyCoreLevel(VideoQuality.Level level, boolean unmetered) {
         if (core == null) return;
-        core.setPreferredVideoDefinition(Factory.instance().createVideoDefinition(level.width, level.height));
+        // Chỉ đặt cỡ trong danh sách SDK (xem VideoQuality.SDK_SIZES): cỡ khác bị SDK bỏ qua im lặng.
+        int[] def = VideoQuality.supportedDefinition(level.width, level.height);
+        if (!VideoQuality.sameDefinition(def[0], def[1], level.width, level.height)) {
+            Log.w("CallGiaDinh", "VIDEO_LEVEL_SIZE action=substitute level=" + level + " requested="
+                    + level.width + "x" + level.height + " applied=" + def[0] + "x" + def[1]);
+        }
+        core.setPreferredVideoDefinition(Factory.instance().createVideoDefinition(def[0], def[1]));
         core.setPreferredFramerate(level.fps);
         core.setUploadBandwidth(VideoQuality.uploadKbps(level, unmetered));
     }
@@ -1999,6 +2332,14 @@ final class CallSession {
     /** Gửi trần của máy này cho bên kia qua SIP MESSAGE trong hội thoại; tối đa một tin mỗi 2 giây. */
     private void sendCap(VideoQuality.Level level, boolean unmetered, long now) {
         if (active == null || (capSentAt >= 0 && now - capSentAt < 2_000)) return;
+        if (dialogGate.defer("cap", () -> sendCap(level, unmetered, SystemClock.elapsedRealtime()))) {
+            Log.i("CallGiaDinh", "APP_CALL name=cap_send phase=deferred reason=gate call=" + (wakeId == null ? "-" : wakeId));
+            return;
+        }
+        if (peerGate.defer("cap", () -> sendCap(level, unmetered, SystemClock.elapsedRealtime()), now)) {
+            Log.i("CallGiaDinh", "APP_CALL name=cap_send phase=deferred reason=peer call=" + (wakeId == null ? "-" : wakeId));
+            return;
+        }
         capSentAt = now;
         try {
             // Chụp URI của bên kia ngay, rồi tạo Address mới: không giữ Address của cuộc gọi qua các lệnh gọi Linphone khác.
@@ -2020,7 +2361,9 @@ final class CallSession {
             body.setUtf8Text(VideoCapMessage.encode(VideoQuality.kbps(level, unmetered), level.height));
             ChatMessage message = room.createEmptyMessage();
             message.addContent(body);
+            appBefore("cap_send");
             message.send();
+            appAfter("cap_send", 0);
             Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=recv"
                     + " action=cap_sent level=" + level + " maxKbps=" + VideoQuality.kbps(level, unmetered)
                     + " maxHeight=" + level.height);
@@ -2185,8 +2528,7 @@ final class CallSession {
         String text = quality < 0 ? "" : quality >= 4 ? "Tốt" : quality >= 3 ? "Khá" : "Yếu";
         refreshMediaLost(SystemClock.elapsedRealtime());
         String next = text.isEmpty() ? networkLabel : networkLabel + " · Chất lượng: " + text;
-        // Mất luồng thoại: câu báo mất kết nối thay cho nhãn mạng.
-        if (mediaLostLine != null) next = mediaLostLine;
+        // Câu "Đang kết nối lại…" chỉ hiện ở dòng trạng thái (status); nhãn mạng vẫn giữ nguyên để không hiện hai lần (vòng 11).
         if (!next.equals(network)) {
             network = next;
             owner.onSessionChanged();
@@ -2275,6 +2617,8 @@ final class CallSession {
      * Gọi mỗi lần làm mới trạng thái (sampleQuality, ~3 giây).
      */
     private void refreshMediaLost(long now) {
+        // Đang hiện "Đang kết nối lại…" của NetOutage: không để chữ mất luồng ghi đè.
+        if (outageShowing) return;
         if (mediaFlow == null || !mediaFlow.lost()) {
             mediaLostLine = null;
             talkNet.update(now, false, false);
@@ -2285,6 +2629,102 @@ final class CallSession {
         boolean captive = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL);
         boolean bad = talkNet.update(now, noInternet != null, captive);
         mediaLostLine = MediaFlow.lostText(bad ? noInternet : null);
+    }
+
+    /**
+     * Nhịp đếm mất kết nối giữa cuộc gọi (khoảng 500 ms, chỉ khi đang đàm thoại): đếm gói tiếng, quyết định hiện/bỏ
+     * "Đang kết nối lại…" và kết thúc khi hết mốc (xem NetOutage). Mỗi sự kiện ghi một dòng CallGiaDinh.
+     */
+    private void onOutageTick() {
+        if (!talking || closed || active == null) return;
+        long now = SystemClock.elapsedRealtime();
+        // Kiểm lại mất mạng sau onLost (vòng 11): mốc mở đợt là lúc onLost thật, không phải lúc phát hiện.
+        long lostAt = netLossCheck.tick(now, NetworkStatus.current(context) != null);
+        if (lostAt >= 0) {
+            Log.w("CallGiaDinh", "NET_LOSS call=" + (wakeId == null ? "-" : wakeId)
+                    + " detectedAfterMs=" + (now - lostAt));
+            outage.onNetwork(lostAt, false);
+        }
+        CallStats stats = active.getAudioStats();
+        long packets = stats == null ? -1 : stats.getRtpPacketRecv();
+        outage.onSample(now, packets);
+        // Mốc tiếng cho cổng mạng (CallWatch) đo cùng nhịp 500 ms với NetOutage (vòng 16; trước đây 3 giây không đủ cửa sổ).
+        Call.State curState = active.getState();
+        boolean pausedNow = curState == Call.State.Paused || curState == Call.State.PausedByRemote
+                || curState == Call.State.Pausing;
+        linkWatch.onAudio(now, packets, !held && !pausedNow);
+        String id = wakeId == null ? "-" : wakeId;
+        // Cổng bên kia (vòng 10): gói tiếng tụt thì hoãn việc gửi trong hộp thoại; tiếng ổn định thì thả ra.
+        switch (peerGate.update(now, packets)) {
+            case BEGIN:
+                Log.w("CallGiaDinh", "PEER_QUIET action=begin call=" + id + " audioPkts=" + packets);
+                break;
+            case END:
+                Log.i("CallGiaDinh", "PEER_QUIET action=end call=" + id + " audioPkts=" + packets
+                        + " pending=" + peerGate.pending());
+                break;
+            default:
+                break;
+        }
+        flushPeerDeferred(now);
+        boolean connected = active.getState() == Call.State.StreamsRunning && !videoUpdating
+                && !levelChange.active();
+        switch (outage.next(now, connected, held)) {
+            case SHOW_LOSS:
+                Log.w("CallGiaDinh", "NET_LOSS_SHOW call=" + id + " elapsedMs=" + outage.lossElapsed(now));
+                showOutage();
+                break;
+            case SHOW_SILENCE:
+                Log.w("CallGiaDinh", "NET_SILENCE_SHOW call=" + id + " sinceMs=" + outage.silenceMs());
+                showOutage();
+                break;
+            case CLEAR:
+                Log.i("CallGiaDinh", "NET_SILENCE_CLEAR call=" + id + " sinceMs=" + outage.silenceMs());
+                clearOutage();
+                break;
+            case RECOVERED:
+                Log.i("CallGiaDinh", "NET_RECOVERED call=" + id + " elapsedMs=" + outage.recoveredAfterMs());
+                clearOutage();
+                break;
+            case END:
+                Log.w("CallGiaDinh", "NET_LOSS_END call=" + id + " lossElapsedMs=" + outage.lossElapsed(now)
+                        + " sinceAudioMs=" + outage.silenceMs());
+                // Quyết định của NetOutage là cuối cùng: không qua cổng gói tiếng (cổng không được làm trễ mốc 15 giây).
+                endLost();
+                break;
+            default:
+                break;
+        }
+        handler.postDelayed(outageTick, OUTAGE_TICK_MS);
+    }
+
+    /** Thả việc đã hoãn vì bên kia đứt, khi cổng đã mở hoặc quá hạn {@link PeerGate#MAX_HOLD_MS}. */
+    private void flushPeerDeferred(long now) {
+        if (peerGate.pending() == 0) return;
+        if (peerGate.hold(now) && !peerHoldLogged) {
+            peerHoldLogged = true;
+            Log.i("CallGiaDinh", "PEER_HOLD action=defer n=" + peerGate.pending() + " call=" + (wakeId == null ? "-" : wakeId));
+        }
+        for (Runnable r : peerGate.drain(now)) {
+            peerHoldLogged = false;
+            try {
+                r.run();
+            } catch (RuntimeException ex) {
+                Log.w("CallGiaDinh", "PEER_HOLD action=flush_failed " + ex.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private void showOutage() {
+        outageShowing = true;
+        mediaLostLine = NetOutage.TEXT;
+        owner.onSessionChanged();
+    }
+
+    private void clearOutage() {
+        outageShowing = false;
+        mediaLostLine = null;
+        owner.onSessionChanged();
     }
 
     private void watchNetwork() {
@@ -2308,8 +2748,35 @@ final class CallSession {
                 }
             }
 
+            @Override public void onAvailable(Network available) {
+                if (core == null) return;
+                boolean wasLost = outage.inLossEpisode();
+                long now = SystemClock.elapsedRealtime();
+                netLossCheck.onAvailable();
+                linkWatch.onNetChange();
+                outage.onNetwork(now, true);
+                if (wasLost) {
+                    Log.i("CallGiaDinh", "NET_LOSS_BACK call=" + (wakeId == null ? "-" : wakeId)
+                            + " elapsedMs=" + outage.lossElapsed(now));
+                }
+            }
+
             @Override public void onLost(Network lost) {
                 if (core == null) return;
+                long lostAt = SystemClock.elapsedRealtime();
+                rtcpSwitchAt = lostAt;
+                dialogGate.onNetChange(lostAt);
+                // Mất mạng hẳn chỉ được xác định sau kiểm lại (NetLossCheck), với mốc là lúc onLost này (vòng 11).
+                netLossCheck.onLost(lostAt);
+                linkWatch.onNetChange();
+                handler.removeCallbacks(outageTick);
+                handler.post(outageTick);
+                Log.i("CallGiaDinh", "DIALOG_GATE action=closed reason=lost call=" + (wakeId == null ? "-" : wakeId));
+                if (repairByApp && !completed && !ending) {
+                    repairPlan.onSwitch(lostAt);
+                    handler.removeCallbacks(repairTick);
+                    handler.post(repairTick);
+                }
                 networkLabel = "Mất mạng";
                 network = networkLabel;
                 // Mất mạng giữa lúc đổi mức hoặc re-INVITE video: hủy đổi mức gọn, không để videoUpdating kẹt.
@@ -2326,15 +2793,150 @@ final class CallSession {
     }
 
     /** Đổi mạng: ghi nhận, báo giao diện, và bắt đầu vòng nối lại (xem {@link NetRecovery}). */
+    /** Phương án B: sau đổi mạng chờ đăng ký Ok và mạng lắng, rồi gửi đúng một re-INVITE sửa hộp thoại. */
+    private void runRepairTick() {
+        if (!live() || !repairByApp || active == null) return;
+        if (!repairPlan.pending()) {
+            flushDeferredIfOpen();
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        String id = wakeId == null ? "-" : wakeId;
+        Call.State st = active.getState();
+        boolean streaming = st == Call.State.StreamsRunning;
+        // Updating giả: SDK đã báo lỗi IO rồi khôi phục Updating, không còn giao dịch INVITE nào; sau Ok mới thì coi như rảnh.
+        boolean staleUpdating = ioStale && st == Call.State.Updating && dialogGate.open();
+        if (repairPlan.done(now, streaming)) {
+            Log.i("CallGiaDinh", "NET_REPAIR action=done call=" + id + " attempts=" + repairPlan.attempts()
+                    + " state=" + st.name());
+            flushDeferredIfOpen();
+            return;
+        }
+        boolean busy = held || videoUpdating || levelChange.active();
+        if (repairPlan.due(now, sdkOkAt, streaming || staleUpdating, busy)) {
+            int rc = sendRepairUpdate(now);
+            repairPlan.recordResult(now, rc);
+            Log.i("CallGiaDinh", "NET_REPAIR action=update rc=" + rc + " attempt=" + repairPlan.attempts()
+                    + " call=" + id + " sinceOkMs=" + (now - sdkOkAt) + " state=" + st.name()
+                    + " stale=" + staleUpdating);
+        }
+        // Việc đã hoãn chỉ gửi sau lần sửa hộp thoại đầu tiên, để re-INVITE đi trước.
+        if (repairPlan.attempts() > 0) flushDeferredIfOpen();
+        handler.postDelayed(repairTick, NetRepairPlan.TICK_MS);
+    }
+
+    /** Gửi các việc đã hoãn khi cổng hộp thoại đã mở (sau REGISTERED mới). */
+    private void flushDeferredIfOpen() {
+        int n = dialogGate.size();
+        if (n == 0 || !dialogGate.open()) return;
+        Log.i("CallGiaDinh", "DIALOG_GATE action=flush n=" + n + " call=" + (wakeId == null ? "-" : wakeId));
+        for (Runnable r : dialogGate.drain()) {
+            try {
+                r.run();
+            } catch (RuntimeException ex) {
+                Log.w("CallGiaDinh", "DIALOG_GATE action=flush_failed " + ex.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /** Gửi đúng một re-INVITE sửa hộp thoại, kèm mức hiện tại; hạ về trần mạng hiện tại nếu cần (gộp việc hạ mức 4G). */
+    private int sendRepairUpdate(long now) {
+        CallParams params = core.createCallParams(active);
+        if (params == null) return -2;
+        boolean unmetered = networkUnmetered();
+        VideoQuality.Level cap = VideoQuality.effectiveCap(unmetered, highAllowed, remoteCapFresh(now));
+        if (qualityLevel.ordinal() > cap.ordinal()) qualityLevel = cap;
+        applyCoreLevel(qualityLevel, unmetered);
+        if (videoNegotiated()) fillVideoParams(params, wantCamera && !autoCameraPaused(), remoteVideoOf(active).sends());
+        syncCamera();
+        renegotiatedAt = now;
+        return appUpdateNow("repair", params);
+    }
+
+    /** Ghi trước một lệnh gọi SDK do ứng dụng khởi tạo (APP_CALL), để đối chiếu với CALL_STATE và CGDSdk. */
+    private void appBefore(String name) {
+        Log.i("CallGiaDinh", "APP_CALL name=" + name + " phase=before call=" + (wakeId == null ? "-" : wakeId)
+                + " state=" + (active == null ? "-" : active.getState().name()));
+    }
+
+    /** Ghi sau lệnh gọi SDK. Lệnh không trả về mã (void) ghi rc=0 theo quy ước. */
+    private static int appAfter(String name, int rc) {
+        Log.i("CallGiaDinh", "APP_CALL name=" + name + " phase=after rc=" + rc);
+        return rc;
+    }
+
+    /** Gọi update() của cuộc gọi đang hoạt động, có ghi trước/sau. */
+    private int appUpdate(String name, CallParams params) {
+        if (!dialogGate.open()) {
+            Log.i("CallGiaDinh", "APP_CALL name=" + name + " phase=refused reason=gate rc=-3");
+            return -3;
+        }
+        return appUpdateNow(name, params);
+    }
+
+    /** Gọi update() ngay, không qua cổng (chỉ dùng cho re-INVITE sửa hộp thoại sau Ok). */
+    private int appUpdateNow(String name, CallParams params) {
+        appBefore(name);
+        return appAfter(name, active.update(params));
+    }
+
+    /** Trạng thái SDK đã qua che chắn để ghi log; null (bị lọc) thì ghi "-". */
+    private static String sdkText(String message) {
+        String s = SdkVideoLog.safeDetail(message);
+        return s == null ? "-" : s;
+    }
+
+    /** Tối đa 12 khung Java thuộc vn.vietphuong hoặc org.linphone, cách nhau bằng " < ". */
+    private static String javaStack() {
+        StringBuilder b = new StringBuilder();
+        int n = 0;
+        for (StackTraceElement f : new Throwable().getStackTrace()) {
+            String c = f.getClassName();
+            if (!c.startsWith("vn.vietphuong") && !c.startsWith("org.linphone")) continue;
+            if (n > 0) b.append(" < ");
+            b.append(c.substring(c.lastIndexOf('.') + 1)).append('.').append(f.getMethodName())
+                    .append(':').append(f.getLineNumber());
+            if (++n == 12) break;
+        }
+        return n == 0 ? "-" : b.toString();
+    }
+
     private void onNetSwitched(NetworkCapabilities capabilities) {
         long now = SystemClock.elapsedRealtime();
         // Đổi mạng sẽ có re-INVITE: mốc ổn định mới để không đổi mức ngay sau đó.
         renegotiatedAt = now;
         netSwitchedAt = now;
+        rtcpSwitchAt = now;
+        dialogGate.onNetChange(now);
+        if (trialBuild) {
+            // Bản .thu: ghi mọi dòng SDK đã che địa chỉ trong 12 giây sau đổi mạng (logcat CGDSdk).
+            handler.removeCallbacks(sdkTraceEnd);
+            SdkVideoLog.armSdkTrace(now);
+            handler.postDelayed(sdkTraceEnd, SdkVideoLog.TRACE_MS);
+        }
         boolean cellular = NetworkStatus.cellularOnly(capabilities);
         Log.i("CallGiaDinh", "NET_SWITCH call=" + (wakeId == null ? "-" : wakeId) + " mode=" + (tls ? "TLS" : "LAN")
                 + " cellular=" + cellular);
+        // Sang 4G/5G: tắt gửi hình NGAY tại máy (không re-INVITE), hạ về trần di động sau khi đăng ký ổn.
+        if (cellular) {
+            if (wantCamera && videoNegotiated() && !meteredPaused) {
+                meteredPaused = true;
+                syncCamera();
+                Log.w("CallGiaDinh", "VIDEO_RELIEF action=pause reason=metered call=" + (wakeId == null ? "-" : wakeId));
+                showTransient("Đang dùng 4G/5G: tạm tắt hình để tiết kiệm dữ liệu.");
+            }
+        } else if (meteredPaused) {
+            meteredPaused = false;
+            syncCamera();
+            Log.i("CallGiaDinh", "VIDEO_RELIEF action=resume reason=wifi call=" + (wakeId == null ? "-" : wakeId));
+            resumeSendIfNeeded();
+        }
         netRecover.onSwitch(now);
+        if (repairByApp && !completed && !ending) {
+            repairPlan.onSwitch(now);
+            handler.removeCallbacks(repairTick);
+            handler.post(repairTick);
+        }
         if (!tls && cellular && !completed && !ending) {
             // Không gửi SIP/RTP thuần qua di động; chờ Wi-Fi nhà trở lại (vòng nối lại sẽ không đăng ký trong lúc này).
             show("Đã rời Wi-Fi nhà. Kết nối lại Wi-Fi để tiếp tục.");
@@ -2360,15 +2962,27 @@ final class CallSession {
         String st = state == null ? "none" : state.name();
         switch (step) {
             case REGISTER:
-                core.refreshRegisters();
-                Log.i("CallGiaDinh", "NET_RECOVER step=register call=" + id + " state=" + st
-                        + " registered=" + sipRegistered + " elapsedMs=" + since + " n=" + netRecover.registers());
+                if (netRecover.registers() <= 1) {
+                    // Lần đầu sau đổi mạng: để SDK tự đăng ký lại (đo: SDK đăng ký ngay sau đổi mạng); ứng dụng chỉ dự phòng.
+                    handler.removeCallbacks(registerFallback);
+                    handler.postDelayed(registerFallback, CallWatch.SDK_REG_GRACE_MS);
+                    Log.i("CallGiaDinh", "NET_RECOVER step=register_defer call=" + id + " state=" + st
+                            + " registered=" + sipRegistered + " elapsedMs=" + since);
+                } else {
+                    { appBefore("refresh_registers"); core.refreshRegisters(); appAfter("refresh_registers", 0); }
+                    Log.i("CallGiaDinh", "NET_RECOVER step=register call=" + id + " state=" + st
+                            + " registered=" + sipRegistered + " elapsedMs=" + since + " n=" + netRecover.registers());
+                }
                 break;
             case REAPPLY:
-                // SDK đã nối lại hộp thoại: áp dụng lại hình theo ý người dùng (wantCamera), một lần.
-                Log.i("CallGiaDinh", "NET_RECOVERED call=" + id + " elapsedMs=" + since);
+                // SDK đã đăng ký xong và luồng về StreamsRunning: áp dụng lại hình theo ý người dùng (wantCamera), một lần.
+                // Không phải dấu hiệu có tiếng trở lại (NET_RECOVERED do NetOutage ghi khi có gói tiếng thật).
+                Log.i("CallGiaDinh", "NET_REAPPLY call=" + id + " elapsedMs=" + since);
                 renegotiatedAt = now;
-                if (!videoUpdating) applyVideo(wantCamera);
+                if (!videoUpdating && !repairByApp) {
+                    handler.removeCallbacks(reapplyLater);
+                    handler.postDelayed(reapplyLater, VideoRecovery.REAPPLY_SETTLE_MS);
+                }
                 break;
             case STUCK:
                 Log.w("CallGiaDinh", "NET_RECOVER step=stuck call=" + id + " state=" + st
@@ -2388,7 +3002,7 @@ final class CallSession {
     /** Media đứng (không có gói): đăng ký lại MỘT lần và thương lượng lại media nếu đang StreamsRunning. */
     private void refreshAfterNetworkChange() {
         if (!live()) return;
-        core.refreshRegisters();
+        { appBefore("refresh_registers"); core.refreshRegisters(); appAfter("refresh_registers", 0); }
         if (active == null || !talking || held) return;
         renegotiatedAt = SystemClock.elapsedRealtime();
         // Chỉ gửi re-INVITE khi đã đăng ký Ok: không gửi trước khi SIP nối lại được trên mạng hiện tại.
@@ -2398,7 +3012,7 @@ final class CallSession {
                 // Giữ đúng ý người dùng (wantCamera), không theo cờ của Linphone: không tự bật camera.
                 fillVideoParams(params, wantCamera, remoteVideoOf(active).sends());
                 syncCamera();
-                int rcStall = active.update(params);
+                int rcStall = appUpdate("stall", params);
                 if (rcStall != 0) {
                     Log.w("CallGiaDinh", "NET_RECOVER update_rejected call=" + (wakeId == null ? "-" : wakeId)
                             + " rc=" + rcStall);
@@ -2420,6 +3034,17 @@ final class CallSession {
      * {@link LostEnd#HOLD_MS}. Lịch sử theo việc đã nối hay chưa (không ghi là người dùng bấm kết thúc).
      */
     private void endForLostConnection() {
+        if (closed || lostConnection) return;
+        // Cổng chung: gói tiếng còn tăng gần đây thì cuộc gọi vẫn sống, không kết thúc vì kẹt mạng.
+        if (!CallWatch.mayEndForNetwork(SystemClock.elapsedRealtime(), linkWatch.lastAudioGrowAt())) {
+            Log.w("CallGiaDinh", "LINK_END_HELD reason=audio_flowing call=" + (wakeId == null ? "-" : wakeId));
+            return;
+        }
+        endLost();
+    }
+
+    /** Kết thúc vì mất kết nối, không qua cổng gói tiếng. Chỉ NetOutage (mốc 15/20 giây, im lặng 25 giây) gọi trực tiếp. */
+    private void endLost() {
         if (closed || lostConnection) return;
         lostConnection = true;
         if (wakeId != null) CallAlerts.cancel(context, wakeId);
@@ -2467,6 +3092,13 @@ final class CallSession {
 
     private void onCallEnded(Call call) {
         Reason reason = call == null ? null : call.getReason();
+        // Cuộc gọi biến mất trong lúc đang mất mạng (ví dụ 481 khi nối lại): báo cùng câu mất kết nối và đóng sớm.
+        boolean lostByCall = !ending && !lostConnection && outage.inLossEpisode();
+        if (lostByCall) {
+            lostConnection = true;
+            Log.w("CallGiaDinh", "NET_LOSS_CALL_ENDED call=" + (wakeId == null ? "-" : wakeId)
+                    + " elapsedMs=" + outage.lossElapsed(SystemClock.elapsedRealtime()));
+        }
         logCallEnded(call, reason);
         active = null;
         completed = true;
@@ -2483,8 +3115,12 @@ final class CallSession {
                 : "Cuộc gọi đã kết thúc.";
         status = LostEnd.status(lostConnection, status);
         if (lostConnection) {
-            // Đã đặt lịch đóng theo HOLD_MS trong endForLostConnection: không đặt lịch khác, không ghi đè câu.
+            // Đã đặt lịch đóng theo HOLD_MS trong endLost; riêng cuộc gọi vừa biến mất trong đợt mất mạng thì đặt lịch ở đây.
             showClose = true;
+            if (lostByCall) {
+                handler.removeCallbacks(holdClose);
+                handler.postDelayed(holdClose, LostEnd.closeDelayMs(true, 0));
+            }
         } else if (!ending) {
             showClose = true;
             handler.postDelayed(holdClose, LostEnd.closeDelayMs(false, 1_200));
@@ -2512,6 +3148,8 @@ final class CallSession {
 
     private void stopCallDisplay() {
         talking = false;
+        handler.removeCallbacks(outageTick);
+        outageShowing = false;
         held = false;
         awaitingMedia = false;
         handler.removeCallbacks(slowHint);

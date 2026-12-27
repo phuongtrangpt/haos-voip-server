@@ -27,8 +27,11 @@ final class NetRecovery {
     static final long STUCK_WAIT_MS = 10_000;
     /** Sau Ok mà còn Updating quá mốc này thì kết thúc có thông báo. */
     static final long STUCK_GIVEUP_MS = 30_000;
-    /** Từ lúc đổi mạng mà chưa đăng ký Ok quá mốc này thì kết thúc có thông báo. */
-    static final long GIVE_UP_MS = 40_000;
+    /**
+     * Từ lúc đổi mạng mà chưa đăng ký Ok quá mốc này thì kết thúc có thông báo (qua cổng gói tiếng, xem CallWatch).
+     * Bằng mốc cứng của {@link NetOutage} (mất mạng hẳn), để hai bên không kéo dài nhau.
+     */
+    static final long GIVE_UP_MS = NetOutage.LOSS_CAP_MS;
 
     private long switchAt = -1;
     private boolean validated;

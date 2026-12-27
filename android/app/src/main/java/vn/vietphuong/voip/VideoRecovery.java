@@ -77,7 +77,7 @@ final class VideoRecovery {
 
     /**
      * Trần mức trên di động theo số đo upload video thật. Mỗi lần hai mẫu liên tiếp vượt {@link #OVERSHOOT_KBPS}
-     * thì hạ trần một bậc: đầu tiên xuống MID_LOW (480x360), nếu vẫn vượt ở MID_LOW thì xuống LOW. Đếm lại từ đầu
+     * thì hạ trần một bậc: đầu tiên xuống MID_LOW (352x288), nếu vẫn vượt ở MID_LOW thì xuống LOW. Đếm lại từ đầu
      * sau mỗi bậc. Wi-Fi bỏ trần và đặt lại chuỗi đo; quay lại di động thì đo lại từ đầu.
      */
     static final class MobileCap {
@@ -352,6 +352,14 @@ final class VideoRecovery {
      */
     static final long RESTART_GRACE_MS = 3_000;
 
+    /**
+     * Sau khi hết tự tắt hình (4G, Wi-Fi trở lại, relief): camera bật lại nhưng nếu hướng hiện tại vẫn chỉ nhận (RecvOnly,
+     * do lần repair đã mã hóa lúc đang tắt) thì camera bật không gửi được; cần re-INVITE về SendRecv (vòng 15).
+     */
+    static boolean sendResumeNeeded(boolean wantCamera, boolean negotiated, boolean localSends, boolean autoPaused) {
+        return wantCamera && negotiated && !localSends && !autoPaused;
+    }
+
     /** Khoảng chờ giữa re-INVITE đầu (recvonly) và re-INVITE gửi trở lại khi đổi mức, để không chồng lệnh. */
     static final long LEVEL_STEP_GAP_MS = 700;
 
@@ -437,6 +445,310 @@ final class VideoRecovery {
         // Lối thoát: đăng ký mãi không xong thì sau 20 giây vẫn cho đổi mức, để không chặn suốt cuộc gọi.
         if (!registered) return disturbedAt >= 0 && now - disturbedAt >= NET_ESCAPE_MS;
         return disturbedAt < 0 || now - disturbedAt >= NET_SETTLE_MS;
+    }
+
+    /**
+     * Hình nhận đứng (fps giải mã dưới {@link StartupKeyframe#ZERO_FPS}) khi bên kia đang gửi hình. Xin khung khóa
+     * từ {@link #FIRST_KEYFRAME_MS} sau khi đứng, cách nhau ít nhất {@link #KEYFRAME_GAP_MS} kể cả lượt của SDK
+     * (tổng đài nhận tối đa một FIR mỗi giây mỗi luồng), tối đa {@link #MAX_KEYFRAMES} lượt mỗi đợt đứng.
+     * Hạ trần nhận một bậc khi đứng đủ {@link #LOWER_AFTER_MS}, hoặc khi đây là đợt đứng thứ hai trong
+     * {@link #REPEAT_WINDOW_MS} (đã đứng đủ {@link #EPISODE_MIN_MS}). Mỗi đợt chỉ hạ một lần.
+     */
+    static final class FreezeWatch {
+        /** Đứng đủ lâu mới tính là một đợt (loại chớp nhoáng dưới 1,5 giây). */
+        static final long EPISODE_MIN_MS = 1_500;
+        static final long FIRST_KEYFRAME_MS = 1_500;
+        static final long KEYFRAME_GAP_MS = 1_000;
+        static final int MAX_KEYFRAMES = 3;
+        static final long LOWER_AFTER_MS = 3_000;
+        static final long REPEAT_WINDOW_MS = 60_000;
+        /** Trần nhận sau khi hạ vì đứng: 60 giây, rồi tăng lại từng bậc theo ReceiveCap (không khóa 300 giây). */
+        static final long HOLD_MS = 60_000;
+
+        /** Việc cần làm lúc này: xin khung khóa và/hoặc hạ trần nhận một bậc. */
+        static final class Result {
+            final boolean keyframe;
+            final boolean lower;
+
+            Result(boolean keyframe, boolean lower) {
+                this.keyframe = keyframe;
+                this.lower = lower;
+            }
+        }
+
+        private static final Result NONE = new Result(false, false);
+
+        private long frozenSince = -1;
+        private int keyframes;
+        private boolean recorded;
+        private boolean lowered;
+        /** Hai mốc bắt đầu đợt đứng gần nhất (đã đứng đủ EPISODE_MIN_MS). */
+        private final long[] episodes = new long[2];
+        private int episodeCount;
+
+        /**
+         * @param active luồng đang chạy, bên kia gửi hình, không đổi mức và không khởi động lại
+         * @param rxFps khung hình giải mã được, -1 nếu chưa có số liệu (giữ trạng thái)
+         * @param sinceVfuMs ms kể từ lần xin khung khóa gần nhất (của ta hoặc của SDK), -1 nếu chưa có
+         */
+        Result update(long now, boolean active, float rxFps, long sinceVfuMs) {
+            if (!active) {
+                frozenSince = -1;
+                keyframes = 0;
+                recorded = false;
+                lowered = false;
+                return NONE;
+            }
+            if (rxFps < 0) return NONE;
+            if (rxFps >= StartupKeyframe.ZERO_FPS) {
+                frozenSince = -1;
+                keyframes = 0;
+                recorded = false;
+                lowered = false;
+                return NONE;
+            }
+            if (frozenSince < 0) frozenSince = now;
+            long frozenMs = now - frozenSince;
+            if (frozenMs < EPISODE_MIN_MS) return NONE;
+            boolean repeated = false;
+            if (!recorded) {
+                recorded = true;
+                episodes[0] = episodes[1];
+                episodes[1] = frozenSince;
+                if (episodeCount < 2) episodeCount++;
+            }
+            if (episodeCount >= 2 && episodes[1] - episodes[0] < REPEAT_WINDOW_MS) repeated = true;
+            boolean lower = false;
+            if (!lowered && (frozenMs >= LOWER_AFTER_MS || repeated)) {
+                lowered = true;
+                lower = true;
+            }
+            boolean keyframe = false;
+            boolean gapOk = sinceVfuMs < 0 || sinceVfuMs >= KEYFRAME_GAP_MS;
+            if (keyframes < MAX_KEYFRAMES && frozenMs >= FIRST_KEYFRAME_MS && gapOk) {
+                keyframes++;
+                keyframe = true;
+            }
+            if (!keyframe && !lower) return NONE;
+            return new Result(keyframe, lower);
+        }
+
+        /** Số lượt xin khung khóa đã gửi trong đợt đứng hiện tại (dùng cho log). */
+        int keyframes() {
+            return keyframes;
+        }
+    }
+
+    /**
+     * Máy gửi không trì hoãn hạ mức khi bên kia báo trần thấp hơn mức đang gửi: chỉ cần đăng ký SIP xong và đã qua
+     * {@link #URGENT_NET_MS} từ lần đổi mạng/đăng ký gần nhất (thay vì {@link #NET_SETTLE_MS}). Ngoài điều kiện này
+     * vẫn hoãn như cũ, vì re-INVITE ngay sau đăng ký dễ mất.
+     */
+    static final long URGENT_NET_MS = 2_000;
+
+    static boolean urgentDownAllowed(long now, long disturbedAt, boolean registered) {
+        return registered && (disturbedAt < 0 || now - disturbedAt >= URGENT_NET_MS);
+    }
+
+    /** Mạng nghẽn nặng: mất gói chuỗi tổng đài (chiều gửi của máy này) hoặc tiếng, hoặc hình nhận từ 25% (tiếng 15%). */
+    static final float SEVERE_CHAIN_PCT = 25f;
+    static final float SEVERE_AUDIO_PCT = 15f;
+    static final float SEVERE_MINE_PCT = 25f;
+    /** Sau lần lấy mẫu nghẽn đầu tiên (nhịp 3 giây) thì tắt camera tạm; bật lại sau 20 giây sạch và ít nhất 20 giây tắt. */
+    static final long PAUSE_AFTER_MS = 3_000;
+    static final long RESUME_AFTER_MS = 20_000;
+    static final long MIN_PAUSE_MS = 20_000;
+
+    static boolean severeLoss(float lossChainPct, float lossAudioPct, float lossMinePct) {
+        return lossChainPct >= SEVERE_CHAIN_PCT || lossAudioPct >= SEVERE_AUDIO_PCT || lossMinePct >= SEVERE_MINE_PCT;
+    }
+
+    /**
+     * Ngưỡng bitrate nhận hình (kbps) để số mất gói chiều nhận (lossMine) có nghĩa. Dưới ngưỡng này bên kia không thật
+     * sự gửi hình (ảnh tĩnh hoặc không có gì): vài gói lẻ khiến tỷ lệ mất gói vô nghĩa (đo: lossMine=50 khi rx=0x0,
+     * downKbps≈0). Lấy gấp đôi {@link StillPeer#MAX_KBPS}, tức trên mức của ảnh tĩnh; cần kiểm chứng trên máy thật.
+     */
+    static final float RX_LOSS_MIN_KBPS = 2 * StillPeer.MAX_KBPS;
+
+    /**
+     * Mất gói chiều nhận chỉ được tính khi thật sự nhận hình (bitrate nhận đủ ngưỡng); không đủ thì coi là 0 (không mất
+     * gói đo được), không phải -1 vì điều kiện "sạch" cần số đo không âm. Số -1 (chưa có số liệu) giữ nguyên.
+     */
+    static float receivedLoss(float lossPct, float downKbps) {
+        if (lossPct < 0) return -1f;
+        return downKbps >= RX_LOSS_MIN_KBPS ? lossPct : 0f;
+    }
+
+    /** Chu kỳ báo cáo RTCP (ước lượng): số đo mất gói trong khoảng này bao trùm lúc đổi mạng, không phải nghẽn thật. */
+    static final long RTCP_REPORT_MS = 6_000;
+    /** Trần thời gian coi số đo là nhiễu khi chưa có REGISTERED sau đổi mạng (tránh che nghẽn thật mãi). */
+    static final long RTCP_NOISE_MAX_MS = 30_000;
+
+    /**
+     * Số đo mất gói RTCP có đang là nhiễu do đổi mạng không: từ lúc đổi mạng (onLost/NET_SWITCH) tới khi có
+     * REGISTERED mới cộng {@link #RTCP_REPORT_MS}. Trước khi có REGISTERED thì nhiễu tối đa {@link #RTCP_NOISE_MAX_MS}.
+     *
+     * @param switchAt mốc đổi/mất mạng gần nhất (-1 nếu chưa có)
+     * @param regAt mốc REGISTERED Ok gần nhất (-1 nếu chưa có)
+     */
+    static boolean rtcpNoisy(long now, long switchAt, long regAt) {
+        if (switchAt < 0) return false;
+        if (regAt >= switchAt) return now - regAt < RTCP_REPORT_MS;
+        return now - switchAt < RTCP_NOISE_MAX_MS;
+    }
+
+    /**
+     * Giảm tải tại máy khi mạng nghẽn nặng, KHÔNG cần re-INVITE: tắt camera cục bộ (luồng gửi ảnh tĩnh, tốn rất ít),
+     * giữ tiếng. Bật lại khi sạch đủ lâu. Trường hợp người dùng tự đổi camera thì {@link #userToggled()} xóa trạng thái
+     * tự tắt, để không tự bật lại ngoài ý muốn.
+     */
+    static final class LinkRelief {
+        enum Action { NONE, PAUSE, RESUME }
+
+        private long severeSince = -1;
+        private long cleanSince = -1;
+        private long pausedAt = -1;
+        private boolean paused;
+
+        boolean paused() {
+            return paused;
+        }
+
+        /** Người dùng bật/tắt camera: bỏ trạng thái tự tắt. */
+        void userToggled() {
+            paused = false;
+            severeSince = -1;
+            cleanSince = -1;
+        }
+
+        void reset() {
+            userToggled();
+            pausedAt = -1;
+        }
+
+        /**
+         * Đang có nhiễu do đổi mạng (xem {@link #rtcpNoisy}): đặt lại mốc nghẽn và mốc sạch, không tính số đo lúc này.
+         * Không đổi trạng thái đang tự tắt; chỉ làm lại từ đầu sau khi nhiễu qua.
+         */
+        void quiet() {
+            severeSince = -1;
+            cleanSince = -1;
+        }
+
+        /**
+         * @param inCall đang có hình trong cuộc gọi
+         * @param wantCamera người dùng muốn gửi hình
+         * @param lossChain mất gói chiều gửi (tổng đài báo về), -1 nếu chưa có số liệu
+         * @param lossAudio mất gói tiếng, -1 nếu chưa có số liệu
+         * @param lossMine mất gói hình nhận, -1 nếu chưa có số liệu
+         */
+        Action update(long now, boolean inCall, boolean wantCamera, float lossChain, float lossAudio, float lossMine) {
+            if (!inCall || !wantCamera) {
+                paused = false;
+                severeSince = -1;
+                cleanSince = -1;
+                return Action.NONE;
+            }
+            if (lossChain < 0 && lossAudio < 0 && lossMine < 0) return Action.NONE;
+            boolean severe = severeLoss(lossChain, lossAudio, lossMine);
+            if (!paused) {
+                cleanSince = -1;
+                if (!severe) {
+                    severeSince = -1;
+                    return Action.NONE;
+                }
+                if (severeSince < 0) severeSince = now;
+                if (now - severeSince >= PAUSE_AFTER_MS) {
+                    paused = true;
+                    pausedAt = now;
+                    severeSince = -1;
+                    return Action.PAUSE;
+                }
+                return Action.NONE;
+            }
+            severeSince = -1;
+            boolean clean = lossChain >= 0 && lossChain < 5f && lossAudio >= 0 && lossAudio < 3f
+                    && lossMine >= 0 && lossMine < 5f;
+            if (!clean) {
+                cleanSince = -1;
+                return Action.NONE;
+            }
+            if (cleanSince < 0) cleanSince = now;
+            if (now - cleanSince >= RESUME_AFTER_MS && now - pausedAt >= MIN_PAUSE_MS) {
+                paused = false;
+                cleanSince = -1;
+                return Action.RESUME;
+            }
+            return Action.NONE;
+        }
+    }
+
+    /** Thời gian sau nghẽn nặng gần nhất mà chưa được phép bắt đầu re-INVITE đổi mức hoặc camera. */
+    static final long CALM_MS = 10_000;
+    /** Sau đăng ký SIP thất bại: chờ thêm này mới cho re-INVITE (re-INVITE trên kết nối vừa đổi dễ treo ở Updating). */
+    static final long REG_CALM_MS = 30_000;
+    /** Nhịp thử lại re-INVITE khi chưa đủ bình tĩnh. */
+    static final long CALM_RETRY_MS = 3_000;
+
+    /** Mạng đủ ổn để bắt đầu re-INVITE không? (không có nghẽn nặng trong CALM_MS, không đăng ký thất bại trong REG_CALM_MS). */
+    static boolean linkCalm(long now, long lastSevereAt, long lastRegFailAt) {
+        if (lastSevereAt >= 0 && now - lastSevereAt < CALM_MS) return false;
+        return !(lastRegFailAt >= 0 && now - lastRegFailAt < REG_CALM_MS);
+    }
+
+    /** Có được xin khung khóa (VFU/INFO) lúc này không: cách lần gần nhất (của ta hoặc SDK) ít nhất một giây. */
+    static boolean vfuAllowed(long sinceVfuMs) {
+        return sinceVfuMs < 0 || sinceVfuMs >= FreezeWatch.KEYFRAME_GAP_MS;
+    }
+
+    /** Hạ mức (kể cả hạ về trần 4G/5G) chỉ cần đăng ký Ok ổn định trong khoảng này, không chờ mạng ổn hẳn. */
+    static final long DOWN_AFTER_REG_MS = 3_000;
+
+    /** Khoảng chờ giữa hai lần thử lại re-INVITE bị từ chối (rc khác 0): đủ dài để SDK kịp xong re-INVITE đang bay. */
+    static final long LEVEL_REJECT_GAP_MS = 5_000;
+    /** Sau Ok mà mức gửi chưa xuống tới trần 4G/5G thì vẫn bật lại hình sau khoảng này (hạn chờ rõ ràng). */
+    static final long METERED_RESUME_WAIT_MS = 15_000;
+    /** Sau đổi mạng, SDK tự nối lại hộp thoại: ứng dụng áp dụng lại hình sau khoảng này để không giẫm lên việc đó. */
+    static final long REAPPLY_SETTLE_MS = 5_000;
+
+    /**
+     * Bật lại hình trên 4G/5G: mức gửi đã trong trần của 4G (LOW hoặc VỪA theo trần), hoặc đã quá hạn chờ sau Ok.
+     */
+    static boolean meteredResumeAllowed(VideoQuality.Level level, VideoQuality.Level mobileCap, long now, long regOkAt) {
+        if (level.ordinal() <= mobileCap.ordinal()) return true;
+        return regOkAt >= 0 && now - regOkAt >= METERED_RESUME_WAIT_MS;
+    }
+
+    static boolean downgradeAllowed(long now, boolean registered, long regOkAt) {
+        return registered && regOkAt >= 0 && now - regOkAt >= DOWN_AFTER_REG_MS;
+    }
+
+    /**
+     * Bên kia tạm tắt hình (ảnh tĩnh: khoảng 1 fps, vài kbps, không mất gói) thì không coi là đứng hình: không xin khung
+     * khóa lặp lại và không hạ trần nhận vì việc đó. Đứng hình thật có mất gói hoặc hình vẫn có bitrate thì vẫn bị bắt.
+     */
+    static final class StillPeer {
+        static final float MIN_FPS = 0.5f;
+        static final float MAX_FPS = 3f;
+        static final float MAX_KBPS = 12f;
+        static final float MAX_LOSS = 3f;
+        static final long AFTER_MS = 6_000;
+
+        private long since = -1;
+        private boolean still;
+
+        boolean update(long now, boolean active, float rxFps, float downKbps, float lossVideo, float lossChain) {
+            boolean candidate = active && rxFps >= MIN_FPS && rxFps <= MAX_FPS && downKbps >= 0 && downKbps < MAX_KBPS
+                    && lossVideo >= 0 && lossVideo < MAX_LOSS && lossChain >= 0 && lossChain < MAX_LOSS;
+            if (!candidate) {
+                since = -1;
+                still = false;
+                return false;
+            }
+            if (since < 0) since = now;
+            still = now - since >= AFTER_MS;
+            return still;
+        }
     }
 
     static final class KeyframeStorm {

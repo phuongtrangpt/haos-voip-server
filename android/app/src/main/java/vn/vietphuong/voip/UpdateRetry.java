@@ -13,7 +13,7 @@ final class UpdateRetry {
     static final int MAX_RETRIES = 3;
 
     /** Khoảng chờ giữa hai lần thử (cùng nhịp với khoảng cách hai re-INVITE của đổi mức). */
-    static final long DELAY_MS = VideoRecovery.LEVEL_STEP_GAP_MS;
+    static final long DELAY_MS = VideoRecovery.LEVEL_REJECT_GAP_MS;
 
     private int rejects;
 

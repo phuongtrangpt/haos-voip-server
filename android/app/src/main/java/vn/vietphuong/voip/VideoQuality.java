@@ -18,8 +18,12 @@ final class VideoQuality {
     /** Mức chất lượng. */
     enum Level {
         LOW(320, 240, 12, 200),
-        /** Mức trung gian cho 4G sau khi VỪA bị vượt đo: giảm bước nhảy 640x480 → 320x240. */
-        MID_LOW(480, 360, 15, 300),
+        /**
+         * Mức trung gian cho 4G sau khi VỪA bị vượt đo: giảm bước nhảy 640x480 → 352x288 (CIF) → 320x240.
+         * Kích thước phải nằm trong danh sách SDK hỗ trợ trên Android ({@link #SDK_SIZES}): 480x360 không có trong danh
+         * sách, SDK bỏ qua lệnh đặt cỡ đó nên hình giữ cỡ cũ (đo 08:21 bản 1000007: 720x1280 suốt mức MID_LOW).
+         */
+        MID_LOW(352, 288, 15, 300),
         MID(640, 480, 15, 600),
         HIGH(1280, 720, 24, 1800);
 
@@ -58,8 +62,14 @@ final class VideoQuality {
     static final long FPS_GUARD_BAN_MS = 300_000;
     static final long RECV_DOWN_AFTER_MS = 6_000;
     static final long RECV_UP_AFTER_MS = 20_000;
-    /** Hạn của trần bên kia: 45 giây khi có hình (báo 15 giây một lần), 150 giây khi chỉ thoại (báo 60 giây). */
+    /**
+     * Hạn của trần bên kia: 45 giây khi có hình, 150 giây khi chỉ thoại. Bản cũ (1193/1196) cũng dùng hạn 45 giây.
+     * Trần của máy này được báo định kỳ mỗi {@link #CAP_PERIOD_VIDEO_MS} (30 giây, trước đây 15 giây) để bớt tin SIP
+     * MESSAGE trong hội thoại: mỗi tin là một rủi ro khi mạng bên kia đứt (xem PeerGate).
+     */
     static final long REMOTE_CAP_STALE_VIDEO_MS = 45_000;
+    /** Chu kỳ báo trần định kỳ khi có hình. Phải nhỏ hơn hạn bên kia cộng hạn hoãn tối đa (xem test). */
+    static final long CAP_PERIOD_VIDEO_MS = 30_000;
     static final long REMOTE_CAP_STALE_AUDIO_MS = 150_000;
     /** Hình bên kia tạm dừng vẫn hiện thêm trong khoảng này. */
     static final long REMOTE_VIDEO_GRACE_MS = 2_000;
@@ -378,13 +388,15 @@ final class VideoQuality {
     /**
      * Quyết định sau mỗi nhịp kiểm chứng cách một bước.
      * Có listener log của SDK: thành công khi thấy dòng "Display mode changed" (luồng đã khởi động lại với cấu hình
-     * mới), kích thước không cần khớp (camera có thể không hỗ trợ đúng kích thước mức đích). Không có listener:
+     * mới) VÀ kích thước gửi khớp cỡ đích đã chọn từ danh sách SDK (vòng 11). Không có listener:
      * thành công khi kích thước khớp (sai số chiều xoay) và luồng đang StreamsRunning. Quá hạn thì FALLBACK.
      * Fps không dùng trong quyết định, vì camera trong phòng tối tự hạ fps.
      */
     static OneStep oneStepVerdict(long elapsedMs, boolean listener, boolean restartSeen,
                                   boolean sizeMatches, boolean streamsRunning) {
-        boolean confirmed = listener ? restartSeen : (sizeMatches && streamsRunning);
+        // Vòng 11: có listener thì cần CẢ khởi động lại LẪN đúng cỡ. Trước đây chỉ cần khởi động lại, nên mức MID_LOW
+        // (cỡ SDK bỏ qua) vẫn báo ok và giữ cỡ cũ. Cỡ không khớp thì chờ hết hạn rồi sang cách hai bước.
+        boolean confirmed = listener ? (restartSeen && sizeMatches) : (sizeMatches && streamsRunning);
         if (confirmed) return OneStep.OK;
         if (elapsedMs >= ONE_STEP_CHECK_MS) return OneStep.FALLBACK;
         return OneStep.WAIT;
@@ -392,7 +404,31 @@ final class VideoQuality {
 
     /** Kích thước gửi có khớp mức đích không, không phân biệt chiều ngang và dọc (720x1280 khớp 1280x720). */
     static boolean sameSize(int w, int h, Level target) {
-        return (w == target.width && h == target.height) || (w == target.height && h == target.width);
+        return sameDefinition(w, h, target.width, target.height);
+    }
+
+    static boolean sameDefinition(int w, int h, int tw, int th) {
+        return (w == tw && h == th) || (w == th && h == tw);
+    }
+
+    /**
+     * Danh sách cỡ mà linphone_core_set_preferred_video_definition chấp nhận trên Android (linphonecore.c,
+     * supported_resolutions, nhánh __ANDROID__). Cỡ ngoài danh sách bị SDK bỏ qua im lặng.
+     */
+    static final int[][] SDK_SIZES = {{1280, 720}, {640, 480}, {352, 288}, {320, 240}, {176, 144}};
+
+    /**
+     * Cỡ SDK áp được cho một mức: đúng cỡ đó nếu có trong danh sách, không thì cỡ lớn nhất trong danh sách mà không
+     * vượt cỡ yêu cầu (theo diện tích). Trả {rộng, cao} theo chiều ngang của danh sách.
+     */
+    static int[] supportedDefinition(int width, int height) {
+        int[] best = SDK_SIZES[SDK_SIZES.length - 1];
+        for (int[] s : SDK_SIZES) {
+            if (sameDefinition(width, height, s[0], s[1])) return s;
+            boolean fits = s[0] * s[1] <= width * height;
+            if (fits && s[0] * s[1] > best[0] * best[1]) best = s;
+        }
+        return best;
     }
 
     /**

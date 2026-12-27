@@ -142,8 +142,35 @@ public class VideoQualityTest {
         assertEquals(300, VideoQuality.kbps(VideoQuality.Level.MID_LOW, false));
         assertEquals(300, VideoQuality.kbps(VideoQuality.Level.MID_LOW, true));
         assertEquals(400, VideoQuality.uploadKbps(VideoQuality.Level.MID_LOW, false));
-        assertEquals(480, VideoQuality.Level.MID_LOW.width);
-        assertEquals(360, VideoQuality.Level.MID_LOW.height);
+        // Vòng 11: 480x360 không có trong danh sách SDK nên bị bỏ qua; mức này dùng CIF 352x288.
+        assertEquals(352, VideoQuality.Level.MID_LOW.width);
+        assertEquals(288, VideoQuality.Level.MID_LOW.height);
+    }
+
+    /** Mọi mức phải có cỡ nằm trong danh sách SDK, nếu không SDK bỏ qua lệnh đặt cỡ và hình giữ cỡ cũ (vòng 11). */
+    @Test
+    public void moiMucCoCoTrongDanhSachSdk() {
+        for (VideoQuality.Level l : VideoQuality.Level.values()) {
+            boolean inList = false;
+            for (int[] s : VideoQuality.SDK_SIZES) {
+                if (VideoQuality.sameDefinition(l.width, l.height, s[0], s[1])) inList = true;
+            }
+            assertTrue(l + " không có trong danh sách SDK", inList);
+            int[] d = VideoQuality.supportedDefinition(l.width, l.height);
+            assertTrue(VideoQuality.sameDefinition(d[0], d[1], l.width, l.height));
+        }
+    }
+
+    /** Cỡ ngoài danh sách: chọn cỡ lớn nhất không vượt cỡ yêu cầu (480x360 -> CIF), và chiều dọc vẫn khớp. */
+    @Test
+    public void coNgoaiDanhSachChonCoThapHonGanNhat() {
+        int[] a = VideoQuality.supportedDefinition(480, 360);
+        assertEquals(352, a[0]);
+        assertEquals(288, a[1]);
+        int[] b = VideoQuality.supportedDefinition(1920, 1080);
+        assertEquals(1280, b[0]);
+        assertEquals(720, b[1]);
+        assertTrue(VideoQuality.sameDefinition(720, 1280, 1280, 720));
     }
 
     @Test

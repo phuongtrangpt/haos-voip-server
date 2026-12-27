@@ -20,7 +20,7 @@ public class OneStepLevelTest {
     @Test
     public void coListenerThiBangChungKhoiDongLaiLaThanhCong() {
         assertEquals(VideoQuality.OneStep.OK,
-                VideoQuality.oneStepVerdict(800, true, true, false, false));
+                VideoQuality.oneStepVerdict(800, true, true, true, false));
     }
 
     @Test
@@ -32,10 +32,15 @@ public class OneStepLevelTest {
     }
 
     @Test
-    public void cameraKhongHoTroKichThuocVanOkKhiCoBangChung() {
-        // Kích thước không khớp mức đích nhưng đã có bằng chứng khởi động lại: vẫn coi là ok.
-        assertEquals(VideoQuality.OneStep.OK,
+    public void khoiDongLaiMaKhongDungCoThiKhongOk() {
+        // Vòng 11: có khởi động lại nhưng cỡ gửi không khớp cỡ đã chọn (MID_LOW bị SDK bỏ qua trước đây): không ok,
+        // chờ hết hạn rồi sang cách hai bước.
+        assertEquals(VideoQuality.OneStep.WAIT,
                 VideoQuality.oneStepVerdict(1_000, true, true, false, true));
+        assertEquals(VideoQuality.OneStep.FALLBACK,
+                VideoQuality.oneStepVerdict(3_000, true, true, false, true));
+        assertEquals(VideoQuality.OneStep.OK,
+                VideoQuality.oneStepVerdict(1_000, true, true, true, true));
     }
 
     // Không có listener: chỉ dùng kích thước sau StreamsRunning.

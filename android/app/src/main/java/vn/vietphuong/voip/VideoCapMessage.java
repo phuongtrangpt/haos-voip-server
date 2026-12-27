@@ -55,7 +55,7 @@ final class VideoCapMessage {
     }
 
     /**
-     * Đổi trần nhận được thành mức: từ 720 px là CAO, từ 480 px là VỪA, từ 360 px là VỪA-THẤP (480x360), còn lại
+     * Đổi trần nhận được thành mức: từ 720 px là CAO, từ 480 px là VỪA, từ 360 px là VỪA-THẤP (352x288), còn lại
      * là THẤP. Tương thích hai chiều: bản 1177 không biết VỪA-THẤP nên coi 360 px là THẤP, chỉ gửi nhỏ hơn một chút.
      */
     static VideoQuality.Level levelOf(Cap cap) {

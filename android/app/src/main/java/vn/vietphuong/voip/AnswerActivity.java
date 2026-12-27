@@ -32,6 +32,7 @@ import android.widget.Chronometer;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.Space;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
@@ -241,6 +242,9 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         camera = findViewById(R.id.call_camera);
         switchCamera = findViewById(R.id.call_switch_camera);
         overlay = findViewById(R.id.call_video_overlay);
+        // Co ảnh đại diện theo chỗ còn trống khi có thẻ xem trước (vòng 13): đo lại khi vùng cuộn hoặc cột đổi kích thước.
+        scroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitAvatar());
+        column.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitAvatar());
         videoPeer = findViewById(R.id.call_video_peer);
         videoTimer = findViewById(R.id.call_video_timer);
         videoBar = findViewById(R.id.call_video_bar);
@@ -378,6 +382,8 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
         // PiP có hình bên kia: chỉ hiện hình (ẩn tên, đồng hồ, nền mờ, nút); riêng dòng mất luồng thì hiện ở đáy.
         boolean videoOnlyPip = PipRules.videoOnly(pip, video);
         scroll.setVisibility(compact || videoOnlyPip ? View.GONE : View.VISIBLE);
+        // Hàng nút đáy (ngoài vùng cuộn) ẩn cùng vùng cuộn khi ở chế độ gọn/PiP, như trước khi đưa ra ngoài.
+        actions.setVisibility(scroll.getVisibility() == View.VISIBLE && !pip ? View.VISIBLE : View.GONE);
         overlay.setVisibility(compact || videoOnlyPip ? View.VISIBLE : View.GONE);
         // Ở PiP chỉ hình: lớp phủ luôn ẩn (kể cả khi bộ đếm ẩn thanh nút muốn hiện); rời PiP thì khôi phục.
         boolean wasPipOnly = pipOnlyShown;
@@ -572,6 +578,38 @@ public class AnswerActivity extends AppCompatActivity implements ActiveCallServi
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    /**
+     * Co ảnh đại diện (232dp tối đa, 96dp tối thiểu) theo chỗ còn trống trong vùng cuộn (vòng 13). Phần khác của cột
+     * được cộng theo chiều cao các con, trừ ảnh và khoảng trống co giãn, nên kết quả không phụ thuộc cỡ ảnh hiện tại.
+     * Chỉ đặt khi cỡ thật sự đổi, để không lặp vô hạn qua các lần layout.
+     */
+    private void fitAvatar() {
+        if (scroll == null || column == null || avatarArea == null) return;
+        if (avatarArea.getVisibility() != View.VISIBLE || scroll.getVisibility() != View.VISIBLE) return;
+        int viewport = scroll.getHeight() - scroll.getPaddingTop() - scroll.getPaddingBottom();
+        int other = column.getPaddingTop() + column.getPaddingBottom();
+        for (int i = 0; i < column.getChildCount(); i++) {
+            View child = column.getChildAt(i);
+            if (child == avatarArea || child.getVisibility() == View.GONE || child instanceof Space) continue;
+            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) child.getLayoutParams();
+            other += child.getHeight() + mlp.topMargin + mlp.bottomMargin;
+        }
+        int maxPx = dp(232);
+        int target = AvatarFit.targetPx(viewport, other, maxPx, dp(96));
+        ViewGroup.LayoutParams lp = avatarArea.getLayoutParams();
+        if (lp.height == target) return;
+        lp.width = target;
+        lp.height = target;
+        avatarArea.setLayoutParams(lp);
+        int inner = AvatarFit.innerPx(target, maxPx, dp(168));
+        for (View v : new View[]{photo, initial}) {
+            ViewGroup.LayoutParams ilp = v.getLayoutParams();
+            ilp.width = inner;
+            ilp.height = inner;
+            v.setLayoutParams(ilp);
+        }
     }
 
     // ===== Tự ẩn thanh điều khiển =====

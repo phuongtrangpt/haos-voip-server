@@ -19,7 +19,7 @@ public class UpdateRetryTest {
 
     @Test
     public void khoangChoLaNhipDoiMucNgan() {
-        assertEquals(700, UpdateRetry.DELAY_MS);
+        assertEquals(5_000, UpdateRetry.DELAY_MS);
         assertEquals(3, UpdateRetry.MAX_RETRIES);
     }
 

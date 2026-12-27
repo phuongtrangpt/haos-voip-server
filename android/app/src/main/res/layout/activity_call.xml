@@ -21,10 +21,18 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
+        <!-- Thân: vùng cuộn ở trên, hàng nút ở đáy cố định (vòng 13): nút Kết thúc/Trả lời không bao giờ bị đẩy ra ngoài màn hình. -->
+        <LinearLayout
+            android:id="@+id/call_body"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
         <ScrollView
             android:id="@+id/call_scroll"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
             android:fillViewport="true">
 
             <LinearLayout
@@ -263,47 +271,52 @@
                     android:text="Thu nhỏ"
                     android:visibility="gone" />
 
-                <LinearLayout
-                    android:id="@+id/call_actions"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:paddingTop="8dp"
-                    android:paddingBottom="16dp">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/call_answer"
-                        android:layout_width="0dp"
-                        android:layout_height="72dp"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:text="Nghe"
-                        android:textColor="@color/on_call_green"
-                        android:textSize="20sp"
-                        android:visibility="gone"
-                        app:backgroundTint="@color/call_green"
-                        app:cornerRadius="24dp"
-                        app:icon="@drawable/ic_call"
-                        app:iconGravity="textStart"
-                        app:iconTint="@color/on_call_green" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/call_end"
-                        android:layout_width="0dp"
-                        android:layout_height="72dp"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:text="Kết thúc"
-                        android:textColor="@color/on_call_red"
-                        android:textSize="20sp"
-                        app:backgroundTint="@color/call_red"
-                        app:cornerRadius="24dp"
-                        app:icon="@drawable/ic_call_end"
-                        app:iconGravity="textStart"
-                        app:iconTint="@color/on_call_red" />
-                </LinearLayout>
             </LinearLayout>
         </ScrollView>
+
+        <!-- Hàng nút cố định ở đáy, ngoài vùng cuộn; ẩn cùng vùng cuộn khi ở chế độ gọn hoặc PiP (đặt trong render). -->
+        <LinearLayout
+            android:id="@+id/call_actions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="16dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/call_answer"
+                android:layout_width="0dp"
+                android:layout_height="72dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:text="Nghe"
+                android:textColor="@color/on_call_green"
+                android:textSize="20sp"
+                android:visibility="gone"
+                app:backgroundTint="@color/call_green"
+                app:cornerRadius="24dp"
+                app:icon="@drawable/ic_call"
+                app:iconGravity="textStart"
+                app:iconTint="@color/on_call_green" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/call_end"
+                android:layout_width="0dp"
+                android:layout_height="72dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="Kết thúc"
+                android:textColor="@color/on_call_red"
+                android:textSize="20sp"
+                app:backgroundTint="@color/call_red"
+                app:cornerRadius="24dp"
+                app:icon="@drawable/ic_call_end"
+                app:iconGravity="textStart"
+                app:iconTint="@color/on_call_red" />
+        </LinearLayout>
+        </LinearLayout>
 
         <!-- Chế độ gọn khi đang nhận hình: tên và thời gian ở trên, một hàng nút tròn ở đáy. Ẩn cùng ScrollView khi không có hình. -->
         <FrameLayout
