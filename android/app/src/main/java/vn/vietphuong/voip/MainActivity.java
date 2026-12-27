@@ -11,6 +11,7 @@ import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -30,6 +31,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.PickVisualMediaRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.PopupMenu;
 import androidx.recyclerview.widget.GridLayoutManager;
@@ -89,6 +93,13 @@ public class MainActivity extends AppCompatActivity {
     private boolean selectingTab;
     private TextView chatBadge;
     private ChatPanel chat;
+    /** Máy nhận tệp đang chọn; giữ qua savedInstanceState vì Activity có thể bị hủy lúc màn hình chọn đang mở. */
+    private String attachPeer = "";
+    private final ActivityResultLauncher<PickVisualMediaRequest> pickPhotos = registerForActivityResult(
+            new ActivityResultContracts.PickMultipleVisualMedia(FileTransfers.MAX_PICK),
+            uris -> attachPicked(uris, true));
+    private final ActivityResultLauncher<String[]> pickFiles = registerForActivityResult(
+            new ActivityResultContracts.OpenMultipleDocuments(), uris -> attachPicked(uris, false));
     private boolean started;
     private String currentTab = "";
     private String dialed = "";
@@ -120,6 +131,7 @@ public class MainActivity extends AppCompatActivity {
         CallAlerts.createChannel(this);
         createShell();
         dialed = state == null ? "" : state.getString("dialed", "");
+        attachPeer = state == null ? "" : state.getString("attach_peer", "");
         String page = state == null ? "" : state.getString("settings_page", "");
         String tab = state == null ? "" : state.getString("tab", "");
         if (SettingsPage.DIRECTORY.name().equals(page)) showDirectorySettings();
@@ -145,6 +157,7 @@ public class MainActivity extends AppCompatActivity {
         state.putString("settings_page", settingsPage.name());
         state.putString("tab", currentTab);
         state.putString("dialed", dialed);
+        state.putString("attach_peer", attachPeer);
         if (chat != null) state.putString("peer", chat.peer());
         super.onSaveInstanceState(state);
     }
@@ -384,6 +397,33 @@ public class MainActivity extends AppCompatActivity {
         if (chat == null) chat = new ChatPanel(this, book);
         if (peer != null) chat.openConversation(peer);
         showContent(chat);
+    }
+
+    void pickAttachment(String peer, boolean photos) {
+        attachPeer = peer;
+        try {
+            if (photos) {
+                pickPhotos.launch(new PickVisualMediaRequest.Builder()
+                        .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE).build());
+            } else {
+                pickFiles.launch(new String[]{"*/*"});
+            }
+        } catch (android.content.ActivityNotFoundException error) {
+            Toast.makeText(this, "Điện thoại không có ứng dụng chọn tệp.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void attachPicked(List<Uri> uris, boolean photos) {
+        String peer = attachPeer;
+        attachPeer = "";
+        if (uris.isEmpty() || !peer.matches("[1-9][0-9]{2,5}")) return;
+        if (uris.size() > FileTransfers.MAX_PICK) {
+            Toast.makeText(this, "Mỗi lần gửi tối đa " + FileTransfers.MAX_PICK + " tệp; đã lấy "
+                    + FileTransfers.MAX_PICK + " tệp đầu.", Toast.LENGTH_LONG).show();
+        }
+        for (Uri uri : uris.subList(0, Math.min(uris.size(), FileTransfers.MAX_PICK))) {
+            FileTransfers.attach(this, peer, uri, photos);
+        }
     }
 
     private void showKeypad() {

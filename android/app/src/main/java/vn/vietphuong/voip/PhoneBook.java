@@ -6,7 +6,9 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 final class PhoneBook extends SQLiteOpenHelper {
     static final class Contact {
@@ -37,8 +39,59 @@ final class PhoneBook extends SQLiteOpenHelper {
         }
     }
 
+    /** Một tệp trong đoạn chat. Mã tệp trùng mã tin; bảng messages giữ dòng chữ hiển thị. */
+    static final class FileEntry {
+        final String id;
+        final String peer;
+        final boolean incoming;
+        final String name;
+        final String mime;
+        final long size;
+        final String key;
+        final String state;
+        final int doneChunks;
+        final String path;
+        final String detail;
+        final long created;
+        final int offers;
+        final long offeredAt;
+        final long neededAt;
+        final boolean allowMetered;
+        final boolean reported;
+
+        private FileEntry(Cursor row) {
+            id = row.getString(0);
+            peer = row.getString(1);
+            incoming = row.getInt(2) != 0;
+            name = row.getString(3);
+            mime = row.getString(4);
+            size = row.getLong(5);
+            key = row.getString(6);
+            state = row.getString(7);
+            doneChunks = row.getInt(8);
+            path = row.getString(9);
+            detail = row.getString(10);
+            created = row.getLong(11);
+            offers = row.getInt(12);
+            offeredAt = row.getLong(13);
+            neededAt = row.getLong(14);
+            allowMetered = row.getInt(15) != 0;
+            reported = row.getInt(16) != 0;
+        }
+    }
+
+    private static final String FILE_COLUMNS = "id, peer, incoming, name, mime, size, key, state, done_chunks, path,"
+            + " detail, created, offers, offered_at, needed_at, allow_metered, reported";
+    private static PhoneBook shared;
+
+    /** Bản dùng chung cho phần chạy ngoài Activity; sống suốt tiến trình nên không ai được đóng. */
+    static synchronized PhoneBook shared(Context context) {
+        if (shared == null) shared = new PhoneBook(context.getApplicationContext());
+        return shared;
+    }
+
     PhoneBook(Context context) {
-        super(context, "phonebook.db", null, 5);
+        super(context, "phonebook.db", null, 6);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -46,6 +99,7 @@ final class PhoneBook extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE calls (id INTEGER PRIMARY KEY, number TEXT NOT NULL,"
                 + " incoming INTEGER NOT NULL, time INTEGER NOT NULL, seconds INTEGER NOT NULL, status TEXT NOT NULL, event_key TEXT UNIQUE)");
         createMessages(db);
+        createFiles(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
@@ -60,6 +114,18 @@ final class PhoneBook extends SQLiteOpenHelper {
         if (oldVersion < 2) createMessages(db);
         else if (oldVersion < 3) db.execSQL("ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'sent'");
         db.execSQL("CREATE INDEX IF NOT EXISTS message_threads ON messages (peer, time)");
+        if (oldVersion < 6) createFiles(db);
+    }
+
+    private void createFiles(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE files (id TEXT PRIMARY KEY, peer TEXT NOT NULL, incoming INTEGER NOT NULL,"
+                + " name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, key TEXT NOT NULL,"
+                + " state TEXT NOT NULL, done_chunks INTEGER NOT NULL DEFAULT 0, path TEXT NOT NULL DEFAULT '',"
+                + " detail TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL,"
+                + " offers INTEGER NOT NULL DEFAULT 0, offered_at INTEGER NOT NULL DEFAULT 0,"
+                + " needed_at INTEGER NOT NULL DEFAULT 0, allow_metered INTEGER NOT NULL DEFAULT 0,"
+                + " reported INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE INDEX file_peers ON files (peer)");
     }
 
     private void createMessages(SQLiteDatabase db) {
@@ -88,6 +154,107 @@ final class PhoneBook extends SQLiteOpenHelper {
         ContentValues value = new ContentValues();
         value.put("status", status);
         getWritableDatabase().update("messages", value, "id = ?", new String[]{id});
+    }
+
+    /** Tiến trình trước chết giữa chừng: tin chữ đang gửi và tệp đang chép không còn ai lo tiếp. */
+    void failInterrupted(long before) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.execSQL("UPDATE messages SET status = 'failed' WHERE status = 'pending' AND time < ?",
+                new Object[]{before});
+        db.execSQL("UPDATE files SET state = 'failed', detail = 'Chưa chép xong, hãy chọn lại tệp'"
+                + " WHERE state = 'preparing' AND created < ?", new Object[]{before});
+    }
+
+    /**
+     * Thêm tệp cùng dòng tin của nó. Trả false khi mã đã có. Tin cùng mã từng được lưu như chữ thường
+     * (bản ứng dụng cũ) thì chuyển thành tệp.
+     */
+    boolean saveFile(String id, String peer, boolean incoming, String name, String mime, long size, String key,
+                     String state) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            String body = FileOffer.label(name, mime);
+            boolean fresh = saveMessage(id, peer, incoming, body);
+            if (!fresh) {
+                ContentValues text = new ContentValues();
+                text.put("body", body);
+                if (file(id) != null || db.update("messages", text, "id = ? AND peer = ? AND incoming = ?",
+                        new String[]{id, peer, incoming ? "1" : "0"}) == 0) return false;
+            }
+            long now = System.currentTimeMillis();
+            ContentValues value = new ContentValues();
+            value.put("id", id);
+            value.put("peer", peer);
+            value.put("incoming", incoming ? 1 : 0);
+            value.put("name", name);
+            value.put("mime", mime);
+            value.put("size", size);
+            value.put("key", key);
+            value.put("state", state);
+            value.put("created", now);
+            value.put("updated", now);
+            db.insertOrThrow("files", null, value);
+            db.setTransactionSuccessful();
+            return fresh;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    FileEntry file(String id) {
+        try (Cursor row = getReadableDatabase().rawQuery(
+                "SELECT " + FILE_COLUMNS + " FROM files WHERE id = ?", new String[]{id})) {
+            return row.moveToFirst() ? new FileEntry(row) : null;
+        }
+    }
+
+    Map<String, FileEntry> files(String peer) {
+        Map<String, FileEntry> files = new HashMap<>();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT " + FILE_COLUMNS + " FROM files WHERE peer = ?", new String[]{peer})) {
+            while (rows.moveToNext()) {
+                FileEntry entry = new FileEntry(rows);
+                files.put(entry.id, entry);
+            }
+        }
+        return files;
+    }
+
+    /** Các tệp còn dở có thể tự chạy tiếp, cũ trước. */
+    List<FileEntry> unfinishedFiles(long since) {
+        List<FileEntry> files = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT " + FILE_COLUMNS + " FROM files WHERE created > ?"
+                + " AND (state IN ('queued', 'active', 'waiting', 'paused', 'metered')"
+                + " OR (state = 'done' AND incoming = 1 AND reported = 0)) ORDER BY created, id",
+                new String[]{Long.toString(since)})) {
+            while (rows.moveToNext()) files.add(new FileEntry(rows));
+        }
+        return files;
+    }
+
+    /** Cập nhật một phần dòng tệp; false khi tệp đã bị người dùng xóa. */
+    boolean updateFile(String id, ContentValues value) {
+        value.put("updated", System.currentTimeMillis());
+        return getWritableDatabase().update("files", value, "id = ?", new String[]{id}) > 0;
+    }
+
+    void updateBody(String id, String body) {
+        ContentValues value = new ContentValues();
+        value.put("body", body);
+        getWritableDatabase().update("messages", value, "id = ?", new String[]{id});
+    }
+
+    void deleteFile(String id) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("files", "id = ?", new String[]{id});
+            db.delete("messages", "id = ?", new String[]{id});
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
     }
 
     Cursor messages(String peer) {

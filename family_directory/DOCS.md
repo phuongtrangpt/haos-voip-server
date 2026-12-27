@@ -72,6 +72,14 @@ Sau khi đổi tùy chọn, khởi động lại add-on.
   `"stale":true` chỉ xuất hiện khi không lấy được trạng thái từ tổng đài.
 - `POST /v1/device/heartbeat` gửi `{"app_state":"foreground"}` hoặc `{"app_state":"background"}`, nhận 204 không có thân.
 
+### Chat trực tiếp và gửi tệp
+
+- Khi cả hai ứng dụng đang mở, tin chat và tệp đi thẳng qua danh bạ (các đường `/v1/live/` trên cổng 8100) thay vì qua tổng đài. Máy kia không mở ứng dụng thì tin vẫn đi đường cũ qua tổng đài.
+- Add-on không lưu tin hay tệp: mọi thứ chỉ nằm trong RAM tới khi máy nhận xác nhận hoặc hết hạn, tối đa 16 MiB mảnh tệp cho cả nhà. Khởi động lại add-on giữa lúc gửi thì máy gửi tự gửi tiếp.
+- Tệp đã được điện thoại mã hóa trước khi gửi. Log không ghi nội dung, tên tệp hay khóa.
+- Hai máy trao đổi được khi ít nhất một bên thấy bên kia trong danh bạ.
+- Qua reverse proxy hoặc tunnel: proxy phải cho phép yêu cầu kéo dài ít nhất 30 giây và thân yêu cầu ít nhất 1 MB.
+
 ### Trạng thái trên ứng dụng
 
 | Trạng thái | Điều kiện (xét theo thứ tự) |
@@ -87,6 +95,7 @@ Trang quản lý cho biết máy nào **Đã đăng ký push** (không hiển th
 
 ## Nâng cấp
 
+- Từ 0.4.0 lên 0.5.0: thêm chat trực tiếp và gửi tệp. Cơ sở dữ liệu không đổi; ứng dụng cũ dùng như trước.
 - Từ 0.3.0 lên 0.4.0: thêm bảng ghép đôi và nhóm mặc định chỉ tạo cho cơ sở dữ liệu mới. Hồ sơ, nhóm, ảnh và mã đồng bộ giữ nguyên. Nên sao lưu add-on trước khi nâng cấp.
 - Từ 0.2.0: thêm bảng mới và thu nhỏ ảnh đại diện cỡ lớn; hồ sơ, nhóm và mã đồng bộ giữ nguyên.
 - Từ 0.1.0: mã đồng bộ và ảnh được giữ lại; nhóm cũ được chuyển sang danh sách nhóm và quyền riêng từng liên hệ được thay bằng quy tắc nhóm. Nhóm cũ tên Admin được đổi thành **Admin (cũ)** để quản trị viên chọn rõ tài khoản nào được cấp quyền Admin mới.

@@ -7,8 +7,6 @@ import com.google.firebase.messaging.RemoteMessage;
 import java.util.Map;
 
 public class WakeService extends FirebaseMessagingService {
-    static final String CHAT_STORED = "vn.vietphuong.voip.CHAT_STORED";
-
     @Override public void onNewToken(String token) {
         DeviceSync.registerAsync(this);
     }
@@ -47,7 +45,11 @@ public class WakeService extends FirebaseMessagingService {
             return;
         }
         if ("chat_message".equals(event)) {
-            if (extension.equals(data.get("extension"))) receiveChat(data, sentTime);
+            if (extension.equals(data.get("extension"))) {
+                String trace = data.get("trace_id");
+                ChatInbox.receive(this, data.get("sender"), data.get("id"), data.get("body"),
+                        FileOffer.validId(trace) ? trace : data.get("id"), false);
+            }
             return;
         }
         if ("cancel_call".equals(event)
@@ -115,41 +117,5 @@ public class WakeService extends FirebaseMessagingService {
                 .setContentTitle("Cuộc gọi nhỡ")
                 .setContentText(name + " gọi khi bạn đang bận")
                 .setContentIntent(click).setAutoCancel(true).build());
-    }
-
-    private void receiveChat(Map<String, String> data, long sentTime) {
-        String sender = data.get("sender");
-        String body = data.get("body");
-        String id = data.get("id");
-        if (sender == null || !sender.matches("[1-9][0-9]{2,5}") || body == null
-                || body.isEmpty() || body.length() > 1000 || id == null || !id.matches("[a-f0-9]{32}")) return;
-        long started = android.os.SystemClock.elapsedRealtime();
-        try (PhoneBook book = new PhoneBook(this)) {
-            if (!book.saveMessage(id, sender, true, body)) return;
-        }
-        String traceId = data.get("trace_id");
-        if (traceId == null || !traceId.matches("[a-f0-9]{32}")) traceId = id;
-        Log.i("CallGiaDinh", "CHAT id=" + traceId + " phase=received_local_store elapsed_ms="
-                + (android.os.SystemClock.elapsedRealtime() - started));
-        sendBroadcast(new android.content.Intent(CHAT_STORED).setPackage(getPackageName()));
-        android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
-        if (!manager.areNotificationsEnabled()) return;
-        String channel = "family_messages";
-        manager.createNotificationChannel(new android.app.NotificationChannel(
-                channel, "Tin nhắn", android.app.NotificationManager.IMPORTANCE_DEFAULT));
-        android.content.Intent open = new android.content.Intent(this, MainActivity.class)
-                .setData(android.net.Uri.parse("voip:chat/" + sender)).putExtra("chat_peer", sender)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        android.app.PendingIntent click = android.app.PendingIntent.getActivity(this, 0, open,
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
-        String name;
-        try (PhoneBook book = new PhoneBook(this)) {
-            name = book.nameOf(sender);
-        }
-        manager.notify("chat-" + sender, 1, new android.app.Notification.Builder(this, channel)
-                .setSmallIcon(android.R.drawable.ic_dialog_email)
-                .setContentTitle("Tin nhắn từ " + name)
-                .setContentText(body).setContentIntent(click).setAutoCancel(true)
-                .setVisibility(android.app.Notification.VISIBILITY_PRIVATE).build());
     }
 }

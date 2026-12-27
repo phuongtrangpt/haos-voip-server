@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="updates" path="updates/" />
+    <!-- Ảnh và tệp trong chat; chỉ mở cho ứng dụng khác qua URI cấp quyền đọc từng tệp. -->
+    <files-path name="chat" path="chat-files/" />
 </paths>

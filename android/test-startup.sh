@@ -241,6 +241,7 @@ tap_node "Gia đình"
 tap_node "Chat"
 tap_node "Máy bàn · 102"
 wait_node "Chào cả nhà!" >/dev/null
+wait_node "Đính kèm" >/dev/null
 tap_node "Gia đình"
 tap_node "Chat"
 wait_node "Chào cả nhà!" >/dev/null

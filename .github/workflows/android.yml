@@ -111,9 +111,36 @@ jobs:
           path: release/*.apk
           if-no-files-found: error
 
+  # Chat trực tiếp, ảnh và tệp: ứng dụng thật nói chuyện với add-on danh bạ thật và một máy 102 giả.
+  chat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - run: gradle -p android :app:assembleDebug --stacktrace
+      - run: docker build -t voip-directory-test family_directory
+      - run: python3 -m pip install --break-system-packages cryptography
+      - run: sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: python3 tools/chat_e2e.py android/app/build/outputs/apk/debug/app-debug.apk
+
   release:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: apk
+    needs: [apk, chat]
     runs-on: ubuntu-latest
     permissions:
       contents: write

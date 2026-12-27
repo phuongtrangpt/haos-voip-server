@@ -44,6 +44,7 @@ public final class DeviceWorker extends Worker {
         boolean periodic = getTags().contains(PERIODIC);
         // Đang mở ứng dụng thì nhịp foreground đã lo, không ghi đè bằng background.
         if (periodic && !VoipApplication.isForeground()) DeviceSync.heartbeat(context, false);
+        if (periodic && DeviceSync.config(context) != null) FileTransfers.resume(context, true);
         DeviceSync.Result registration;
         try {
             // Chung hàng đợi để không đảo thứ tự DELETE/PUT.

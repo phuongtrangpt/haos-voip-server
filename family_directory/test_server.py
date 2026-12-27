@@ -3,12 +3,15 @@ import hashlib
 import io
 import json
 import logging
+import os
 import re
 import sqlite3
+import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,6 +20,7 @@ from unittest import mock
 
 import server
 import zxingcpp  # bộ giải mã QR thật, dùng để giải mã ngược nội dung mã QR
+from live import Busy, Full, Limits, Live
 from PIL import Image
 from server import create_apps, create_internal_app, pair_secret
 from waitress.server import create_server
@@ -848,6 +852,532 @@ class QrTest(PanelTest):
         self.assertIn("chưa có trong tổng đài", self.qr().get_data(as_text=True))
         self.start()  # chưa ghép, không có mã nhập tay
         self.assertIn("Chưa ghép với tổng đài", self.qr().get_data(as_text=True))
+
+
+#: Thời hạn rút ngắn; tỉ lệ giữa chúng giữ như bản thật.
+FAST = Limits(poll=0.4, deliver=0.3, room=0.3, reader_grace=0.6, receiver_grace=1)
+ID = "a" * 32
+PART = 524304  # mảnh đầy đủ sau mã hóa
+
+
+class Background:
+    """Chạy một lời gọi trong luồng khác và lấy kết quả (hoặc ngoại lệ) khi cần."""
+
+    def __init__(self, call, *args, **kwargs):
+        def run():
+            started = time.monotonic()
+            try:
+                self.value = call(*args, **kwargs)
+            except Exception as error:
+                self.value = error
+            self.elapsed = time.monotonic() - started
+
+        self.thread = Thread(target=run, daemon=True)
+        self.thread.start()
+
+    def result(self):
+        self.thread.join(5)
+        assert not self.thread.is_alive(), "lời gọi không kết thúc"
+        return self.value
+
+
+def eventually(condition):
+    deadline = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < deadline, "chờ quá lâu"
+        time.sleep(0.002)
+
+
+class LiveCoreTest(unittest.TestCase):
+    """Logic RAM, không qua HTTP."""
+
+    def setUp(self):
+        self.now = 1000.0
+
+    def live(self, fake_clock=False, **changes):
+        live = Live(replace(FAST, **changes), clock=(lambda: self.now) if fake_clock else time.monotonic)
+        self.addCleanup(lambda: live.timer and live.timer.cancel())
+        return live
+
+    def put(self, live, index, data=b"x" * 10, ident=ID, sender="101"):
+        return live.file_put(sender, "102", ident, index, len(data), lambda: data)
+
+    def waiting(self, live, number="102", count=1):
+        eventually(lambda: live.polls.get(number, 0) == count)
+
+    def open_reader(self, live):
+        """Máy nhận vừa có một lời gọi chờ kết thúc."""
+        live.read_at["102"] = live.clock()
+
+    def test_default_limits_follow_contract(self):
+        limits = Limits()
+        self.assertEqual((limits.poll, limits.polls_each, limits.polls_total, limits.deliver, limits.reader_grace,
+                          limits.rate, limits.queue), (25, 6, 18, 1.5, 3, 120, 50))
+        self.assertEqual((limits.window, limits.memory, limits.room, limits.receiver_grace, limits.parts_idle,
+                          limits.state_idle), (4, 16 * 1024 * 1024, 20, 10, 60, 600))
+        # Mọi lời gọi chờ và gửi tin cùng lúc vẫn chừa ít nhất hai luồng cho danh bạ.
+        self.assertGreaterEqual(server.API_SERVER["threads"] - limits.polls_total - limits.deliver_total, 2)
+
+    def test_delivery_needs_ack_and_returns_message_until_acked(self):
+        live = self.live(deliver=3)
+        poll = Background(live.receive, "102")
+        self.waiting(live)
+        send = Background(live.send, "101", "102", ID, "chào")
+        message = poll.result()[0]
+        self.assertEqual((message["id"], message["from"], message["body"]), (ID, "101", "chào"))
+        self.assertLess(abs(message["time"] - time.time() * 1000), 5000)
+        self.assertEqual(live.receive("102"), [message])  # chưa xác nhận nên được trả lại
+        self.assertTrue(send.thread.is_alive())
+        self.assertEqual(live.receive("102", [ID], wait=False), [])
+        self.assertIs(send.result(), True)
+        self.assertLess(send.elapsed, 2)
+        self.assertEqual((live.queues, live.polls), ({}, {}))
+
+    def test_absent_receiver_and_timeout(self):
+        live = self.live()
+        started = time.monotonic()
+        self.assertIs(live.send("101", "102", ID, "a"), False)
+        live.receive("102", wait=False)  # wait=0 không phải lời gọi chờ
+        self.assertIs(live.send("101", "102", ID, "a"), False)
+        self.assertLess(time.monotonic() - started, 0.2)
+        self.open_reader(live)
+        send = Background(live.send, "101", "102", ID, "a")
+        self.assertIs(send.result(), False)
+        self.assertGreaterEqual(send.elapsed, 0.3)
+        self.assertEqual(live.queues, {})
+        live.receive("102", [ID], wait=False)  # xác nhận muộn không gây lỗi
+        live.read_at["102"] = live.clock() - 0.7
+        send = Background(live.send, "101", "102", ID, "a")
+        self.assertIs(send.result(), False)
+        self.assertLess(send.elapsed, 0.2)
+
+    def test_unserved_message_cannot_be_acked(self):
+        live = self.live()
+        self.open_reader(live)
+        send = Background(live.send, "101", "102", ID, "a")
+        eventually(lambda: live.queues)
+        with live.changed:  # xác nhận còn sót của lần gửi trước, tin mới chưa được trả cho máy nhận
+            message = live.queues["102"]["101", ID]
+            self.assertFalse(message.served)
+        self.assertEqual(len(live.receive("102", [ID], wait=False)), 1)
+        self.assertIs(send.result(), False)
+
+    def test_ack_racing_with_timeout_is_consistent(self):
+        # Xác nhận đến sát lúc hết hạn: máy gửi nhận True đúng khi xác nhận đã được tính.
+        live = self.live(deliver=0.01, rate=10 ** 6)
+        for i in range(60):
+            ident = "%032x" % i
+            self.open_reader(live)
+            send = Background(live.send, "101", "102", ident, "a")
+            eventually(lambda: live.queues or not send.thread.is_alive())
+            with live.changed:
+                message = live.queues.get("102", {}).get(("101", ident))
+            live.receive("102", wait=False)
+            time.sleep(0.0004 * (i % 25))
+            live.receive("102", [ident], wait=False)
+            self.assertIs(send.result(), bool(message and message.acked))
+            self.assertEqual(live.queues, {})
+
+    def test_same_id_is_queued_once(self):
+        live = self.live(deliver=3)
+        self.open_reader(live)
+        sends = [Background(live.send, "101", "102", ID, "a") for _ in range(2)]
+        eventually(lambda: live.delivering == 2)
+        with self.assertRaises(ValueError):
+            live.send("101", "102", ID, "khác")
+        self.assertEqual(len(live.receive("102")), 1)
+        live.receive("102", [ID], wait=False)
+        self.assertEqual([send.result() for send in sends], [True, True])
+
+    def test_message_rate_queue_and_thread_limits(self):
+        live = self.live(fake_clock=True, rate=3)
+        for _ in range(3):
+            live.send("101", "102", ID, "a")
+        with self.assertRaises(Busy):
+            live.send("101", "102", ID, "a")
+        live.send("103", "102", ID, "a")
+        self.now += 60
+        live.send("101", "102", ID, "a")
+
+        for changes in [{"queue": 2, "deliver_total": 9}, {"deliver_total": 2}]:
+            live = self.live(deliver=3, **changes)
+            self.open_reader(live)
+            sends = [Background(live.send, "101", "102", char * 32, "a") for char in "ab"]
+            eventually(lambda: live.delivering == 2)
+            self.assertIs(live.send("101", "102", "c" * 32, "a"), False)
+            self.assertEqual({row["id"] for row in live.receive("102")}, {"a" * 32, "b" * 32})
+            live.receive("102", ["a" * 32, "b" * 32], wait=False)
+            self.assertEqual([send.result() for send in sends], [True, True])
+
+    def test_poll_limits(self):
+        live = self.live(poll=3, polls_each=2, polls_total=3, receiver_grace=60, memory=10)
+        polls = [Background(live.receive, "102"), Background(live.file_next, "102", "101", ID)]
+        self.waiting(live, count=2)
+        with self.assertRaises(Busy):
+            live.receive("102")
+        self.assertEqual(live.receive("102", wait=False), [])
+        polls.append(Background(live.receive, "103"))
+        self.waiting(live, "103")
+        for call in [lambda: live.receive("104"), lambda: live.file_get("101", "104", ID, 0),
+                     lambda: live.file_next("104", "101", ID)]:
+            with self.assertRaises(Busy):
+                call()
+        # PUT phải chờ chỗ cũng tính; PUT có chỗ thì không cần.
+        live.file_done("102", "103", ID)
+        state = live.transfers["102", "103", ID]
+        state.done, state.next, state.seen = False, 0, live.clock()
+        self.assertEqual(live.file_put("102", "103", ID, 0, 10, lambda: b"x" * 10), (True, {"next": 0}))
+        with self.assertRaises(Busy):
+            live.file_put("102", "103", ID, 1, 10, lambda: b"x" * 10)
+        live.file_done("102", "101", ID)
+        self.assertEqual(polls[1].result(), {"done": True})
+        for number in ["102", "103"]:
+            live.read_at[number] = live.clock()
+            send = Background(live.send, "101", number, ID, "a")
+            eventually(lambda: number in live.queues)
+            live.receive(number, wait=False)
+            live.receive(number, [ID], wait=False)
+            self.assertIs(send.result(), True)
+        for poll in (polls[0], polls[2]):
+            poll.result()
+        self.assertEqual(live.polls, {})
+
+    def test_window_resume_rewind_and_done(self):
+        live = self.live()
+        self.assertEqual(self.put(live, 0), (False, {"next": None}))
+        self.assertIsNone(live.file_next("101", "102", ID))  # hết hạn chờ, chưa có máy nhận
+        get = Background(live.file_get, "101", "102", ID, 5)  # tải tiếp từ giữa
+        self.waiting(live)
+        self.assertEqual(live.file_next("101", "102", ID), {"next": 5})
+        for index in (4, 9):
+            self.assertEqual(self.put(live, index), (False, {"next": 5}))
+        self.assertEqual(self.put(live, 5, b"nam"), (True, {"next": 5}))
+        self.assertEqual(get.result(), b"nam")
+        for index in (6, 7, 8, 8):
+            self.assertEqual(self.put(live, index), (True, {"next": 5}))
+        self.assertEqual(live.used, 33)
+        self.assertEqual(live.file_get("101", "102", ID, 5), b"nam")  # tải lại mảnh chưa xác nhận
+        self.assertEqual(live.file_get("101", "102", ID, 7), b"x" * 10)
+        self.assertEqual(live.used, 20)
+        self.assertEqual(self.put(live, 6), (False, {"next": 7}))
+
+        get = Background(live.file_get, "101", "102", ID, 4)  # lùi: mảnh ngoài [4, 8) bị bỏ
+        self.waiting(live)
+        self.assertEqual(live.file_next("101", "102", ID), {"next": 4})
+        self.assertEqual(set(live.transfers["101", "102", ID].parts), {7})
+        live.file_done("101", "102", ID)
+        self.assertIsNone(get.result())
+        self.assertEqual(live.used, 0)
+        self.assertEqual(self.put(live, 4), (True, {"done": True}))
+        self.assertEqual(live.file_next("101", "102", ID), {"done": True})
+        # Tải lại sau khi xong thì mở lại lượt chuyển.
+        self.assertIsNone(live.file_get("101", "102", ID, 0))
+        self.assertEqual(live.file_next("101", "102", ID), {"next": 0})
+
+    def test_next_waits_instead_of_repeating_known_position(self):
+        live = self.live(poll=3)
+        get = Background(live.file_get, "101", "102", ID, 0)
+        self.waiting(live)
+        for index in range(4):
+            self.put(live, index)
+        get.result()
+        ask = Background(live.file_next, "101", "102", ID)
+        self.waiting(live, "101")
+        live.file_get("101", "102", ID, 1)
+        self.assertEqual(ask.result(), {"next": 1})  # cửa sổ vừa trượt, gửi được mảnh 4
+        ask = Background(live.file_next, "101", "102", ID)
+        self.waiting(live, "101")
+        live.file_done("101", "102", ID)
+        self.assertEqual(ask.result(), {"done": True})
+
+    def test_memory_limit_is_strict_with_many_threads(self):
+        live = self.live(memory=35, room=0.4, polls_total=99, polls_each=99, receiver_grace=60)
+        idents = ["%032x" % i for i in range(12)]
+        for ident in idents:
+            live.file_done("101", "102", ident)
+            state = live.transfers["101", "102", ident]
+            state.done, state.next, state.seen = False, 0, live.clock()
+        reading, peak = [], []
+
+        def read():
+            reading.append(1)
+            peak.append((live.used, len(reading)))
+            time.sleep(0.05)
+            reading.pop()
+            return b"x" * 10
+
+        puts = [Background(live.file_put, "101", "102", ident, 0, 10, read) for ident in idents]
+        results = [put.result() for put in puts]
+        self.assertEqual(sum(result == (True, {"next": 0}) for result in results), 3)
+        self.assertEqual(sum(isinstance(result, Full) for result in results), 9)
+        self.assertLessEqual(max(used for used, _ in peak), 35)
+        self.assertLessEqual(max(count for _, count in peak), 3)  # không đọc thân khi chưa có chỗ
+        self.assertEqual(live.used, 30)
+
+        put = Background(live.file_put, "101", "102", next(
+            ident for ident, result in zip(idents, results) if isinstance(result, Full)), 0, 10, read)
+        self.waiting(live, "101")
+        live.file_done("101", "102", next(
+            ident for ident, result in zip(idents, results) if not isinstance(result, Full)))
+        self.assertEqual(put.result(), (True, {"next": 0}))  # có chỗ là được nhận ngay
+        self.assertLess(put.elapsed, 0.35)
+
+        def broken():
+            raise OSError
+
+        for ident in idents:
+            live.file_done("101", "102", ident)
+        self.assertEqual(live.used, 0)
+        live.transfers["101", "102", idents[0]].done = False
+        for reader in (broken, lambda: b"ngan"):  # đọc lỗi hoặc thiếu thì trả lại chỗ
+            with self.assertRaises((OSError, ValueError)):
+                live.file_put("101", "102", idents[0], 0, 10, reader)
+            self.assertEqual((live.used, live.transfers["101", "102", idents[0]].reserved), (0, set()))
+
+    def test_put_stops_waiting_when_receiver_leaves(self):
+        live = self.live(memory=10, room=3, receiver_grace=0.2)
+        get = Background(live.file_get, "101", "102", ID, 0)
+        self.waiting(live)
+        self.put(live, 0)
+        get.result()
+        put = Background(self.put, live, 1)
+        self.assertEqual(put.result(), (False, {"next": None}))
+        self.assertLess(put.elapsed, 1)
+
+    def test_abandoned_parts_and_state_are_dropped(self):
+        live = self.live(fake_clock=True, sweep=0.02)
+        live.file_done("101", "102", ID)
+        state = live.transfers["101", "102", ID]
+        state.done, state.next, state.seen = False, 0, self.now
+        self.put(live, 0)
+        self.assertEqual(live.used, 10)
+        self.now += 59
+        time.sleep(0.05)
+        self.assertEqual(live.used, 10)
+        self.now += 2
+        eventually(lambda: live.used == 0)  # hẹn giờ tự dọn, không cần lời gọi nào
+        self.assertIn(("101", "102", ID), live.transfers)
+        self.now += 600
+        eventually(lambda: not live.transfers)
+        eventually(lambda: live.timer is None)
+
+    def test_transfer_count_is_bounded(self):
+        live = self.live(fake_clock=True, transfers=3)
+        for i in range(6):
+            self.now += 1
+            live.file_done("101", "102", "%032x" % i)
+        self.assertEqual([key[2] for key in live.transfers], ["%032x" % i for i in (3, 4, 5)])
+
+
+class LiveApiTest(unittest.TestCase):
+    """Hợp đồng HTTP của /v1/live/, có cả waitress thật với cấu hình đang dùng."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        self.live = Live(FAST)
+        self.addCleanup(lambda: self.live.timer and self.live.timer.cancel())
+        _, self.app = create_apps(self.folder, live=self.live)
+        self.api = self.app.test_client()
+        connection = sqlite3.connect(self.folder / "directory.db")
+        with connection:
+            connection.execute("INSERT INTO groups VALUES (3,'Nhà nội')")
+            for number, group in [("101", 2), ("102", 2), ("103", 3), ("104", 1)]:
+                connection.execute("INSERT INTO contacts VALUES (?,?,'',NULL,?)", (number, number, number * 14 + "x"))
+                connection.execute("INSERT INTO membership VALUES (?,?)", (number, group))
+        connection.close()
+
+    def headers(self, number):
+        return {"Authorization": "Bearer " + number * 14 + "x", "X-Family-Extension": number}
+
+    def call(self, method, path, number="101", **extra):
+        return self.api.open("/v1/live/" + path, method=method, headers=self.headers(number), **extra)
+
+    def serve(self):
+        http = create_server(self.app, host="127.0.0.1", port=0, **server.API_SERVER)
+        Thread(target=http.run, daemon=True).start()
+        self.addCleanup(http.close)
+
+        def request(method, path, number="101", body=None):
+            client = HTTPConnection("127.0.0.1", http.effective_port, timeout=10)
+            try:
+                client.request(method, path, body=body, headers=self.headers(number))
+                response = client.getresponse()
+                return response.status, response.read()
+            finally:
+                client.close()
+
+        return request
+
+    def test_auth_groups_and_validation(self):
+        file = "files/" + ID
+        calls = [("POST", "messages", {"json": {"to": "%s", "id": ID, "body": "a"}}),
+                 ("GET", file + "/next?to=%s", {}), ("PUT", file + "/0?to=%s", {"data": b"x"}),
+                 ("GET", file + "/0?from=%s", {}), ("POST", file + "/done?from=%s", {})]
+        for method, path, extra in calls:
+            response = self.api.open("/v1/live/" + path, method=method, **extra)
+            self.assertEqual((response.status_code, response.json["error"]["code"]), (401, "invalid_token"))
+            wrong = dict(self.headers("101"), **{"X-Family-Extension": "102"})
+            self.assertEqual(self.api.open("/v1/live/" + path, method=method, headers=wrong,
+                                           **extra).status_code, 403)
+
+            def send(peer, number="101"):
+                body = {"json": dict(extra["json"], to=peer)} if "json" in extra else extra
+                return self.call(method, path.replace("%s", peer), number, **body)
+
+            for peer in ("103", "101", "999"):  # khác nhóm, chính mình, không tồn tại
+                response = send(peer)
+                self.assertEqual((response.status_code, response.json["error"]["code"]), (403, "forbidden"))
+            self.assertEqual(send("abc").status_code, 400)
+            # 104 thuộc nhóm Admin nên thấy 103; 103 không thấy 104 nhưng vẫn trao đổi được.
+            for peer, number in (("103", "104"), ("104", "103")):
+                self.assertIn(send(peer, number).status_code, (200, 204, 409))
+        for body in [{}, {"to": "102", "id": "A" * 32, "body": "a"}, {"to": "102", "id": ID, "body": ""},
+                     {"to": "102", "id": ID, "body": "é" * 501}, {"to": "102", "id": ID, "body": 1},
+                     {"to": "102", "id": ID, "body": "\ud800"}, {"to": 102, "id": ID, "body": "a"}]:
+            self.assertEqual(self.call("POST", "messages", json=body).status_code, 400, body)
+        self.assertEqual(self.call("POST", "messages", json={"to": "102", "id": ID, "body": "é" * 500}).json,
+                         {"delivered": False})
+        for path in ["messages?ack=xyz", "messages?ack=" + ",".join([ID] * 51), "files/xyz/next?to=102",
+                     file + "/next", file + "/-1?from=102", file + "/1234567?from=102"]:
+            self.assertEqual(self.call("GET", path).status_code, 400, path)
+        self.assertEqual(self.call("GET", "messages?wait=0&ack=" + ",".join([ID] * 50)).json, {"messages": []})
+        self.assertEqual(self.call("DELETE", "messages").json["error"]["code"], "method_not_allowed")
+
+    def test_only_part_upload_accepts_large_body(self):
+        path = "files/%s/0?to=102" % ID
+        self.assertEqual(self.call("PUT", path, data=b"x" * PART).json, {"next": None})
+        self.assertEqual(self.call("PUT", path, data=b"").status_code, 400)
+        response = self.call("PUT", path, data=b"x" * (PART + 1))
+        self.assertEqual((response.status_code, response.json["error"]["code"]), (413, "too_large"))
+        self.assertEqual(self.api.put("/v1/live/" + path, data=b"x" * (PART + 1)).status_code, 401)
+        for method, url in [("POST", "/v1/live/messages"), ("POST", "/v1/live/files/%s/done?from=102" % ID),
+                            ("PUT", "/v1/device/push-token"), ("POST", "/v1/device/heartbeat")]:
+            response = self.api.open(url, method=method, headers=self.headers("101"), data=b"x" * 8193)
+            self.assertEqual(response.status_code, 413, url)
+
+    def test_statuses_and_no_intruder(self):
+        path = "files/%s/" % ID
+        self.live.limits = replace(FAST, receiver_grace=60)
+        self.assertEqual(self.call("GET", path + "next?to=102").status_code, 204)
+        self.assertEqual(self.call("GET", path + "0?from=101", "102").status_code, 204)
+        self.assertEqual(self.call("PUT", path + "0?to=102", data=b"that").json, {"next": 0})
+        # 104 (Admin) biết mã tệp cũng chỉ tới được lượt chuyển của riêng nó.
+        response = self.call("PUT", path + "0?to=102", "104", data=b"gia")
+        self.assertEqual((response.status_code, response.json), (409, {"next": None}))
+        self.assertEqual(self.call("GET", path + "0?from=101", "104").status_code, 204)
+        self.assertEqual(self.call("POST", path + "done?from=101", "104").status_code, 204)
+        response = self.call("GET", path + "0?from=101", "102")
+        self.assertEqual((response.status_code, response.data, response.mimetype),
+                         (200, b"that", "application/octet-stream"))
+        self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+        response = self.call("PUT", path + "4?to=102", data=b"x")
+        self.assertEqual((response.status_code, response.json), (409, {"next": 0}))
+        self.live.limits = replace(FAST, memory=5, receiver_grace=60)
+        response = self.call("PUT", path + "1?to=102", data=b"xx")
+        self.assertEqual((response.status_code, response.json["error"]["code"]), (503, "busy"))
+        self.live.limits = replace(FAST, memory=5, polls_total=0, receiver_grace=60)
+        for response in [self.call("PUT", path + "1?to=102", data=b"xx"), self.call("GET", "messages")]:
+            self.assertEqual((response.status_code, response.json["error"]["code"]), (429, "rate_limited"))
+        self.assertEqual(self.call("POST", path + "done?from=101", "102").status_code, 204)
+        self.assertEqual(self.call("GET", path + "next?to=102").json, {"done": True})
+
+    def test_messages_over_waitress_with_all_polls_open(self):
+        self.live.limits = replace(FAST, poll=3, deliver=3)
+        request = self.serve()
+        polls = [Background(request, "GET", "/v1/live/messages", number)
+                 for number in ("101", "102", "103") for _ in range(6)]
+        eventually(lambda: sum(self.live.polls.values()) == 18)
+        started = time.monotonic()
+        self.assertEqual(request("GET", "/v1/live/messages", "104")[0], 429)
+        self.assertEqual(request("GET", "/v1/directory")[0], 200)
+        self.assertEqual(request("GET", "/v1/presence")[0], 200)
+        self.assertEqual(request("POST", "/v1/device/heartbeat", body=b'{"app_state":"foreground"}')[0], 204)
+        self.assertLess(time.monotonic() - started, 1)
+        # Admin gửi cho từng máy; mỗi máy nhận xác nhận thì máy gửi biết ngay.
+        for number in ("101", "102", "103"):
+            send = Background(request, "POST", "/v1/live/messages", "104",
+                              json.dumps({"to": number, "id": ID, "body": "chào"}).encode())
+            eventually(lambda: self.live.polls.get(number, 0) == 0)
+            self.assertEqual(request("GET", "/v1/live/messages?wait=0&ack=" + ID, number), (200, b'{"messages":[]}\n'))
+            status, body = send.result()
+            self.assertEqual((status, json.loads(body)), (200, {"delivered": True}))
+        for poll in polls:
+            status, body = poll.result()
+            self.assertEqual((status, [row["body"] for row in json.loads(body)["messages"]]), (200, ["chào"]))
+
+    def test_file_over_waitress_never_touches_disk_or_log(self):
+        self.live.limits = replace(FAST, poll=3, room=3)
+        request, output = self.serve(), io.StringIO()
+        handler = logging.StreamHandler(output)
+        logging.getLogger().addHandler(handler)
+        self.addCleanup(logging.getLogger().removeHandler, handler)
+        parts = [os.urandom(PART) for _ in range(9)] + [os.urandom(1234)]
+        path, received = "/v1/live/files/%s/" % ID, []
+
+        def receiver():
+            for index in range(len(parts)):
+                status, body = request("GET", path + "%d?from=101" % index, "102")
+                assert status == 200, status
+                received.append(body)
+            return request("POST", path + "done?from=101", "102")[0]
+
+        def sender():
+            index = json.loads(request("GET", path + "next?to=102")[1])["next"]
+            asked = 0
+            while True:
+                if index < len(parts):
+                    status, body = request("PUT", path + "%d?to=102" % index, body=parts[index])
+                    assert status in (200, 409), status
+                    if status == 200:
+                        index += 1
+                        continue
+                asked += 1
+                if json.loads(request("GET", path + "next?to=102")[1]).get("done"):
+                    return asked
+
+        def snapshot():
+            return {entry.name: (entry.stat().st_mtime_ns, entry.stat().st_size) for entry in self.folder.iterdir()}
+
+        before = snapshot()
+        with redirect_stdout(output), redirect_stderr(output), watch_files() as opened:
+            jobs = [Background(receiver), Background(sender)]
+            self.assertEqual(jobs[0].result(), 204)
+            self.assertLess(jobs[1].result(), 40)  # máy gửi không phải hỏi dồn dập
+            send = Background(request, "POST", "/v1/live/messages", "101",
+                              json.dumps({"to": "102", "id": ID, "body": "noi-dung-kin"}).encode())
+            send.result()
+        self.assertTrue(received == parts)
+        self.assertEqual((opened, snapshot(), self.live.used), ([], before, 0))
+        for secret in ("noi-dung-kin", ID, self.headers("101")["Authorization"][7:]):
+            self.assertNotIn(secret, output.getvalue())
+        # Đối chứng: bộ theo dõi thật sự bắt được tệp tạm mà waitress tạo khi ngưỡng quá thấp.
+        with mock.patch.dict(server.API_SERVER, inbuf_overflow=65536), watch_files() as opened:
+            self.serve()("PUT", path + "0?to=102", body=parts[0])
+        self.assertTrue(opened)
+
+
+FILE_EVENTS = []  # danh sách đang theo dõi; hook kiểm toán của Python không gỡ được nên chỉ cài một lần
+
+
+def _audit(event, args):
+    if FILE_EVENTS and event == "open" and isinstance(args[2], int) and args[2] & (os.O_WRONLY | os.O_RDWR):
+        FILE_EVENTS[-1].append(str(args[0]))
+
+
+sys.addaudithook(_audit)
+
+
+@contextmanager
+def watch_files():
+    """Ghi lại mọi tệp được mở để ghi trong tiến trình, kể cả tệp tạm không tên."""
+    opened = []
+    FILE_EVENTS.append(opened)
+    try:
+        yield opened
+    finally:
+        FILE_EVENTS.remove(opened)
 
 
 if __name__ == "__main__":

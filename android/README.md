@@ -24,6 +24,7 @@ Các ô địa chỉ không có giá trị mặc định: nhập địa chỉ c�
 
 - Ba tab dưới: **Gia đình** (chạm thẻ để gọi), **Bàn phím số**, **Lịch sử**. **Chat** và **Cài đặt** nằm trên thanh trên cùng.
 - Đèn trạng thái: đỏ *Đang bận*, xanh lá *Đang hoạt động* và *Sẵn sàng nhận cuộc gọi*, xám *Không khả dụng*. Đèn mờ là dữ liệu có thể đã cũ; không có đèn là máy chủ chưa cung cấp.
+- Trong đoạn chat, nút **Đính kèm** gửi **Ảnh** (thu còn cạnh dài 2560, bỏ thông tin vị trí) hoặc **Tệp** (nguyên bản), tối đa 200 MB mỗi tệp và 10 tệp mỗi lần. Cần danh bạ từ 0.5.0. Tệp được mã hóa trên máy gửi và không lưu trên máy chủ, nên chỉ chuyển được khi cả hai điện thoại cùng có mạng; chưa xong thì tự chạy tiếp khi mở ứng dụng. Nhấn giữ một ảnh hoặc tệp để lưu vào máy, chia sẻ hoặc xóa.
 - Trong cuộc gọi: Tắt mic, Loa ngoài, Giữ máy, chọn nguồn âm thanh (loa thoại, tai nghe, Bluetooth), Bàn phím DTMF, Thu nhỏ, Kết thúc. Cuộc gọi chạy trong dịch vụ nền nên vẫn tiếp tục khi màn hình bị đóng.
 
 ## Cập nhật trong ứng dụng
