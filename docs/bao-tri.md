@@ -1,6 +1,6 @@
 # Tài liệu bảo trì
 
-Ghi ngày 25/12/2026, khi đóng đợt gọi video. Đọc tệp này trước khi sửa lỗi. Kiến trúc và lệnh kiểm thử nằm trong [CLAUDE.md](../CLAUDE.md), hợp đồng API và lịch sử quyết định trong [PLAN-V0.2.md](../PLAN-V0.2.md), truy cập từ Internet trong [internet.md](internet.md).
+Ghi ngày 25/12/2026, khi đóng đợt gọi video; cập nhật ngày 27/12/2026, khi đóng dự án. Đọc tệp này trước khi sửa lỗi. Kiến trúc và lệnh kiểm thử nằm trong [CLAUDE.md](../CLAUDE.md), hợp đồng API và lịch sử quyết định trong [PLAN-V0.2.md](../PLAN-V0.2.md), truy cập từ Internet trong [internet.md](internet.md).
 
 ## Phiên bản đang dùng
 
@@ -29,6 +29,7 @@ Mọi máy nên cùng dùng 1197 trở lên. Bản 1175 và 1179 có lỗi sập
 | Báo bận dù máy rảnh | Log `VoIP Busy` nêu khóa đang bị giữ | `voip-claim` và `rtp_timeout` trong `run.py` |
 | Chuông Redmi chỉ kêu một hồi hoặc ra loa trong | `RING_STATE` | `CallSession`, `CallAlerts` |
 | Đèn trạng thái mờ ở mọi người | Trang danh bạ, mục "Ghép với tổng đài"; danh bạ trả `stale` khi không hỏi được cổng 8200 của tổng đài | Cập nhật danh bạ lên 0.4.0 trở lên; khởi động lại VoIP Server để ghép lại |
+| Trang danh bạ báo "Tùy chọn public_url không hợp lệ" hoặc không tạo được mã QR | Tùy chọn `public_url` của add-on Danh bạ phải là `https://tên-miền`, không phải `http://`, không kèm đường dẫn | Sửa tùy chọn rồi khởi động lại add-on |
 
 ## Lấy log
 
@@ -127,7 +128,7 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 - Chưa thử với bản mới: màn hình thấp hoặc xoay ngang với hàng nút cố định. Sau khi cả hai máy cùng mất mạng, hình một chiều có lần mất khoảng 8 giây rồi tự về.
 - `update()` trả `-1` (log `VIDEO_LEVEL_UPDATE_REJECTED`, `VIDEO_UPDATE_REJECTED`): Linphone từ chối ngay, nhiều khả năng vì còn re-INVITE bị 491 đang chờ gửi lại. Ứng dụng thử lại sau 0,7 giây; phần thử lại chưa gặp dịp chạy trên máy thật.
 - Ca `sip_lan.py` "A tắt gửi (recvonly)" từng hỏng một lần trên CI (23/40 gói), chạy lại thì đạt. Chưa rõ nguyên nhân.
-- Wi-Fi sang 4G giữa cuộc gọi với tổng đài 0.2.5 trở lên: đạt trong kiểm thử tự động, chưa thử trên máy thật.
+- Tổng đài 0.3.1 trên máy Home Assistant thật: đã thử đăng nhập, trạng thái và đổ chuông. Đàm thoại hai chiều và đổi mạng giữa cuộc gọi chưa thử với bản này; đổi mạng đã đạt trên hai máy thật với 0.2.7, và đạt trong kiểm thử tự động với 0.3.1.
 - Yêu cầu khung khóa với cuộc gọi mã hóa SRTP, với máy sau NAT chỉ gửi STUN, và trên điện thoại thật: chưa đo.
 - Mức data 4G thực tế sau khi tự hạ xuống 320x240.
 - Từ chối rồi gọi lại ngay.
