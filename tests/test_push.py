@@ -1,5 +1,6 @@
 """push.py: chọn đường gửi, AGI theo token và xử lý UNREGISTERED của FCM. Cần Linux (fcntl)."""
 
+import base64
 import io
 import json
 from pathlib import Path
@@ -70,6 +71,58 @@ class AgiTest(unittest.TestCase):
         lines, sender, _ = self.run_agi(TOKEN, key_exists=False, options={}, route="relay")
         self.assertEqual(sender.call_args.kwargs["token"], TOKEN)
         self.assertEqual(lines[0], "SET VARIABLE VOIP_PUSH_TARGET 1")
+
+
+class ChatAgiTest(unittest.TestCase):
+    def run_chat(self, id_answer):
+        output = io.StringIO()
+        body = base64.b64encode("Chào".encode()).decode()
+        with patch.object(sys, "argv", ["/push.py", "chat", "101", "102"]), \
+                patch.object(sys, "stdin",
+                             io.StringIO(f"agi_request: x\n\n200 result=1 ({body})\n{id_answer}")), \
+                patch.object(sys, "stdout", output), patch.object(push, "send") as sender:
+            push.main()
+        self.assertEqual(output.getvalue().splitlines(),
+                         ["GET FULL VARIABLE ${VOIP_CHAT_BODY}", "GET VARIABLE VOIP_CHAT_ID"])
+        sender.assert_called_once()
+        self.assertEqual(sender.call_args.args[0], "102")
+        self.assertEqual(sender.call_args.kwargs, {"chat": ("101", "Chào")})
+        return sender.call_args.args[1]
+
+    def answer(self, body):
+        escaped = body.replace("~", "~0").replace(")", "~1")
+        return f"200 result=1 ({base64.b64encode(escaped.encode()).decode()})\n"
+
+    def test_body_is_restored_exactly(self):
+        for body in ("vui :) hẹn 8:30 nhé", "~0 ~1 ~) )~", " a\n\tb) ", ")" * 1000, "~" * 1000):
+            with self.subTest(body=body[:20]):
+                self.assertEqual(push.decode_chat_body(self.answer(body)), body)
+
+    def test_unreadable_body_is_logged_without_content(self):
+        for answer in ("200 result=0\n", "200 result=1 ()\n", "", self.answer(" \n"),
+                       self.answer("bimat" * 201), "200 result=1 (YmltYXQ)\n", "200 result=1 (/w==)\n"):
+            errors = io.StringIO()
+            with self.subTest(answer=answer[:30]), \
+                    patch.object(sys, "argv", ["/push.py", "chat", "101", "102"]), \
+                    patch.object(sys, "stdin", io.StringIO(f"agi_request: x\n\n{answer}200 result=0\n")), \
+                    patch.object(sys, "stdout", io.StringIO()), patch.object(sys, "stderr", errors), \
+                    patch.object(push, "send") as sender:
+                push.main()
+                sender.assert_not_called()
+                self.assertRegex(errors.getvalue(), r"\AVoIP chat push failed: [A-Za-z_]+\n\Z")
+                self.assertNotIn("bimat", errors.getvalue())
+
+    def test_app_message_id_is_used(self):
+        self.assertEqual(self.run_chat(f"200 result=1 ({CALL})\n"), CALL)
+
+    def test_missing_or_malformed_id_is_replaced(self):
+        for answer in ("200 result=0\n", "200 result=1 ()\n", "", f"200 result=1 ({CALL}a)\n",
+                       f"200 result=1 ({CALL.upper()})\n", f"200 result=1 ({CALL[1:]})\n",
+                       f"200 result=1 ({CALL}) x)\n"):
+            with self.subTest(answer=answer):
+                chat_id = self.run_chat(answer)
+                self.assertRegex(chat_id, r"\A[a-f0-9]{32}\Z")
+                self.assertNotEqual(chat_id, CALL)
 
 
 class MessageTest(unittest.TestCase):

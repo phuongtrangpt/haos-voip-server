@@ -290,6 +290,20 @@ def send(extension, call_id, cancel=False, chat=None, missed=None, caller=None, 
     return route
 
 
+def decode_chat_body(answer):
+    """Thân tin từ trả lời AGI, hoặc None nếu không đọc được, rỗng hay dài quá 1000 byte.
+
+    Dialplan đổi "~" thành "~0" và ")" thành "~1" trước khi mã hóa base64 (xem chat_routes trong
+    run.py), nên 1000 byte dài nhất thành 2000 byte, tức 2668 ký tự base64.
+    """
+    match = re.fullmatch(r"200 result=1 \(([A-Za-z0-9+/=]{1,2668})\)\s*", answer)
+    if not match:
+        return None
+    escaped = base64.b64decode(match[1], validate=True).decode("utf-8")
+    body = re.sub("~([01])", lambda found: "~)"[int(found[1])], escaped)
+    return body if body.strip() and len(body.encode()) <= 1000 else None
+
+
 def set_variable(name, value):
     print(f"SET VARIABLE {name} {value}", flush=True)
     sys.stdin.readline()
@@ -338,16 +352,22 @@ def main():
         sender, destination = sys.argv[2:]
         if not all(re.fullmatch(r"[1-9][0-9]{2,5}", value) for value in (sender, destination)):
             return
-        print("GET VARIABLE VOIP_CHAT_BODY", flush=True)
+        # GET VARIABLE cắt giá trị ở 1023 ký tự; GET FULL VARIABLE không giới hạn, cùng dạng trả lời.
+        print("GET FULL VARIABLE ${VOIP_CHAT_BODY}", flush=True)
         answer = sys.stdin.readline()
-        match = re.fullmatch(r"200 result=1 \(([A-Za-z0-9+/=]{1,2000})\)\s*", answer)
-        if match:
-            try:
-                body = base64.b64decode(match[1], validate=True).decode("utf-8").strip()
-                if body and len(body.encode()) <= 1000:
-                    send(destination, secrets.token_hex(16), chat=(sender, body))
-            except Exception as error:
-                print(f"VoIP chat push failed: {_label(error)}", file=sys.stderr)
+        # Mã tin của ứng dụng để lọc trùng; thiếu hoặc sai dạng ("200 result=0") thì tự sinh.
+        print("GET VARIABLE VOIP_CHAT_ID", flush=True)
+        chat_id = re.fullmatch(r"200 result=1 \(([a-f0-9]{32})\)\s*", sys.stdin.readline())
+        try:
+            body = decode_chat_body(answer)
+            if body is None:
+                # Tổng đài đã nhận tin của máy gửi: không để mất âm thầm, nhưng không ghi nội dung.
+                print("VoIP chat push failed: BODY_UNREADABLE", file=sys.stderr)
+                return
+            send(destination, chat_id[1] if chat_id else secrets.token_hex(16),
+                 chat=(sender, body))
+        except Exception as error:
+            print(f"VoIP chat push failed: {_label(error)}", file=sys.stderr)
         return
     started = time.monotonic()
     timings = {}

@@ -1546,12 +1546,12 @@ def verify_direct_call_sends_no_cancel(caller, callee, push_file):
     assert [push_file.read_text(), push_file.with_name("cancel").read_text()] == before
 
 
-def verify_chat(caller, callee, receipt):
+def send_chat(caller, callee, body, extra=()):
+    """Gửi một SIP MESSAGE ngoài hội thoại (có Digest), extra là các header thêm."""
     uri = f"sip:{callee.number}@{SERVER_IP}"
     target = f"<{uri}>"
     call_id = token()
-    body = "Chào cả nhà! (kiểm thử)"
-    headers = ["Content-Type: text/plain"]
+    headers = ["Content-Type: text/plain", *extra]
     caller.request("MESSAGE", uri, target, call_id, 1, headers, body)
     status, response, _, _ = caller.response(call_id, "1 MESSAGE")
     assert status.startswith("SIP/2.0 401"), status
@@ -1559,11 +1559,62 @@ def verify_chat(caller, callee, receipt):
     caller.request("MESSAGE", uri, target, call_id, 2, [*headers, auth], body)
     status, _, _, _ = caller.response(call_id, "2 MESSAGE")
     assert status.startswith(("SIP/2.0 202", "SIP/2.0 200")), status
-    deadline = time.monotonic() + 8
-    while not receipt.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert json.loads(receipt.read_text()) == [caller.number, callee.number, body]
+
+
+def verify_chat(caller, callee, receipt):
+    """Tin và mã tin tới AGI; mã thiếu hoặc sai dạng thì rỗng, nội dung header không chạy trong dialplan."""
+    good = "0123456789abcdef" * 2
+    name = "X-VoIP-Chat-ID"
+    cases = [
+        ("có mã", [f"{name}: {good}"], good),
+        ("thiếu mã", [], ""),    # ngay sau tin có mã: không được dùng lại mã cũ
+        ("tên chữ thường", [f"{name.lower()}: {good}"], good),
+        ("mã rỗng", [f"{name}:"], ""),
+        ("chữ hoa", [f"{name}: {good.upper()}"], ""),
+        ("thiếu một ký tự", [f"{name}: {good[1:]}"], ""),
+        ("thừa một ký tự", [f"{name}: {good}0"], ""),
+        ("ký tự lạ xen giữa", [f"{name}: {good[:16]}-{good[16:]}"], ""),
+        ("dấu nháy", [f'{name}: "{good}"'], ""),
+        ("chèn ứng dụng", [f"{name}: {good}):Set(VOIP_CHAT_BODY=eA=="], ""),
+        ("cắt chuỗi", [f"{name}: {good}):0:32"], ""),
+        ("chèn biến", [f"{name}: ${{EXTEN}}$[1+1],{good}"], ""),
+    ]
+    def check(label, body, extra, expected, received=None):
+        send_chat(caller, callee, body, extra)
+        wanted = [caller.number, callee.number, received or body, expected]
+        deadline = time.monotonic() + 8
+        got = None
+        while got != wanted and time.monotonic() < deadline:
+            time.sleep(0.05)
+            got = json.loads(receipt.read_text()) if receipt.exists() else None
+        assert got == wanted, (label, got)
+
+    for label, extra, expected in cases:
+        # Nội dung khác nhau để không nhận nhầm bản ghi cũ.
+        check(label, f"Chào cả nhà! ({label})", extra, expected)
+
+    # Thân tin phải tới AGI đúng từng byte và không được dialplan thực thi.
+    executed = receipt.with_name("chat-executed")
+    bodies = [
+        "vui :) hẹn 8:30 nhé", "a)b:c", "):0:3", ")", "(((", ")))):::", "a:b:c",
+        "📎 anh).jpg (2,3 MB). Cập nhật ứng dụng để nhận tệp.\n#cgd-file:1:eyJpZCI6IjAxIn0",
+        """( ) : , ; " ' \\ $ { } [ ] % # & = | ? ! ~ ^ * < > @ `""",
+        "  đầu dòng\n\tthụt lề\r\n\r\ncuối 👨‍👩‍👧 ❤️ ",
+        "~0 ~1 ~~1 ~) )~ ~", "có sẵn \x01\x02\x1a\x1b\x7f ký tự điều khiển)\x01:",
+        "\\n \\x29 \\, \\) \\", '"có nháy"', "=x", "${EXTEN}", "$[1+1]", "}${EXTEN}", "${", "$[",
+        "${SHELL(touch /data/chat-executed)}", "):${SHELL(touch /data/chat-executed)}",
+        "x)},1):System(touch /data/chat-executed)", "$[${SHELL(touch /data/chat-executed)}]",
+        "a" * 1000, ")" * 1000, "~" * 1000, "):" * 500, "ế" * 333 + "x", "👍" * 250,
+    ]
+    for body in bodies:
+        assert len(body.encode()) <= 1000
+        check(ascii(body[:60]), body, [f"{name}: {good}"], good)
+    # Asterisk (res_pjsip_messaging) tự bỏ dấu xuống dòng ở cuối thân, trước khi vào dialplan.
+    check("xuống dòng cuối", "hai dòng):\n cuối \r\n\n", [], "", "hai dòng):\n cuối ")
+    assert not executed.exists(), "Nội dung tin bị dialplan thực thi"
     print("PASS: SIP MESSAGE authenticates and routes Unicode text to the correct extensions")
+    print(f"PASS: {len(bodies)} thân tin đặc biệt tới 1000 byte đi đúng từng byte, không bị thực thi")
+    print("PASS: mã tin X-VoIP-Chat-ID hợp lệ tới AGI; thiếu, sai dạng hoặc chèn lệnh thì mã rỗng")
 
 
 def main():

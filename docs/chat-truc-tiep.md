@@ -69,3 +69,5 @@ AES-256-GCM, thẻ 16 byte nối sau bản mã. Khóa ngẫu nhiên riêng cho m
 ## 4. Mã tin qua tổng đài
 
 Ứng dụng gửi header `X-VoIP-Chat-ID: <32 hex>` trong SIP MESSAGE. Từ 0.3.2, tổng đài dùng mã đó làm `id` trong payload FCM `chat_message`, để tin đi cả hai đường không hiện hai lần. Thiếu hoặc sai dạng thì tự sinh mã như trước. AGI: `push.py chat <máy gửi> <máy nhận>`, đọc thêm biến `VOIP_CHAT_ID`.
+
+Thân tin: dialplan đổi `~` thành `~0` và `)` thành `~1` rồi mới mã hóa base64, `push.py` đổi ngược lại. AGI đọc bằng `GET FULL VARIABLE ${VOIP_CHAT_BODY}` vì `GET VARIABLE` cắt ở 1023 ký tự. Thân không đọc được thì log có `VoIP chat push failed: BODY_UNREADABLE`.

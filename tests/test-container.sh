@@ -71,7 +71,8 @@ tests_dir=$(host_path "$PWD/tests")
 server_mounts=(-v "$(host_path "$test_dir"):/data")
 client_environment=(-e "VOIP_TEST_LINK=$link" -e "VOIP_HOLD_SECONDS=${VOIP_HOLD_SECONDS:-}")
 if [[ ${VOIP_TEST_PUSH:-0} == 1 ]]; then
-    cp "$PWD/tests/fake_push.py" "$test_dir/push.py"
+    # Bỏ CRLF của bản checkout trên Windows: shebang có CR thì AGI không chạy được.
+    sed 's/\r$//' "$PWD/tests/fake_push.py" > "$test_dir/push.py"
     chmod 755 "$test_dir/push.py"
     server_mounts+=(-v "$(host_path "$test_dir/push.py"):/push.py:ro")
     client_environment+=(-e VOIP_TEST_PUSH_FILE=/call-data/wake -v "$(host_path "$test_dir"):/call-data:ro")

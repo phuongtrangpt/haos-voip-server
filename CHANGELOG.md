@@ -1,5 +1,15 @@
 # Lịch sử thay đổi
 
+## Chat nhanh, gửi ảnh và tệp: Android sau 1197, Danh bạ 0.5.0, VoIP Server 0.3.2
+
+Đã thử tự động với Asterisk thật, add-on danh bạ thật và ứng dụng thật trên Android ảo. **Chưa thử trên điện thoại thật.** Cập nhật hai add-on trước, ứng dụng sau.
+
+- **Tin nhắn nhanh:** hai máy cùng mở ứng dụng thì tin đi thẳng qua danh bạ, không vòng qua SIP và FCM. Khi mở đoạn chat, kết nối SIP được nối sẵn và giữ lại; trước đây tin đầu tiên hoặc tin sau 15 giây nghỉ phải nối lại từ đầu, đo được 1,1–5,1 giây.
+- **Gửi ảnh và tệp** bằng nút Đính kèm: tối đa 10 mục mỗi lần, mỗi tệp tối đa 200 MB. Ảnh được thu còn 2560 điểm ảnh và bỏ vị trí GPS; mục Tệp gửi nguyên bản. Nhấn giữ để lưu vào máy, chia sẻ hoặc xóa.
+- **Không lưu gì trên máy chủ:** tệp được mã hóa trên máy gửi, đi qua RAM của danh bạ theo từng mảnh, và chỉ nằm lại trên hai điện thoại. Hai máy phải cùng có mạng trong lúc chuyển; đứt giữa chừng thì tải tiếp.
+- **Sửa lỗi mất tin:** tin có dấu `)` rồi sau đó có `:` (ví dụ "vui :) hẹn 8:30 nhé") và tin dài hơn khoảng 767 byte từng bị mất hoặc cắt mà máy gửi vẫn báo đã gửi.
+- Tin đi cả hai đường không còn hiện hai lần (cần VoIP Server 0.3.2).
+
 ## Android sau 1196 và VoIP Server 0.3.1: giữ cuộc gọi khi đổi mạng và mất mạng
 
 Đã thử ứng dụng trên điện thoại thật với tổng đài 0.2.7. Tổng đài 0.3.1 đã chạy trên máy Home Assistant cùng danh bạ 0.4.0: đăng nhập, trạng thái và đánh thức máy kia đổ chuông đều được; chưa thử đổi mạng giữa cuộc gọi với bản này.
