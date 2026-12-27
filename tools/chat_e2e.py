@@ -160,8 +160,8 @@ def say(text, ident=None):
     raise AssertionError("Ứng dụng không xác nhận tin")
 
 
-def aad(ident, size):
-    return f"call-gia-dinh/file/v1|{ident}|{size}|{(size + CHUNK - 1) // CHUNK}".encode()
+def aad(ident, size, index):
+    return f"call-gia-dinh/file/v1|{ident}|{size}|{index}".encode()
 
 
 def nonce(index):
@@ -194,7 +194,7 @@ def upload(ident, key, data, stop_at=None):
         if stop_at is not None and index >= stop_at:
             return wanted
         assert index < count
-        sealed = AESGCM(key).encrypt(nonce(index), data[index * CHUNK:(index + 1) * CHUNK], aad(ident, len(data)))
+        sealed = AESGCM(key).encrypt(nonce(index), data[index * CHUNK:(index + 1) * CHUNK], aad(ident, len(data), index))
         status, answer = call("PUT", f"/v1/live/files/{ident}/{index}?to=101", sealed)
         assert status in (200, 409), (status, answer)
     raise AssertionError("Ứng dụng không nhận xong tệp")
@@ -211,7 +211,7 @@ def download(row):
             if status == 200:
                 break
         assert status == 200, status
-        data += AESGCM(key).decrypt(nonce(index), part, aad(info["id"], size))
+        data += AESGCM(key).decrypt(nonce(index), part, aad(info["id"], size, index))
     assert len(data) == size
     assert call("POST", f"/v1/live/files/{info['id']}/done?from=101", b"")[0] == 204
     return info, data

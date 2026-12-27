@@ -62,9 +62,9 @@ Tin điều khiển, không hiện ra màn hình: `#cgd-need:1:<mã tệp>` là 
 
 AES-256-GCM, thẻ 16 byte nối sau bản mã. Khóa ngẫu nhiên riêng cho mỗi tệp.
 
-- Nonce 12 byte: 8 byte 0 rồi số mảnh (uint32 big-endian). An toàn vì mỗi khóa chỉ dùng cho một tệp không đổi: máy gửi phải chép tệp vào kho riêng trước khi gửi.
-- AAD: UTF-8 của `call-gia-dinh/file/v1|<mã tệp>|<số byte cả tệp>|<số mảnh>`.
-- Số mảnh = ceil(số byte / 524288); không cho gửi tệp 0 byte. Giới hạn 200 MB, do ứng dụng kiểm tra ở cả hai phía.
+- Nonce 12 byte: 8 byte 0 rồi số thứ tự mảnh (uint32 big-endian). An toàn vì mỗi khóa chỉ dùng cho một tệp không đổi: máy gửi phải chép tệp vào kho riêng trước khi gửi.
+- AAD: UTF-8 của `call-gia-dinh/file/v1|<mã tệp>|<số byte cả tệp>|<số thứ tự mảnh, thập phân>`.
+- Tổng số mảnh = ceil(số byte / 524288); không cho gửi tệp 0 byte. Giới hạn 200 MB, do ứng dụng kiểm tra ở cả hai phía.
 
 ## 4. Mã tin qua tổng đài
 
