@@ -1,5 +1,15 @@
 # Lịch sử thay đổi
 
+## Android sau 1196 và VoIP Server 0.3.1: giữ cuộc gọi khi đổi mạng và mất mạng
+
+Đã thử ứng dụng trên điện thoại thật với tổng đài 0.2.7. Tổng đài 0.3.1 mới thử tự động với Asterisk thật, chưa chạy trên máy Home Assistant.
+
+- **Đổi Wi-Fi ↔ 4G giữa cuộc gọi:** nối lại sau 2–5 giây, hình tự trở lại sau khoảng 7–15 giây, kể cả khi đang dùng 4G. Trên 4G hình tự giảm còn khoảng 370 kbps (trước đây có lúc vẫn gửi 2,5 Mbps).
+- **Mất mạng hẳn:** hiện "Đang kết nối lại…"; có mạng lại trong 15 giây thì nói tiếp, quá 15 giây thì kết thúc. Máy còn mạng cũng tự kết thúc, không treo tới gần một phút.
+- **Tổng đài 0.3.1:** cuộc gọi không còn bị ngắt khoảng 33 giây sau khi đổi mạng (mã 408); cắt cuộc gọi sau 20 giây không có tiếng, hình đứng không làm cắt cuộc gọi. Nên cập nhật cùng ứng dụng mới.
+- Nút **Kết thúc** luôn nằm trong màn hình khi chỉ máy này bật camera.
+- Không còn hiện nhầm "Đăng ký SIP thất bại" khi đổi mạng giữa cuộc gọi.
+
 ## Cài là dùng: VoIP Server 0.3.0, Danh bạ 0.4.0, Android 0.3.0
 
 Đã thử trên một điện thoại Xiaomi (Android 16) với tổng đài không có khóa Firebase: quét mã QR, nhận tin nhắn, đổ chuông khi ứng dụng đã tắt hẳn (khoảng 7 giây), hủy và đàm thoại hai chiều. Chưa thử gọi video và gọi nhỡ qua cầu nối. Hệ thống đang chạy với `/ssl/voip-firebase.json` vẫn gửi thẳng FCM như cũ.
