@@ -33,8 +33,14 @@ final class PeerGate {
     static final int MIN_PACKETS_PER_WINDOW = 2;
     /** Tiếng phải về liên tục khoảng này mới thả việc đã hoãn. */
     static final long STABLE_MS = 1_500;
-    /** Hạn hoãn tối đa tính từ lúc bắt đầu đứt. */
+    /** Hạn hoãn tối đa tính từ lúc bắt đầu đứt (việc khác ngoài tin cap). */
     static final long MAX_HOLD_MS = 10_000;
+    /** Tin cap: sau re-INVITE của bên kia (đã về StreamsRunning) chờ thêm khoảng này mới được gửi (vòng 18). */
+    static final long CAP_AFTER_REINVITE_MS = 500;
+    /** Tin cap: không có re-INVITE nào thì chờ khoảng này kể từ lúc tiếng ổn định (vòng 18). */
+    static final long CAP_NO_REINVITE_MS = 8_000;
+    /** Khóa của tin cap trong hàng hoãn. */
+    static final String KEY_CAP = "cap";
 
     /** Sự kiện của bước cập nhật, để ghi log. */
     enum Event { NONE, BEGIN, END }
@@ -47,6 +53,12 @@ final class PeerGate {
     private long quietSince = -1;
     private long stableSince = -1;
     private final Map<String, Runnable> deferred = new LinkedHashMap<>();
+    // Mốc cho tin cap (vòng 18): đầu đợt đứt gần nhất, lúc ổn định gần nhất, re-INVITE gần nhất của bên kia và lúc
+    // về StreamsRunning sau re-INVITE đó. Không đặt lại khi hết đứt, để quy tắc theo sau việc bên kia sửa hộp thoại.
+    private long episodeAt = -1;
+    private long stableAt = -1;
+    private long reinviteAt = -1;
+    private long streamAt = -1;
 
     /**
      * Cập nhật bằng một mẫu gói tiếng nhận (tích lũy), gọi khoảng 500 ms.
@@ -55,11 +67,11 @@ final class PeerGate {
      */
     Event update(long now, long packets) {
         if (packets < 0) {
-            return reset();
+            return reset(now);
         }
         if (size > 0 && packets < pk[size - 1]) {
             // Bộ đếm bị đặt lại (re-INVITE): bắt đầu lại từ đầu, không tính âm.
-            return reset();
+            return reset(now);
         }
         if (size == KEEP) {
             System.arraycopy(at, 1, at, 0, KEEP - 1);
@@ -76,6 +88,8 @@ final class PeerGate {
             stableSince = -1;
             if (quietSince < 0) {
                 quietSince = now;
+                episodeAt = now;
+                stableAt = -1;
                 return Event.BEGIN;
             }
             return Event.NONE;
@@ -86,6 +100,7 @@ final class PeerGate {
             long quietMs = now - quietSince;
             quietSince = -1;
             stableSince = -1;
+            stableAt = now;
             return quietMs >= 0 ? Event.END : Event.NONE;
         }
         return Event.NONE;
@@ -100,11 +115,12 @@ final class PeerGate {
         return found;
     }
 
-    private Event reset() {
+    private Event reset(long now) {
         size = 0;
         stableSince = -1;
         boolean wasQuiet = quietSince >= 0;
         quietSince = -1;
+        if (wasQuiet) stableAt = now;
         return wasQuiet ? Event.END : Event.NONE;
     }
 
@@ -113,11 +129,43 @@ final class PeerGate {
         return quietSince >= 0 && now - quietSince < MAX_HOLD_MS;
     }
 
+    /** Tin cap có đang phải chờ theo quy tắc vòng 18 (xem {@link #capAllowed}). */
+    boolean capBlocked(long now) {
+        return !capAllowed(now);
+    }
+
+    /**
+     * Tin cap được đi khi: bên kia không còn đứt, VÀ (đã nhận re-INVITE của bên kia SAU đợt đứt và cuộc gọi đã về
+     * StreamsRunning thêm {@link #CAP_AFTER_REINVITE_MS}, HOẶC đã {@link #CAP_NO_REINVITE_MS} kể từ lúc tiếng ổn định
+     * mà không có re-INVITE nào). Tiếng về KHÔNG có nghĩa hộp thoại đã sửa (rtp_symmetric), nên không dựa vào nó.
+     */
+    boolean capAllowed(long now) {
+        if (quietSince >= 0) return false;
+        if (episodeAt < 0) return true;
+        if (reinviteAt >= episodeAt) {
+            return streamAt >= reinviteAt && now - streamAt >= CAP_AFTER_REINVITE_MS;
+        }
+        return stableAt >= 0 && now - stableAt >= CAP_NO_REINVITE_MS;
+    }
+
+    /** Bên kia gửi re-INVITE tại {@code now} (mốc để quy tắc tin cap). */
+    void onPeerReinvite(long now) {
+        reinviteAt = now;
+        streamAt = -1;
+    }
+
+    /** Cuộc gọi đang StreamsRunning tại {@code now}: ghi mốc sau re-INVITE gần nhất (một lần). */
+    void onStreaming(long now, boolean streaming) {
+        if (streaming && reinviteAt >= 0 && streamAt < reinviteAt) streamAt = now;
+    }
+
     /**
      * Nếu đang hoãn, xếp việc vào hàng và trả true (người gọi không gửi). Cùng khóa thì bản sau thay bản trước.
+     * Tin cap theo quy tắc {@link #capAllowed}; việc khác theo {@link #hold}.
      */
     boolean defer(String key, Runnable send, long now) {
-        if (!hold(now)) return false;
+        boolean blocked = KEY_CAP.equals(key) ? capBlocked(now) : hold(now);
+        if (!blocked) return false;
         deferred.remove(key);
         deferred.put(key, send);
         return true;
@@ -126,9 +174,16 @@ final class PeerGate {
     /** Lấy việc đã hoãn khi không còn đang hoãn (theo thứ tự xếp hàng); khi còn hoãn trả danh sách rỗng. */
     List<Runnable> drain(long now) {
         List<Runnable> out = new ArrayList<>();
-        if (deferred.isEmpty() || hold(now)) return out;
-        out.addAll(deferred.values());
-        deferred.clear();
+        if (deferred.isEmpty()) return out;
+        java.util.Iterator<Map.Entry<String, Runnable>> it = deferred.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Runnable> e = it.next();
+            boolean blocked = KEY_CAP.equals(e.getKey()) ? capBlocked(now) : hold(now);
+            if (!blocked) {
+                out.add(e.getValue());
+                it.remove();
+            }
+        }
         return out;
     }
 

@@ -20,11 +20,12 @@ public class NetRepairPlanTest {
         // Lắng đủ: gửi đúng một lần.
         assertTrue(p.due(16_600, 16_058, true, false));
         p.recordResult(16_600, -1);
-        assertEquals(1, p.attempts());
-        // rc khác 0: chờ 2 giây rồi thử lại, không dồn dập.
-        assertFalse(p.due(17_000, 16_058, true, false));
-        assertTrue(p.due(18_700, 16_058, true, false));
-        p.recordResult(18_700, 0);
+        assertEquals(0, p.attempts());
+        // rc khác 0 trong 5 giây đầu sau Ok: chờ 500 ms rồi thử lại (vòng 19), không dồn dập.
+        assertFalse(p.due(16_900, 16_058, true, false));
+        assertTrue(p.due(17_100, 16_058, true, false));
+        p.recordResult(17_100, -1);
+        p.recordResult(17_100, 0);
         // Đã gửi được, chưa về StreamsRunning: chưa xong.
         assertFalse(p.done(19_000, false));
         assertTrue(p.done(19_100, true));
@@ -46,17 +47,43 @@ public class NetRepairPlanTest {
         assertFalse(p.due(5_000, 1_000, true, true));
     }
 
+    /** Tiến thời gian tới khi due, tối đa 300 bước 100 ms; quá thì dừng để test báo lỗi thay vì treo. */
+    private static long dueSau(NetRepairPlan p, long t, long okAt) {
+        for (int k = 0; k < 300 && !p.due(t, okAt, true, false); k++) t += 100;
+        assertTrue(p.due(t, okAt, true, false));
+        return t;
+    }
+
+    /** Vòng 19: chỉ lần GỬI ĐƯỢC (rc=0) mới tính vào MAX_ATTEMPTS; lần bị từ chối không làm hết lượt sớm. */
     @Test
-    public void toiDaBonLanRoiDung() {
+    public void toiDaBonLanGuiDuocThiDung() {
         NetRepairPlan p = new NetRepairPlan();
         p.onSwitch(0);
         long t = 1_000;
-        for (int i = 0; i < NetRepairPlan.MAX_ATTEMPTS; i++) {
-            assertTrue(p.due(t, 500, true, false));
+        // Mười lần bị từ chối liên tiếp không làm hết lượt.
+        for (int i = 0; i < 10; i++) {
+            t = dueSau(p, t, 500);
             p.recordResult(t, -1);
-            t += NetRepairPlan.RETRY_GAP_MS;
+        }
+        assertEquals(0, p.attempts());
+        for (int i = 0; i < NetRepairPlan.MAX_ATTEMPTS; i++) {
+            t = dueSau(p, t, 500);
+            p.recordResult(t, 0);
         }
         assertFalse(p.due(t + 10_000, 500, true, false));
+    }
+
+    /** Vòng 19: bị từ chối mãi thì thôi sau 35 giây kể từ REGISTERED, không chờ tới Giveup. */
+    @Test
+    public void tuChoiMaiThiThoiSauBaMuoiLamGiay() {
+        NetRepairPlan p = new NetRepairPlan();
+        p.onSwitch(0);
+        long okAt = 1_000;
+        for (long t = 1_500; t <= 36_000; t += 100) {
+            if (p.due(t, okAt, true, false)) p.recordResult(t, -1);
+        }
+        assertFalse(p.due(36_000, okAt, true, false));
+        assertFalse(p.holdsDialog(36_000, okAt, false));
     }
 
     @Test

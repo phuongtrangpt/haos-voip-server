@@ -56,7 +56,7 @@ public class PeerGateTest {
         List<String> ran = new ArrayList<>();
         List<Runnable> drained = new ArrayList<>();
         long endAt = -1;
-        for (long t = 0; t <= 9_000; t += 500) {
+        for (long t = 0; t <= 15_000; t += 500) {
             // Im lặng đến 4 giây, tiếng trở lại 2,5 gói/giây sau đó.
             long p = t < 4_000 ? 100 : 100 + (t - 4_000) / 400;
             PeerGate.Event e = g.update(t, p);
@@ -74,10 +74,14 @@ public class PeerGateTest {
         }
         assertTrue(endAt > 0);
         for (Runnable r : drained) r.run();
+        // Vòng 18: tin cap không thả theo END; chờ 8 giây kể từ lúc tiếng ổn định (không có re-INVITE nào).
+        assertEquals(List.of("vfu-2"), ran);
+        assertEquals(1, g.pending());
+        for (Runnable r : g.drain(endAt + PeerGate.CAP_NO_REINVITE_MS)) r.run();
         assertEquals(List.of("vfu-2", "cap"), ran);
         assertEquals(0, g.pending());
         // Sau khi thả, không hoãn nữa.
-        assertFalse(g.defer("vfu", () -> ran.add("x"), endAt));
+        assertFalse(g.defer("vfu", () -> ran.add("x"), endAt + PeerGate.CAP_NO_REINVITE_MS));
     }
 
     /** Keepalive 0,5 gói/giây không phải tiếng: bên kia được coi là đứt. */

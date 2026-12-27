@@ -529,7 +529,14 @@ final class CallSession {
                         rtcpRegAt = netDisturbedAt;
                         dialogGate.onRegistered(netDisturbedAt);
                         // Mở cổng: đẩy vòng sửa hộp thoại chạy để gửi việc đã hoãn sau re-INVITE đầu tiên.
-                        if (repairByApp && dialogGate.size() > 0) handler.post(repairTick);
+                        if (repairByApp) {
+                            // Vòng 18: cửa sửa hộp thoại trước đóng ngay từ Ok; vòng sửa chạy lại (một vòng duy nhất).
+                            dialogGate.setRepairFirst(repairPlan.holdsDialog(netDisturbedAt, netDisturbedAt, false, pausedNow()));
+                            handler.removeCallbacks(repairTick);
+                            handler.post(repairTick);
+                        }
+                        // Vòng 20: việc người dùng (tiếp tục, DTMF, camera) đã xếp hàng trước Ok chạy ngay, không chờ repair.
+                        flushUserDeferred();
                     }
                     netRecover.onRegistration(netDisturbedAt, state == RegistrationState.Ok ? NetRecovery.Reg.OK
                             : state == RegistrationState.Progress ? NetRecovery.Reg.PROGRESS
@@ -692,6 +699,8 @@ final class CallSession {
         } else if (state == Call.State.PausedByRemote && talking) {
             show("Đầu bên kia đang giữ máy");
         } else if (state == Call.State.UpdatedByRemote) {
+            // Re-INVITE của bên kia: mốc cho quy tắc tin cap (vòng 18).
+            peerGate.onPeerReinvite(SystemClock.elapsedRealtime());
             onRemoteVideoOffer(call);
         } else if (state == Call.State.Updating) {
             owner.onSessionChanged();
@@ -787,7 +796,7 @@ final class CallSession {
 
     void toggleHold() {
         if (active == null || !talking || ending) return;
-        if (dialogGate.defer("hold", this::holdNow)) {
+        if (dialogGate.deferUser("hold", this::holdNow)) {
             Log.i("CallGiaDinh", "APP_CALL name=hold phase=deferred reason=gate");
             return;
         }
@@ -845,7 +854,7 @@ final class CallSession {
 
     void sendDtmf(char digit) {
         if (talking && !ending && active != null) {
-            if (dialogGate.defer("dtmf#" + System.nanoTime(), () -> sendDtmf(digit))) return;
+            if (dialogGate.deferUser("dtmf#" + System.nanoTime(), () -> sendDtmf(digit))) return;
             active.sendDtmf(digit);
         }
     }
@@ -1006,6 +1015,10 @@ final class CallSession {
     private final NetLossCheck netLossCheck = new NetLossCheck();
     /** Bên kia có thể đang đứt: hoãn cap, VFU của ứng dụng, re-INVITE và giữ máy; BYE không qua đây (vòng 10). */
     private final PeerGate peerGate = new PeerGate();
+    /** Bước đổi mức đang nằm trong hàng hoãn của cổng hộp thoại (vòng 19): không coi là bận, không tính quá hạn. */
+    private boolean levelQueued;
+    /** Đang áp dụng bật/tắt camera do người dùng bấm (vòng 20). */
+    private boolean cameraByUser;
     private boolean peerHoldLogged;
     private final Runnable outageTick = this::onOutageTick;
     private static final long OUTAGE_TICK_MS = 500;
@@ -1060,6 +1073,8 @@ final class CallSession {
      * (đo 09:28:19 trên 101: sang 4G, repair mã hóa RecvOnly lúc đang tắt, lúc có lại mạng hình vẫn không gửi tới 09:28:43).
      */
     private void resumeSendIfNeeded() {
+        // Vòng 18: khôi phục gửi hình chờ re-INVITE sửa hộp thoại xong.
+        if (dialogGate.defer("resume", this::resumeSendIfNeeded)) return;
         if (!VideoRecovery.sendResumeNeeded(wantCamera, videoNegotiated(), localSends(), autoCameraPaused())) return;
         Log.i("CallGiaDinh", "VIDEO_RELIEF action=send_resume call=" + (wakeId == null ? "-" : wakeId));
         applyVideo(true);
@@ -1327,7 +1342,12 @@ final class CallSession {
         // Bật/tắt hình cục bộ ngay (không cần re-INVITE), kể cả khi đang kẹt Updating.
         if (!on) abortLevelChangeForCameraOff();
         syncCamera();
-        applyVideo(on);
+        // Vòng 20: bấm bật/tắt camera khi cổng đóng thì xếp hàng (chờ REGISTERED mới), không làm mất thao tác.
+        if (dialogGate.deferUser("camera", () -> applyCameraByUser(on))) {
+            Log.i("CallGiaDinh", "APP_CALL name=camera phase=deferred reason=gate call=" + (wakeId == null ? "-" : wakeId));
+        } else {
+            applyCameraByUser(on);
+        }
         owner.onSessionChanged();
     }
 
@@ -1481,7 +1501,7 @@ final class CallSession {
         bindPreview(send);
         trace("VIDEO_UPDATE_SENT");
         logVideo("update_sent");
-        int rc = appUpdate("video", params);
+        int rc = cameraByUser ? appUpdateUser("video", params) : appUpdate("video", params);
         if (rc != 0) {
             // SDK từ chối ngay (thường do re-INVITE 491 còn chờ thử lại). Không im lặng bỏ lệnh: thử lại ngắn, rồi để
             // pendingVideo áp dụng ở lần StreamsRunning kế tiếp. Ý muốn camera (wantCamera) được giữ.
@@ -1893,7 +1913,7 @@ final class CallSession {
         }
         if (levelChange.active()) {
             // Đang đổi mức: chỉ xử lý quá hạn khi không có lịch thử lại đang chờ.
-            if (!levelRetryPending && levelChange.timedOut(now)) failLevelStep(unmetered);
+            if (!levelRetryPending && !levelQueued && levelChange.timedOut(now)) failLevelStep(unmetered);
             return;
         }
         CallParams current = active.getCurrentParams();
@@ -1928,6 +1948,16 @@ final class CallSession {
         boolean up = target.ordinal() > qualityLevel.ordinal();
         // Mạng nghẽn nặng gần đây: không bắt đầu re-INVITE LÊN mức (sẽ treo ở Updating). Hạ mức chỉ cần đăng ký Ok ổn 3 giây.
         boolean downStep = !up;
+        // Vòng 19: không BẮT ĐẦU đổi mức khi cổng hộp thoại chưa mở (sau đổi mạng, chờ re-INVITE sửa). Giữ mức cũ;
+        // quyết định này được xét lại ở nhịp kế tiếp, nên repair vẫn là yêu cầu đầu tiên.
+        if (!dialogGate.open()) {
+            quality.forceLevel(qualityLevel);
+            if (decision.changed) {
+                Log.i("CallGiaDinh", "VIDEO_QUALITY call=" + (wakeId == null ? "-" : wakeId) + " side=send"
+                        + " deferred=" + target + " reason=cong_hop_thoai");
+            }
+            return;
+        }
         if (downStep ? !VideoRecovery.downgradeAllowed(now, sipRegistered, regOkAt)
                 : !VideoRecovery.linkCalm(now, lastSevereAt, lastRegFailAt)) {
             quality.forceLevel(qualityLevel);
@@ -2094,6 +2124,16 @@ final class CallSession {
      * tiếp theo từ máy trạng thái và thử lại sau độ trễ ngẫu nhiên (không gọi liền trong vòng lặp).
      */
     private void executeLevelAction(VideoQuality.LevelChange.Action action, boolean unmetered) {
+        // Vòng 18: đổi mức chờ tới khi re-INVITE sửa hộp thoại xong (cửa sửa trước).
+        if (dialogGate.defer("level", () -> {
+                levelQueued = false;
+                executeLevelAction(action, unmetered);
+            })) {
+            // Bước đổi mức nằm trong hàng hoãn của cổng hộp thoại: repair không coi là bận, và không tính quá hạn (vòng 19).
+            levelQueued = true;
+            Log.i("CallGiaDinh", "VIDEO_LEVEL_WAIT action=dialog_gate call=" + (wakeId == null ? "-" : wakeId));
+            return;
+        }
         // Re-INVITE trước còn đang Updating: không gửi lệnh mới chồng lên, chờ SDK xong rồi mới thử lại.
         if (active != null && active.getState() == Call.State.Updating
                 && (action == VideoQuality.LevelChange.Action.SEND_RECV_ONLY
@@ -2206,6 +2246,7 @@ final class CallSession {
 
     /** Huỷ đổi mức giữa chừng và bỏ lịch thử lại đang chờ. */
     private void cancelLevelChange() {
+        levelQueued = false;
         boolean wasChanging = levelChange.active();
         levelChange.cancel();
         handler.removeCallbacks(levelStepGap);
@@ -2666,6 +2707,7 @@ final class CallSession {
             default:
                 break;
         }
+        peerGate.onStreaming(now, active.getState() == Call.State.StreamsRunning);
         flushPeerDeferred(now);
         boolean connected = active.getState() == Call.State.StreamsRunning && !videoUpdating
                 && !levelChange.active();
@@ -2796,33 +2838,67 @@ final class CallSession {
     /** Phương án B: sau đổi mạng chờ đăng ký Ok và mạng lắng, rồi gửi đúng một re-INVITE sửa hộp thoại. */
     private void runRepairTick() {
         if (!live() || !repairByApp || active == null) return;
-        if (!repairPlan.pending()) {
-            flushDeferredIfOpen();
-            return;
-        }
         long now = SystemClock.elapsedRealtime();
         String id = wakeId == null ? "-" : wakeId;
         Call.State st = active.getState();
         boolean streaming = st == Call.State.StreamsRunning;
         // Updating giả: SDK đã báo lỗi IO rồi khôi phục Updating, không còn giao dịch INVITE nào; sau Ok mới thì coi như rảnh.
-        boolean staleUpdating = ioStale && st == Call.State.Updating && dialogGate.open();
-        if (repairPlan.done(now, streaming)) {
-            Log.i("CallGiaDinh", "NET_REPAIR action=done call=" + id + " attempts=" + repairPlan.attempts()
-                    + " state=" + st.name());
-            flushDeferredIfOpen();
-            return;
+        // Dùng mốc đăng ký (không tính cửa sửa trước) để không tự khóa chính mình.
+        boolean staleUpdating = ioStale && st == Call.State.Updating && dialogGate.registeredSinceChange();
+        if (repairPlan.pending()) {
+            if (repairPlan.done(now, streaming)) {
+                Log.i("CallGiaDinh", "NET_REPAIR action=done call=" + id + " attempts=" + repairPlan.attempts()
+                        + " state=" + st.name());
+            } else {
+                boolean busy = NetRepairPlan.busy(held, videoUpdating, levelChange.active(), levelQueued);
+                if (repairPlan.due(now, sdkOkAt, streaming || staleUpdating, busy)) {
+                    int rc = sendRepairUpdate(now);
+                    repairPlan.recordResult(now, rc);
+                    Log.i("CallGiaDinh", "NET_REPAIR action=update rc=" + rc + " attempt=" + repairPlan.attempts()
+                            + " call=" + id + " sinceOkMs=" + (now - sdkOkAt) + " state=" + st.name()
+                            + " stale=" + staleUpdating);
+                }
+            }
         }
-        boolean busy = held || videoUpdating || levelChange.active();
-        if (repairPlan.due(now, sdkOkAt, streaming || staleUpdating, busy)) {
-            int rc = sendRepairUpdate(now);
-            repairPlan.recordResult(now, rc);
-            Log.i("CallGiaDinh", "NET_REPAIR action=update rc=" + rc + " attempt=" + repairPlan.attempts()
-                    + " call=" + id + " sinceOkMs=" + (now - sdkOkAt) + " state=" + st.name()
-                    + " stale=" + staleUpdating);
+        // Cửa sửa hộp thoại trước (vòng 18): các việc trong hộp thoại chờ repair xong, hoặc hết hạn an toàn.
+        boolean holds = repairPlan.holdsDialog(now, sdkOkAt, streaming, pausedNow());
+        if (holds != dialogGate.repairFirst()) {
+            dialogGate.setRepairFirst(holds);
+            Log.i("CallGiaDinh", "DIALOG_GATE action=" + (holds ? "hold_repair" : "release") + " call=" + id
+                    + " sinceOkMs=" + (sdkOkAt < 0 ? -1 : now - sdkOkAt) + " state=" + st.name());
         }
-        // Việc đã hoãn chỉ gửi sau lần sửa hộp thoại đầu tiên, để re-INVITE đi trước.
-        if (repairPlan.attempts() > 0) flushDeferredIfOpen();
-        handler.postDelayed(repairTick, NetRepairPlan.TICK_MS);
+        if (!holds) flushDeferredIfOpen();
+        if (repairPlan.pending()) handler.postDelayed(repairTick, NetRepairPlan.TICK_MS);
+    }
+
+    /** Gửi việc người dùng đã xếp hàng ngay khi có REGISTERED mới (vòng 20). */
+    private void flushUserDeferred() {
+        if (dialogGate.userSize() == 0) return;
+        Log.i("CallGiaDinh", "DIALOG_GATE action=flush_user n=" + dialogGate.userSize() + " call=" + (wakeId == null ? "-" : wakeId));
+        for (Runnable r : dialogGate.drainUser()) {
+            try {
+                r.run();
+            } catch (RuntimeException ex) {
+                Log.w("CallGiaDinh", "DIALOG_GATE action=flush_user_failed " + ex.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /** Trạng thái tạm dừng (người dùng giữ máy hoặc bên kia giữ): repair không gửi được lúc này (vòng 20). */
+    private boolean pausedNow() {
+        if (active == null) return false;
+        Call.State st = active.getState();
+        return st == Call.State.Paused || st == Call.State.PausedByRemote;
+    }
+
+    /** Áp dụng bật/tắt camera do người dùng bấm (dùng đường gửi của người dùng, vòng 20). */
+    private void applyCameraByUser(boolean on) {
+        cameraByUser = true;
+        try {
+            applyVideo(on);
+        } finally {
+            cameraByUser = false;
+        }
     }
 
     /** Gửi các việc đã hoãn khi cổng hộp thoại đã mở (sau REGISTERED mới). */
@@ -2869,6 +2945,15 @@ final class CallSession {
     private int appUpdate(String name, CallParams params) {
         if (!dialogGate.open()) {
             Log.i("CallGiaDinh", "APP_CALL name=" + name + " phase=refused reason=gate rc=-3");
+            return -3;
+        }
+        return appUpdateNow(name, params);
+    }
+
+    /** Gọi update() cho việc người dùng bấm: chỉ chờ REGISTERED mới, không chờ cửa sửa trước (vòng 20). */
+    private int appUpdateUser(String name, CallParams params) {
+        if (!dialogGate.registeredSinceChange()) {
+            Log.i("CallGiaDinh", "APP_CALL name=" + name + " phase=refused reason=gate_user rc=-3");
             return -3;
         }
         return appUpdateNow(name, params);

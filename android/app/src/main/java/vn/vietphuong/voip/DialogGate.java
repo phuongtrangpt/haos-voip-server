@@ -21,8 +21,15 @@ final class DialogGate {
     private long changedAt = -1;
     /** Mốc REGISTERED Ok gần nhất, -1 nếu chưa có. */
     private long okAt = -1;
+    /** Cửa sửa hộp thoại trước đang mở (xem {@link #setRepairFirst}). */
+    private boolean repairFirst;
     /** Việc bị hoãn, theo khóa; cùng khóa thì bản sau thay bản trước. */
     private final Map<String, Runnable> deferred = new LinkedHashMap<>();
+    /**
+     * Việc do người dùng bấm (tiếp tục, DTMF, bật camera) bị hoãn: chỉ chờ REGISTERED mới, KHÔNG chờ cửa sửa trước
+     * (vòng 20). Khi đang Paused thì chính re-INVITE resume sửa hộp thoại, nên không được nằm chờ repair.
+     */
+    private final Map<String, Runnable> userDeferred = new LinkedHashMap<>();
 
     /** Đổi hoặc mất mạng tại {@code now}: đóng cổng cho tới khi có Ok mới. */
     void onNetChange(long now) {
@@ -34,9 +41,26 @@ final class DialogGate {
         okAt = now;
     }
 
-    /** Cổng mở khi chưa từng đổi mạng, hoặc đã có Ok sau mốc đổi mạng gần nhất. */
+    /** Cổng mở khi chưa từng đổi mạng, hoặc đã có Ok sau mốc đổi mạng gần nhất, VÀ không còn cửa sửa hộp thoại trước. */
     boolean open() {
+        return !repairFirst && registeredSinceChange();
+    }
+
+    /** Đã có Ok sau mốc đổi mạng gần nhất (không tính cửa sửa trước); dùng cho kiểm tra Updating giả. */
+    boolean registeredSinceChange() {
         return changedAt < 0 || okAt >= changedAt;
+    }
+
+    /**
+     * Cửa sửa hộp thoại trước (vòng 18): đặt true khi re-INVITE sửa hộp thoại chưa xong. Trong lúc đó mọi việc trong
+     * hộp thoại (tin cap, VFU, đổi mức, camera) phải chờ, kể cả khi đã có REGISTERED mới.
+     */
+    void setRepairFirst(boolean on) {
+        repairFirst = on;
+    }
+
+    boolean repairFirst() {
+        return repairFirst;
     }
 
     /**
@@ -56,6 +80,29 @@ final class DialogGate {
         List<Runnable> out = new ArrayList<>(deferred.values());
         deferred.clear();
         return out;
+    }
+
+    /**
+     * Việc người dùng bấm: nếu đã có REGISTERED mới thì trả false (gửi ngay), nếu chưa thì xếp hàng và trả true.
+     * Không phụ thuộc cửa sửa trước (vòng 20).
+     */
+    boolean deferUser(String key, Runnable send) {
+        if (registeredSinceChange()) return false;
+        userDeferred.remove(key);
+        userDeferred.put(key, send);
+        return true;
+    }
+
+    /** Lấy việc người dùng đang chờ khi đã có REGISTERED mới; trước đó trả danh sách rỗng. */
+    List<Runnable> drainUser() {
+        if (!registeredSinceChange() || userDeferred.isEmpty()) return new ArrayList<>();
+        List<Runnable> out = new ArrayList<>(userDeferred.values());
+        userDeferred.clear();
+        return out;
+    }
+
+    int userSize() {
+        return userDeferred.size();
     }
 
     int size() {
