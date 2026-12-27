@@ -6,11 +6,11 @@ Ghi ngày 25/12/2026, khi đóng đợt gọi video. Đọc tệp này trước 
 
 | Phần | Phiên bản | Ghi chú |
 |---|---|---|
-| Tổng đài `voip_server` | 0.2.7 | Asterisk 22.9.0 với `res_rtp_asterisk.so` dựng lại từ bản vá |
-| Danh bạ `family_directory` | 0.3.0 | Không đổi trong đợt này |
-| Ứng dụng Android | 0.2.0 (1193) | Linphone SDK 5.4.100, Android 12 trở lên |
+| Tổng đài `voip_server` | 0.3.1 | Asterisk 22.9.0 với `res_rtp_asterisk.so` dựng lại từ bản vá |
+| Danh bạ `family_directory` | 0.4.0 | Cập nhật cùng tổng đài: bản 0.3.0 chưa biết ghép với tổng đài 0.3.x |
+| Ứng dụng Android | 0.3.0 (1197) | Linphone SDK 5.4.100, Android 12 trở lên |
 
-Mọi máy nên cùng dùng 1193 trở lên. Bản 1175 và 1179 có lỗi sập. Bản cũ dùng VP8, bản mới chỉ H.264, nên gọi video lẫn hai loại có thể không có hình.
+Mọi máy nên cùng dùng 1197 trở lên. Bản 1175 và 1179 có lỗi sập. Bản cũ dùng VP8, bản mới chỉ H.264, nên gọi video lẫn hai loại có thể không có hình.
 
 ## Gặp lỗi thì xem ở đâu
 
@@ -28,6 +28,7 @@ Mọi máy nên cùng dùng 1193 trở lên. Bản 1175 và 1179 có lỗi sập
 | Hiện "Mất kết nối, đang chờ mạng…" sai lúc | `MEDIA_LOST`, `MEDIA_BACK`; tổng đài gửi gói giữ kết nối mỗi 2 giây nên phải xét tốc độ gói | `MediaFlow.java` |
 | Báo bận dù máy rảnh | Log `VoIP Busy` nêu khóa đang bị giữ | `voip-claim` và `rtp_timeout` trong `run.py` |
 | Chuông Redmi chỉ kêu một hồi hoặc ra loa trong | `RING_STATE` | `CallSession`, `CallAlerts` |
+| Đèn trạng thái mờ ở mọi người | Trang danh bạ, mục "Ghép với tổng đài"; danh bạ trả `stale` khi không hỏi được cổng 8200 của tổng đài | Cập nhật danh bạ lên 0.4.0 trở lên; khởi động lại VoIP Server để ghép lại |
 
 ## Lấy log
 
@@ -112,7 +113,7 @@ Khi thử tự động qua adb, kiểm tra trước rằng hai máy không có c
 - Cách đọc log để tìm chỗ mất gói: dòng `VIDEO_NET` (mỗi 5 giây) có `lossMine` là mất gói máy này đo trên luồng nhận, `lossChain` là mất gói tổng đài báo về luồng máy này gửi (chặng máy tới tổng đài). Dòng `SDK_VIDEO` cho biết yêu cầu khung khóa có tới bộ mã hóa không (`FIR_RX`, `ENC_REQ`, `ENC_IFRAME`).
 - Android 10 và 11: Bluetooth hỏng thì về loa ngay, không thử lại nhiều lần như Android 12 trở lên.
 - Lịch sử cuộc gọi: cuộc bị máy gọi hủy trong lúc chờ đánh thức có lúc ghi "Chưa kết nối", có lúc "Không trả lời". Chưa xác định nguyên nhân.
-- **Đổi mạng và mất mạng giữa cuộc gọi** (đo 27/12/2026 trên máy thật, bản thử sau 1196, tổng đài 0.2.7; bên kia là 1193). Bản thử chưa phát hành.
+- **Đổi mạng và mất mạng giữa cuộc gọi** (đo 27/12/2026 trên máy thật, bản thử sau 1196, tổng đài 0.2.7; bên kia là 1193). Đã phát hành ở bản 1197.
   - Kết quả: Wi-Fi ↔ 4G đăng ký lại sau 4–5 giây, hình về sau khoảng 11 giây; mất mạng 11,6 giây rồi có lại thì có tiếng sau 1,4 giây; mất hẳn 24 giây thì máy đó tự kết thúc ở giây 15,1.
   - Lỗi kẹt ở Updating (bản 1196 trở về trước): ứng dụng gửi tin trong hộp thoại trước khi đăng ký xong trên mạng mới. SDK mở TLS tới địa chỉ IP trong Contact, chứng chỉ không khớp tên miền, SDK báo IO error rồi khôi phục nhầm trạng thái Updating. `DialogGate` giữ mọi tin tới khi có `SIP_REGISTERED` mới; `NetRepairPlan` tắt `repair_broken_calls` của SDK và tự gửi một re-INVITE.
   - Mốc thời gian nằm ở `NetOutage`: mất mạng hẳn 15 giây; có mạng lại thì tối đa 20 giây từ lúc mất; còn mạng mà hết tiếng thì 25 giây. Chỉ gói tiếng tới **sau** lúc có mạng lại mới tính là đã nối lại; cửa sổ đo vắt qua lúc mất từng làm hủy mốc 15 giây.
