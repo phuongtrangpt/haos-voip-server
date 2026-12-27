@@ -48,9 +48,11 @@ Máy nhận được coi là "đang có mặt" khi có lời gọi `GET` mảnh 
 Đi như tin chat thường (kênh trực tiếp hoặc SIP), **mã tin bằng mã tệp**. Thân tin gồm hai dòng, tổng tối đa 1000 byte:
 
 ```
-📎 anh.jpg (2,3 MB). Cập nhật ứng dụng để nhận tệp.
+📎 anh.jpg, 2,3 MB. Cập nhật ứng dụng để nhận tệp.
 #cgd-file:1:<base64url không đệm của JSON UTF-8>
 ```
+
+Dấu ngoặc tròn trong tên được thay bằng ngoặc vuông ở dòng đầu, vì tổng đài trước 0.3.2 làm mất tin có `)` rồi `:`.
 
 JSON phẳng: `{"id":"<32 hex>","k":"<khóa 32 byte, base64url không đệm>","n":"<tên>","s":"<số byte, chuỗi>","m":"<mime>"}`. Tên tối đa 120 byte UTF-8 (cắt nhưng giữ phần mở rộng). Dòng đầu chỉ để ứng dụng cũ hiện được. Mã trong JSON là mã chuẩn, vì tổng đài trước 0.3.2 tự đặt mã khác cho tin.
 

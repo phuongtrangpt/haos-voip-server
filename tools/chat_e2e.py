@@ -118,7 +118,12 @@ class Inbox:
 
     def listen(self):
         while not self.stopping:
-            status, body = call("GET", "/v1/live/messages" + ("?ack=" + ",".join(self.acks) if self.acks else ""))
+            try:
+                status, body = call("GET", "/v1/live/messages"
+                                    + ("?ack=" + ",".join(self.acks) if self.acks else ""))
+            except OSError:   # danh bạ đang tắt khi kết thúc bài thử
+                time.sleep(1)
+                continue
             if status != 200:
                 time.sleep(1)
                 continue

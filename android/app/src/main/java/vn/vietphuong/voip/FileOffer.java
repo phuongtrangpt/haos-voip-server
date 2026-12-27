@@ -72,7 +72,9 @@ final class FileOffer {
     String body() {
         String json = "{\"id\":\"" + id + "\",\"k\":\"" + encodeKey(key) + "\",\"n\":\"" + name
                 + "\",\"s\":\"" + size + "\",\"m\":\"" + mime + "\"}";
-        String body = "📎 " + name + " (" + sizeText(size) + "). Cập nhật ứng dụng để nhận tệp.\n" + FILE_PREFIX
+        // Dòng đầu không có dấu ngoặc tròn: tổng đài trước 0.3.2 cắt hoặc làm mất tin có ")" rồi ":".
+        String body = "📎 " + name.replace('(', '[').replace(')', ']') + ", " + sizeText(size)
+                + ". Cập nhật ứng dụng để nhận tệp.\n" + FILE_PREFIX
                 + Base64.getUrlEncoder().withoutPadding().encodeToString(json.getBytes(StandardCharsets.UTF_8));
         // Tên và mime đã bị giới hạn nên không thể vượt; kiểm tra để lộ ngay lỗi lập trình.
         if (bytes(body) > MAX_BODY) throw new IllegalStateException("Tin báo tệp quá dài");

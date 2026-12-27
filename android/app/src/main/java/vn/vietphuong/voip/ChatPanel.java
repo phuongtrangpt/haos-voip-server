@@ -61,6 +61,8 @@ final class ChatPanel extends LinearLayout {
     private final LinearLayout entry;
     private String peer = "";
     private boolean active;
+    /** Người dùng đang ở cuối đoạn chat (hoặc vừa gửi) nên nội dung mới phải kéo theo. */
+    private boolean stickToBottom;
     private String rendered = "";
     private String renderedPeer;
     /** Bong bóng đang hiện, theo mã tin; thứ tự nằm trong khung messages. */
@@ -116,6 +118,15 @@ final class ChatPanel extends LinearLayout {
         messages = new LinearLayout(activity);
         messages.setOrientation(VERTICAL);
         scroll.addView(messages);
+        // Chỉ tin sự kiện cuộn khi không có layout đang chờ; lúc đang chờ, số đo cũ không nói lên ý người dùng.
+        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            if (!layoutPending()) stickToBottom = !peer.isEmpty() && atBottom();
+        });
+        // Tin mới, ảnh tải xong hay bàn phím mở đều đổi bố cục: đang bám đáy thì cuộn ngay khi có số đo mới.
+        OnLayoutChangeListener follow = (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                followBottom();
+        messages.addOnLayoutChangeListener(follow);
+        scroll.addOnLayoutChangeListener(follow);
         addView(scroll, new LayoutParams(-1, 0, 1));
         status = text("", 14, color(R.color.app_on_surface_variant));
         addView(status);
@@ -250,13 +261,24 @@ final class ChatPanel extends LinearLayout {
             messages.removeAllViews();
         }
         if (threads) {
+            stickToBottom = false;
             renderThreads(force);
             return;
         }
         if (isShown()) ChatReads.markRead(activity, peer);
-        boolean follow = force || atBottom();
+        if (force) stickToBottom = true;
         renderMessages();
-        if (follow) scroll.post(() -> scroll.fullScroll(ScrollView.FOCUS_DOWN));
+        // Không có gì đổi bố cục thì sẽ không có sự kiện layout, phải cuộn ngay.
+        if (!layoutPending()) followBottom();
+    }
+
+    private boolean layoutPending() {
+        return scroll.isLayoutRequested() || messages.isLayoutRequested();
+    }
+
+    /** Dùng scrollTo thay cho fullScroll, vì fullScroll có thể lấy mất con trỏ của ô nhập. */
+    private void followBottom() {
+        if (stickToBottom) scroll.scrollTo(0, Math.max(0, messages.getHeight() - scroll.getHeight()));
     }
 
     private boolean atBottom() {
@@ -328,14 +350,12 @@ final class ChatPanel extends LinearLayout {
     /** Chỉ vẽ lại các tệp vừa đổi, không đụng tới các bong bóng khác. */
     private void renderFiles() {
         filesScheduled = false;
-        boolean follow = atBottom();
         for (String id : changedFiles) {
             Bubble bubble = bubbles.get(id);
             PhoneBook.FileEntry entry = bubble == null ? null : book.file(id);
             if (entry != null) bubble.show("", "", entry);
         }
         changedFiles.clear();
-        if (follow && !peer.isEmpty()) scroll.post(() -> scroll.fullScroll(ScrollView.FOCUS_DOWN));
     }
 
     /** Một tin trong đoạn chat: chữ, hoặc ảnh/tệp kèm tiến độ. */

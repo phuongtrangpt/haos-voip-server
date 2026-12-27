@@ -27,7 +27,7 @@ public class FileOfferTest {
 
     @Test public void roundTrip() {
         String body = new FileOffer(ID, key, "ảnh nhà.jpg", 2_411_725, "image/jpeg").body();
-        assertTrue(body.startsWith("📎 ảnh nhà.jpg (2,3 MB). Cập nhật ứng dụng để nhận tệp.\n#cgd-file:1:"));
+        assertTrue(body.startsWith("📎 ảnh nhà.jpg, 2,3 MB. Cập nhật ứng dụng để nhận tệp.\n#cgd-file:1:"));
         FileOffer offer = FileOffer.parse(body);
         assertNotNull(offer);
         assertEquals(ID, offer.id);
@@ -35,6 +35,13 @@ public class FileOfferTest {
         assertEquals("ảnh nhà.jpg", offer.name);
         assertEquals(2_411_725, offer.size);
         assertEquals("image/jpeg", offer.mime);
+    }
+
+    @Test public void bodyHasNoParenthesesButKeepsRealName() {
+        String body = new FileOffer(ID, key, "anh (1).jpg", 2_411_725, "image/jpeg").body();
+        assertTrue(body.startsWith("📎 anh [1].jpg, 2,3 MB. Cập nhật ứng dụng để nhận tệp.\n"));
+        assertFalse(body.contains("(") || body.contains(")"));
+        assertEquals("anh (1).jpg", FileOffer.parse(body).name);
     }
 
     @Test public void longVietnameseNameFitsAndKeepsExtension() {
