@@ -26,6 +26,7 @@ Mọi máy nên cùng dùng 1197 trở lên. Bản 1175 và 1179 có lỗi sập
 | "Không khả dụng" | Quá 45 phút không có nhịp tim, hoặc mất Push token | Mở ứng dụng trên máy đó; `DeviceWorker`, `family_directory` |
 | Đứng hình sau khi đổi mạng | `VIDEO_REVIVE`, `VIDEO_REOFFER`, `upKbps` trong `VIDEO_STATE` | `VideoRecovery.java`, `CallSession.tuneVideo()` |
 | Hiện "Mất kết nối, đang chờ mạng…" sai lúc | `MEDIA_LOST`, `MEDIA_BACK`; tổng đài gửi gói giữ kết nối mỗi 2 giây nên phải xét tốc độ gói | `MediaFlow.java` |
+| Nghe máy được nhưng không có tiếng, khoảng 20 giây sau thì ngắt; log có `lack of audio RTP activity` ở cả hai kênh | IP WAN có đổi sau khi add-on khởi động không (tổng đài dưới 0.3.3 giữ IP cũ tới khi khởi động lại); khởi động lại vẫn mất tiếng thì xem luật NAT UDP 10000–10100 | `dnsmgr.conf` trong `run.py` |
 | Báo bận dù máy rảnh | Log `VoIP Busy` nêu khóa đang bị giữ | `voip-claim` và `rtp_timeout` trong `run.py` |
 | Chuông Redmi chỉ kêu một hồi hoặc ra loa trong | `RING_STATE` | `CallSession`, `CallAlerts` |
 | Đèn trạng thái mờ ở mọi người | Trang danh bạ, mục "Ghép với tổng đài"; danh bạ trả `stale` khi không hỏi được cổng 8200 của tổng đài | Cập nhật danh bạ lên 0.4.0 trở lên; khởi động lại VoIP Server để ghép lại |
@@ -69,6 +70,7 @@ Trình tự bình thường ở máy nhận: `PUSH_RECEIVED` → `SIP_REGISTERED
 - Tổng đài không chuyển RTCP về băng thông (REMB, TMMBR) giữa hai máy, nên chất lượng video dựa vào tin "trần" do máy nhận gửi (PLAN mục "Chất lượng hình tự điều chỉnh").
 - Yêu cầu khung khóa thì có đi qua: SIP INFO `picture_fast_update`, PLI và FIR từ một máy đều thành RTCP FIR tới máy kia. Từ 0.2.6 giới hạn một FIR mỗi giây cho mỗi luồng. Gói RTCP gửi khi kiểm thử phải bắt đầu bằng SR hoặc RR, nếu không Asterisk bỏ cả gói.
 - Từ 0.2.5, bản vá cho học lại nguồn RTP khi không có RTP hợp lệ trong 2 giây. Bước này chạy trước khi giải mã SRTP, nên lúc một máy im tiếng quá 2 giây, gói giả gửi đúng cổng có thể làm gián đoạn luồng. Chế độ Internet: không nghe được, không chèn được vì có SRTP. Chế độ LAN không mã hóa: thiết bị trong LAN có thể chiếm luồng lúc đó. Chấp nhận có chủ ý; muốn siết thì chuyển bước học lại sau khi giải mã.
+- Từ 0.3.3, chế độ Internet bật `dnsmgr` để phân giải lại `internet_host` mỗi 60 giây. Trước đó Asterisk chỉ phân giải lúc nạp transport (sự cố ngày 28/12/2026: ba máy mất tiếng, khởi động lại add-on thì có lại; IP đã đổi là suy luận, chưa xem được log router). DNS lỗi tạm thời thì giữ IP cũ. Nếu add-on khởi động khi chưa có DNS, SDP mang địa chỉ `(null)` tới lần phân giải kế tiếp, nên cuộc gọi trong tối đa khoảng 60 giây sau khi DNS có lại có thể mất tiếng. Máy có địa chỉ nguồn thuộc `lan_subnet` nhận IP LAN trong SDP, không nhận IP WAN. Kiểm thử: `VOIP_TEST_DNS=1 bash tests/test-container.sh`.
 - Hạn chế đã biết của bản vá: với máy chỉ xem hình, gói STUN giả gửi đúng cổng có thể làm luồng chuyển hướng. Nội dung vẫn được SRTP mã hóa khi dùng chế độ Internet.
 
 ## Mức chất lượng video

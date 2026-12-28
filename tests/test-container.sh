@@ -3,13 +3,18 @@
 set -euo pipefail
 # Git Bash trên Windows: không tự đổi đường dẫn trong container, chỉ đổi đường dẫn máy chủ.
 export MSYS_NO_PATHCONV=1
+# VOIP_TEST_DNS=1: chế độ Internet (TLS, SRTP) và làm mới DNS: IP của tên miền đổi thì SDP của cuộc gọi mới
+# phải đổi theo (tests/sip_dns.py, tests/dns_entry.py). Một lượt, không push, không liên thông.
+# VOIP_TEST_DNS_NO_CONF=1 (chỉ đọc khi VOIP_TEST_DNS=1): bỏ dnsmgr.conf, kiểm thử phải thất bại.
+dns=${VOIP_TEST_DNS:-0}
 # Không Push thì chạy hai lượt: bật liên thông nhưng danh bạ hỏng, rồi không liên thông.
-if [[ ${VOIP_TEST_PUSH:-0} != 1 && -z ${VOIP_TEST_LINK:-} && ${VOIP_TEST_RTP:-0} != 1 && ${VOIP_TEST_OUTAGE:-0} != 1 ]]; then
+if [[ ${VOIP_TEST_PUSH:-0} != 1 && -z ${VOIP_TEST_LINK:-} && ${VOIP_TEST_RTP:-0} != 1 && ${VOIP_TEST_OUTAGE:-0} != 1 && $dns != 1 ]]; then
     VOIP_TEST_LINK=1 bash "$0"
     VOIP_TEST_LINK=0 bash "$0"
     exit 0
 fi
 link=${VOIP_TEST_LINK:-1}
+if [[ $dns == 1 ]]; then link=0; fi   # chế độ Internet không cần liên thông danh bạ
 # VOIP_TEST_STALE=1: kiểm thử cuộc gọi treo (tests/sip_stale.py), dùng tiền tố tên stale-.
 stale=${VOIP_TEST_STALE:-0}
 # VOIP_TEST_RTP=1: thời gian chờ RTP 20 giây, chỉ tính luồng tiếng (tests/sip_rtp_timeout.py). Chạy một lượt, không push.
@@ -19,8 +24,12 @@ outage=${VOIP_TEST_OUTAGE:-0}
 # Chọn ca chạy (msg info 481 reinvite), để trống thì chạy hết. Chỉ đọc khi VOIP_TEST_OUTAGE=1.
 outage_cases=
 if [[ $outage == 1 ]]; then outage_cases=${VOIP_TEST_OUTAGE_CASES:-}; fi
-if [[ $((stale + rtp + outage)) -gt 1 ]]; then
-    echo "VOIP_TEST_STALE, VOIP_TEST_RTP và VOIP_TEST_OUTAGE không dùng cùng lúc" >&2
+if [[ $((stale + rtp + outage + dns)) -gt 1 ]]; then
+    echo "VOIP_TEST_STALE, VOIP_TEST_RTP, VOIP_TEST_OUTAGE và VOIP_TEST_DNS không dùng cùng lúc" >&2
+    exit 2
+fi
+if [[ $dns == 1 && ${VOIP_TEST_PUSH:-0} == 1 ]]; then
+    echo "VOIP_TEST_DNS không dùng cùng VOIP_TEST_PUSH" >&2
     exit 2
 fi
 client_script=sip_lan.py
@@ -34,6 +43,8 @@ elif [[ $rtp == 1 ]]; then
 elif [[ $outage == 1 ]]; then
     client_script=sip_outage.py
     prefix=outage
+elif [[ $dns == 1 ]]; then
+    prefix=dns
 fi
 host_path() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 image=${VOIP_IMAGE:-voip-server-test}
@@ -64,12 +75,36 @@ if [[ $link == 0 ]]; then
     # Mã ngắn hơn 32 ký tự được giữ nguyên nhưng tắt liên thông. Để trống thì tổng đài tự sinh mã (xem autoconf.py).
     configured_secret=tat
 fi
+# Chế độ Internet đòi mật khẩu SIP riêng từng máy lẻ, dài ít nhất 24 ký tự có chữ và số.
+internet_json=
+password_suffix=
+lan_subnet=192.168.230.0/24
+dns_client_ip=192.168.230.11
+if [[ $dns == 1 ]]; then
+    internet_json='"internet_host":"voip.test.example",'
+    password_suffix=_safe
+    # Máy 102 giả nằm NGOÀI mạng cục bộ (local_net) như máy ngoài nhà, nếu không SDP dùng IP LAN.
+    lan_subnet=192.168.230.0/25
+    dns_client_ip=192.168.230.200
+fi
 cat > "$test_dir/options.json" <<JSON
-{"lan_ip":"192.168.230.10","lan_subnet":"192.168.230.0/24","internal_secret":"$configured_secret","directory_url":"$directory","extensions":[{"number":"101","password":"test_only_password_101"},{"number":"102","password":"test_only_password_102"},{"number":"103","password":"test_only_password_103"}]}
+{${internet_json}"lan_ip":"192.168.230.10","lan_subnet":"$lan_subnet","internal_secret":"$configured_secret","directory_url":"$directory","extensions":[{"number":"101","password":"test_only_password_101$password_suffix"},{"number":"102","password":"test_only_password_102$password_suffix"},{"number":"103","password":"test_only_password_103$password_suffix"}]}
 JSON
 tests_dir=$(host_path "$PWD/tests")
 server_mounts=(-v "$(host_path "$test_dir"):/data")
 client_environment=(-e "VOIP_TEST_LINK=$link" -e "VOIP_HOLD_SECONDS=${VOIP_HOLD_SECONDS:-}")
+# Chế độ DNS: chứng chỉ tự ký cho cổng 5061, điểm vào thử nghiệm (rút chu kỳ làm mới còn 5 giây).
+server_entry=()
+server_command=()
+if [[ $dns == 1 ]]; then
+    mkdir -p "$test_dir/ssl"
+    docker run --rm --entrypoint python3 -v "$(host_path "$test_dir/ssl"):/out" -v "$tests_dir:/tests:ro" \
+        "$image" /tests/make_cert.py /out 30 voip.test.example >/dev/null
+    server_mounts+=(-v "$(host_path "$test_dir/ssl"):/ssl:ro" -v "$tests_dir:/tests:ro")
+    server_mounts+=(-e VOIP_TEST_DNS_INTERVAL=5 -e "VOIP_TEST_DNS_NO_CONF=${VOIP_TEST_DNS_NO_CONF:-0}")
+    server_entry=(--entrypoint python3)
+    server_command=(/tests/dns_entry.py)
+fi
 if [[ ${VOIP_TEST_PUSH:-0} == 1 ]]; then
     # Bỏ CRLF của bản checkout trên Windows: shebang có CR thì AGI không chạy được.
     sed 's/\r$//' "$PWD/tests/fake_push.py" > "$test_dir/push.py"
@@ -89,11 +124,90 @@ services=$(docker create --name "$prefix-services-$$" --network "$hassio" --ip 1
 docker start "$services" >/dev/null
 container=$(docker create --name "$prefix-server-$$" --network "$network" --ip 192.168.230.10 \
     -e SUPERVISOR_URL=http://172.30.33.10:8102 -e SUPERVISOR_TOKEN=test_supervisor_token \
-    "${server_mounts[@]}" "$image")
+    "${server_entry[@]}" "${server_mounts[@]}" "$image" "${server_command[@]}")
 docker network connect --ip 172.30.32.1 "$hassio" "$container"
 docker start "$container" >/dev/null
 
 asterisk_rx() { docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "$1"; }
+
+# Chế độ DNS: đặt IP cho tên miền trong /etc/hosts của tổng đài (rỗng = không phân giải được).
+dns_name=voip.test.example
+dns_set_hosts() {
+    if [[ -n $1 ]]; then
+        { cat "$test_dir/hosts.base"; echo "$1 $dns_name"; } > "$test_dir/hosts.new"
+    else
+        cp "$test_dir/hosts.base" "$test_dir/hosts.new"
+    fi
+    docker exec -i "$container" sh -c 'cat > /etc/hosts' < "$test_dir/hosts.new"
+}
+# IP trong SDP của INVITE gần nhất mà máy 102 giả nhận được.
+dns_last_ip() {
+    docker logs "$client" 2>&1 | grep '^DNS_INVITE' | tail -1 | sed -n 's/^DNS_INVITE c=\([^ ]*\).*/\1/p' || true
+}
+# Gọi thử tới 102 từ tổng đài (INVITE mới, SDP mới); máy 102 giả trả 486.
+dns_probe() {
+    asterisk_rx "channel originate PJSIP/102 application Wait 1" >/dev/null 2>&1 || true
+    sleep 3
+}
+dns_wait_sdp() {
+    local limit=$1 ip=$2 start=$SECONDS
+    while (( SECONDS - start < limit )); do
+        dns_probe
+        if [[ $(dns_last_ip) == "$ip" ]]; then return 0; fi
+        sleep 2
+    done
+    return 1
+}
+dns_fail() {
+    echo "FAIL: $*" >&2
+    docker logs "$client" 2>&1 | tail -n 20 >&2
+    docker logs "$container" 2>&1 | tail -n 60 >&2
+    exit 1
+}
+dns_check() {
+    local ip_a=203.0.113.10 ip_b=203.0.113.20
+    docker exec "$container" cat /etc/hosts > "$test_dir/hosts.base"
+    client=$(docker create --name "$prefix-client-$$" --network "$network" --ip "$dns_client_ip" --entrypoint python3 \
+        -v "$tests_dir:/tests:ro" -e VOIP_TEST_DNS_SECONDS=180 "$image" /tests/sip_dns.py 192.168.230.10 "$dns_client_ip")
+    docker start "$client" >/dev/null
+    for attempt in {1..30}; do
+        if docker logs "$client" 2>&1 | grep -F 'DNS_REGISTERED' >/dev/null; then break; fi
+        sleep 1
+    done
+    docker logs "$client" 2>&1 | grep -F 'DNS_REGISTERED' >/dev/null || dns_fail "Máy 102 không đăng ký được qua TLS 5061"
+    echo "PASS: đăng ký TLS 5061 thành công (SRTP bắt buộc)"
+
+    # Pha 1: tên miền chưa phân giải lúc khởi động (HAOS khởi động trước khi có Internet).
+    dns_probe
+    echo "Thông tin: SDP lúc khởi động = $(dns_last_ip)"
+    dns_set_hosts "$ip_a"
+    dns_wait_sdp 60 "$ip_a" || dns_fail "Sau khi tên miền có IP, SDP không quảng bá $ip_a (dnsmgr không làm mới)"
+    echo "PASS: tên miền có IP sau khởi động, SDP của cuộc gọi mới quảng bá $ip_a"
+
+    # Pha 2: IP WAN đổi khi tổng đài đang chạy, không khởi động lại. Đăng ký không được đăng ký lại.
+    dns_set_hosts "$ip_b"
+    dns_wait_sdp 60 "$ip_b" || dns_fail "Đổi IP mà SDP của cuộc gọi mới vẫn không phải $ip_b"
+    registrations=$(docker logs "$client" 2>&1 | grep -c '^DNS_REGISTERED' || true)
+    if [[ $registrations != 1 ]]; then dns_fail "Đổi IP làm máy 102 đăng ký lại ($registrations lần)"; fi
+    echo "PASS: đổi IP khi đang chạy, SDP đổi sang $ip_b, đăng ký giữ nguyên"
+
+    # Pha 3: DNS lỗi tạm thời (tên miền không còn phân giải), phải giữ địa chỉ tốt gần nhất.
+    dns_set_hosts ""
+    sleep 20
+    dns_probe
+    if [[ $(dns_last_ip) != "$ip_b" ]]; then dns_fail "DNS lỗi làm mất địa chỉ $ip_b, SDP là $(dns_last_ip)"; fi
+    echo "PASS: DNS lỗi tạm thời, SDP vẫn giữ $ip_b"
+
+    if docker logs "$container" 2>&1 | grep -E 'Could not create dnsmgr|Traceback' >/dev/null; then
+        dns_fail "Log có lỗi dnsmgr hoặc Python"
+    fi
+    for source in "$container" "$client"; do
+        if docker logs "$source" 2>&1 | grep -E "$secret|test_only_password|test_supervisor_token|Traceback" >/dev/null; then
+            echo "Log chứa mã bí mật hoặc lỗi Python" >&2
+            exit 1
+        fi
+    done
+}
 for attempt in {1..30}; do
     if asterisk_rx "pjsip show endpoints" 2>/dev/null | grep -F 'Objects found: 3' >/dev/null \
         && docker logs "$container" 2>&1 | grep -F 'web quản trị đang nghe' >/dev/null; then
@@ -140,6 +254,11 @@ except urllib.error.HTTPError as error:
 else:
     raise SystemExit("Web quản trị chấp nhận nguồn lạ")
 '
+        if [[ $dns == 1 ]]; then
+            dns_check
+            echo "PASS: chế độ DNS (TLS 5061, SRTP, làm mới tên miền)"
+            exit 0
+        fi
         if [[ $outage == 1 ]]; then
             # Ghi vết SIP của pjsip vào log container để đối chiếu thời điểm BYE (408 hay hết RTP).
             asterisk_rx "pjsip set logger on" >/dev/null

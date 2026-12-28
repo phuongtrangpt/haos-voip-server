@@ -7,7 +7,7 @@ Tổng đài Asterisk cho cuộc gọi trong gia đình.
 | Tùy chọn | Ý nghĩa |
 |---|---|
 | `lan_ip`, `lan_subnet` | Địa chỉ máy Home Assistant và mạng LAN |
-| `internet_host` | Để trống: chỉ LAN (SIP/UDP 5060 có ACL). Đặt tên miền: SIP/TLS 5061 bắt buộc SRTP |
+| `internet_host` | Để trống: chỉ LAN (SIP/UDP 5060 có ACL). Đặt tên miền: SIP/TLS 5061 bắt buộc SRTP. Tổng đài phân giải lại tên miền mỗi 60 giây, nên IP WAN đổi thì không cần khởi động lại |
 | `extensions` | Máy lẻ: `number`, `password`, `push_token` (dự phòng, không bắt buộc) |
 | `internal_secret` | Mã dùng chung với add-on danh bạ, ít nhất 32 ký tự. Để trống thì tắt liên thông |
 | `directory_url` | API nội bộ của danh bạ, ví dụ `http://local-family-directory:8101`. Để trống thì tự dò theo hostname của add-on |

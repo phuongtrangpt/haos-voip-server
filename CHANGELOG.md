@@ -1,5 +1,12 @@
 # Lịch sử thay đổi
 
+## VoIP Server 0.3.3 và chọn người nhận tin từ danh bạ (Android)
+
+Đã thử tự động với Asterisk thật và ứng dụng trên Android ảo. **Chưa thử trên điện thoại thật.**
+
+- **Sửa mất tiếng sau khi nhà mạng đổi IP:** tổng đài phân giải lại tên miền mỗi 60 giây. Trước đây phải khởi động lại add-on, nếu không thì nghe máy được nhưng không có tiếng và bị ngắt sau 20 giây.
+- **Tin nhắn mới** cho chọn người từ danh bạ, tìm theo tên không cần gõ dấu hoặc theo số. Số không có trong danh bạ được báo rõ và phải chạm mới mở.
+
 ## Chat nhanh, gửi ảnh và tệp: Android sau 1197, Danh bạ 0.5.0, VoIP Server 0.3.2
 
 Đã thử tự động với Asterisk thật, add-on danh bạ thật và ứng dụng thật trên Android ảo. **Chưa thử trên điện thoại thật.** Cập nhật hai add-on trước, ứng dụng sau.
