@@ -1,8 +1,12 @@
 # Lịch sử thay đổi
 
+## VoIP Server 0.3.4
+
+- **Sửa tốn CPU ở 0.3.3:** Asterisk và add-on cùng tra lại tên miền mỗi 60 giây; khi trùng lúc, một luồng của Asterisk chạy liên tục không nghỉ. Nay chỉ add-on tra lại. Cuộc gọi không bị ảnh hưởng, nhưng máy đang chạy 0.3.3 nên cập nhật.
+
 ## VoIP Server 0.3.3 và chọn người nhận tin từ danh bạ (Android)
 
-Đã thử tự động với Asterisk thật và ứng dụng trên Android ảo. **Chưa thử trên điện thoại thật.**
+Đã thử tự động với Asterisk thật và ứng dụng trên Android ảo. Trên hai máy thật: gọi hai chiều qua Wi-Fi và 4G, chọn người nhận và gửi tin đều đạt; chưa thử đổi IP WAN thật.
 
 - **Sửa mất tiếng sau khi nhà mạng đổi IP:** tổng đài phân giải lại tên miền mỗi 60 giây. Trước đây phải khởi động lại add-on, nếu không thì nghe máy được nhưng không có tiếng và bị ngắt sau 20 giây.
 - **Tin nhắn mới** cho chọn người từ danh bạ, tìm theo tên không cần gõ dấu hoặc theo số. Số không có trong danh bạ được báo rõ và phải chạm mới mở.

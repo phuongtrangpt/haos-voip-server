@@ -158,13 +158,32 @@ class DnsmgrNudgeTest(unittest.TestCase):
         self.assertEqual(services.dnsmgr_nudge_seconds(options, {"VOIP_DNSMGR_NUDGE_SECONDS": "5"}), 5)
         self.assertEqual(services.dnsmgr_nudge_seconds(options, {"VOIP_DNSMGR_NUDGE_SECONDS": "0"}), 0)
 
-    def test_loop_runs_refresh_on_every_round(self):
-        calls = []
-        services.dnsmgr_loop(60, cli=lambda command: calls.append(command), sleep=lambda seconds: None, rounds=3)
-        self.assertEqual(calls, ["dnsmgr refresh"] * 3)
+    def test_loop_waits_for_asterisk_then_one_full_interval_before_first_refresh(self):
+        calls, sleeps = [], []
+        services.dnsmgr_loop(60, cli=lambda command: calls.append(command) or "",
+                             sleep=sleeps.append, rounds=2)
+        self.assertEqual(calls, ["core show uptime", "dnsmgr refresh", "dnsmgr refresh"])
+        self.assertEqual(sleeps, [60, 60, 60])   # một chu kỳ đầu, rồi sau mỗi lần gọi
+
+    def test_loop_retries_readiness_before_starting(self):
+        attempts = iter([OSError("chưa chạy"), OSError("chưa chạy"), ""])
+        calls, sleeps = [], []
+
+        def cli(command):
+            calls.append(command)
+            if command == "core show uptime":
+                outcome = next(attempts)
+                if isinstance(outcome, Exception):
+                    raise outcome
+            return ""
+
+        services.dnsmgr_loop(60, cli=cli, sleep=sleeps.append, rounds=1)
+        self.assertEqual(sleeps, [5, 5, 60, 60])
+        self.assertEqual(calls.count("core show uptime"), 3)
+        self.assertEqual(calls.count("dnsmgr refresh"), 1)
 
     def test_loop_survives_failures_and_logs_only_transitions(self):
-        outcomes = iter([OSError("tổng đài chưa sẵn sàng"), OSError("vẫn chưa"), "ok", "ok", OSError("lại")])
+        outcomes = iter(["", OSError("tổng đài chưa sẵn sàng"), OSError("vẫn chưa"), "ok", "ok", OSError("lại")])
         sleeps = []
 
         def cli(command):
@@ -175,7 +194,7 @@ class DnsmgrNudgeTest(unittest.TestCase):
 
         with patch.object(services, "log") as log:
             services.dnsmgr_loop(60, cli=cli, sleep=sleeps.append, rounds=5)
-        self.assertEqual(sleeps, [60] * 5)
+        self.assertEqual(sleeps, [60] * 6)
         messages = [call.args[0] for call in log.call_args_list]
         self.assertEqual(len(messages), 3)   # bắt đầu lỗi, hồi phục, lỗi lại
         self.assertIn("sẽ thử lại (OSError)", messages[0])
@@ -183,6 +202,8 @@ class DnsmgrNudgeTest(unittest.TestCase):
 
     def test_loop_message_never_contains_error_text(self):
         def cli(command):
+            if command == "core show uptime":
+                return ""
             raise OSError("Asterisk không trả lời: /run/voip-server/secret")
         with patch.object(services, "log") as log:
             services.dnsmgr_loop(60, cli=cli, sleep=lambda seconds: None, rounds=2)
