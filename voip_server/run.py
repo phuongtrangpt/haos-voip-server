@@ -232,6 +232,12 @@ exten => s,1,Set(DEVICE_STATE(Custom:voip-${ARG1})=NOT_INUSE)
         "pjsip.conf": "\n".join(pjsip),
         "extensions.conf": "\n".join(dialplan) + "\n",
         "rtp.conf": "[general]\nrtpstart=10000\nrtpend=10100\nstrictrtp=yes\nicesupport=no\n",
+        # Chế độ Internet: Asterisk phân giải internet_host một lần lúc nạp transport. Nếu IP WAN đổi
+        # (hoặc DNS chưa có lúc HAOS khởi động), SDP vẫn quảng bá IP cũ và RTP không tới được. dnsmgr
+        # phân giải lại mỗi 60 giây, chỉ ghi đè khi có địa chỉ mới; lỗi DNS tạm thời giữ địa chỉ cũ.
+        # Sự kiện hẹn giờ đó có thể mất lúc khởi động (DNS chưa có), nên services.py còn gọi
+        # "dnsmgr refresh" định kỳ (dnsmgr_loop). Chế độ LAN không có tên miền nào để theo dõi nên tắt.
+        "dnsmgr.conf": "[general]\nenable=yes\nrefreshinterval=60\n" if public_host else "[general]\nenable=no\n",
         "manager.conf": "[general]\nenabled=no\n",
         "http.conf": "[general]\nenabled=no\n",
         "ari.conf": "[general]\nenabled=no\n",

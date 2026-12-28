@@ -242,6 +242,13 @@ tap_node "Chat"
 tap_node "Máy bàn · 102"
 wait_node "Chào cả nhà!" >/dev/null
 wait_node "Đính kèm" >/dev/null
+# Tin mới chọn người từ danh bạ (không gõ số): dòng có tên và số, chạm vào mở đúng đoạn chat.
+tap_node "Danh sách đoạn chat"
+tap_node "+ Tin mới"
+wait_node "Máy bàn, máy lẻ 102" >/dev/null
+tap_node "Máy bàn, máy lẻ 102"
+wait_node "Đính kèm" >/dev/null
+wait_node "Máy bàn" >/dev/null
 tap_node "Gia đình"
 tap_node "Chat"
 wait_node "Chào cả nhà!" >/dev/null

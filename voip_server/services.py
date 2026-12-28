@@ -9,6 +9,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -302,10 +303,53 @@ def tls_loop(interval=3600):
         time.sleep(delay)
 
 
+DNSMGR_NUDGE_SECONDS = 60
+
+
+def dnsmgr_nudge_seconds(options, environ=None):
+    """Chu kỳ gọi "dnsmgr refresh": 0 ở chế độ LAN (không có tên miền), 60 giây ở chế độ Internet.
+
+    VOIP_DNSMGR_NUDGE_SECONDS chỉ dùng trong kiểm thử để rút ngắn hoặc tắt nhịp này; không phải tùy chọn add-on.
+    """
+    environ = os.environ if environ is None else environ
+    if not options.get("internet_host"):
+        return 0
+    value = environ.get("VOIP_DNSMGR_NUDGE_SECONDS", "")
+    return int(value) if value.isdigit() else DNSMGR_NUDGE_SECONDS
+
+
+def dnsmgr_loop(interval, cli=None, sleep=time.sleep, rounds=None):
+    """Gọi "dnsmgr refresh" đều đặn để tên miền được phân giải lại.
+
+    Asterisk 22 chỉ tự làm mới bằng một sự kiện hẹn giờ. Sự kiện này có thể mất đúng lúc khởi động
+    (khi DNS chưa có), và khi đó dnsmgr không tra tên nữa. Lệnh CLI gọi thẳng việc làm mới nên không
+    phụ thuộc sự kiện đó. Lỗi (tổng đài chưa sẵn sàng, lệnh quá hạn) chỉ được ghi một lần khi bắt đầu
+    và một lần khi hồi phục, để không làm đầy log. Vòng lặp không bao giờ dừng vì lỗi.
+    """
+    cli = cli or asterisk_cli
+    failing = False
+    done = 0
+    while rounds is None or done < rounds:
+        done += 1
+        try:
+            cli("dnsmgr refresh")
+            if failing:
+                log("làm mới tên miền đã hoạt động lại")
+                failing = False
+        except Exception as error:
+            if not failing:
+                log(f"không làm mới được tên miền, sẽ thử lại ({type(error).__name__})")
+                failing = True
+        sleep(interval)
+
+
 def main():
     import admin   # admin dùng lại phần HTTP của mô-đun này, nên nạp muộn để tránh import vòng
 
     options = targets.load_options()
+    nudge = dnsmgr_nudge_seconds(options)
+    if nudge:
+        threading.Thread(target=dnsmgr_loop, args=(nudge,), daemon=True).start()
     secret = targets.internal_secret(options)
     if secret:
         address = api_address(options)

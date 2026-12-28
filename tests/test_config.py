@@ -317,6 +317,23 @@ class ConfigurationTest(unittest.TestCase):
         for secret in ("test_only_password_101", "test_internal_secret", "test_token_101"):
             self.assertNotIn(secret, text)
 
+    def test_internet_enables_dnsmgr_refresh_of_host_name(self):
+        # Không có dnsmgr thì Asterisk chỉ phân giải internet_host một lần lúc nạp transport:
+        # đổi IP WAN sau khi khởi động thì SDP quảng bá IP cũ. Chế độ Internet phải bật làm mới.
+        self.options["internet_host"] = "sip.example.net"
+        self.options["extensions"][0]["password"] += "_safe"
+        self.options["extensions"][1]["password"] += "_safe"
+        configs = voip.render(self.options)
+        self.assertEqual(configs["dnsmgr.conf"], "[general]\nenable=yes\nrefreshinterval=60\n")
+        pjsip = configs["pjsip.conf"]
+        self.assertIn("external_media_address=sip.example.net", pjsip)
+        self.assertIn("external_signaling_address=sip.example.net", pjsip)
+
+    def test_lan_keeps_dnsmgr_disabled(self):
+        configs = voip.render(self.options)
+        self.assertEqual(configs["dnsmgr.conf"], "[general]\nenable=no\n")
+        self.assertNotIn("external_media_address", configs["pjsip.conf"])
+
     def test_rejects_non_lan_or_mismatched_server(self):
         for subnet in ("0.0.0.0/0", "192.168.1.0/24", "192.168.88.8/31"):
             with self.subTest(subnet=subnet), self.assertRaises(ValueError):

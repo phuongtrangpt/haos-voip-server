@@ -10,15 +10,19 @@ import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -33,6 +37,7 @@ import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.load.resource.bitmap.CenterCrop;
 import com.bumptech.glide.load.resource.bitmap.RoundedCorners;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.imageview.ShapeableImageView;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 import java.io.File;
 import java.io.IOException;
@@ -230,22 +235,134 @@ final class ChatPanel extends LinearLayout {
         handler.removeCallbacksAndMessages(null);
     }
 
+    /**
+     * Chọn người nhận từ danh bạ: có ảnh, tên và số, tìm được theo tên hoặc số. Số lạ hợp lệ không có trong danh bạ
+     * hiện một dòng riêng, phải chạm mới mở; bấm Enter không tự chọn ai.
+     */
     private void selectRecipient() {
-        EditText number = new EditText(activity);
-        number.setHint("Số máy lẻ");
-        number.setInputType(InputType.TYPE_CLASS_NUMBER);
+        String own = activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).getString("extension", "");
+        List<PhoneBook.Contact> all = book.contacts();
+
+        LinearLayout panel = new LinearLayout(activity);
+        panel.setOrientation(VERTICAL);
+        panel.setPadding(dp(8), dp(4), dp(8), 0);
+        EditText search = new EditText(activity);
+        search.setHint("Tìm theo tên hoặc số máy lẻ");
+        search.setSingleLine(true);
+        search.setInputType(InputType.TYPE_CLASS_TEXT);
+        search.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        search.setTextColor(color(R.color.app_on_surface));
+        search.setHintTextColor(color(R.color.app_on_surface_variant));
+        search.setPadding(dp(12), dp(9), dp(12), dp(9));
+        search.setBackground(shape(color(R.color.app_surface_variant), 20));
+        panel.addView(search, new LayoutParams(-1, -2));
+
+        LinearLayout rows = new LinearLayout(activity);
+        rows.setOrientation(VERTICAL);
+        ScrollView list = new ScrollView(activity);
+        list.addView(rows);
+        // Chiều cao cố định theo màn hình: danh sách dài vẫn cuộn, bàn phím mở trên màn hình thấp vẫn còn chỗ.
+        int height = Math.max(dp(160), Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.36f));
+        panel.addView(list, new LayoutParams(-1, height));
+
         AlertDialog dialog = new MaterialAlertDialogBuilder(activity).setTitle("Tin nhắn mới")
-                .setView(number).setNegativeButton("Hủy", null).setPositiveButton("Mở chat", null).create();
-        dialog.setOnShowListener(unused -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String target = number.getText().toString().trim();
-            if (!target.matches("[1-9][0-9]{2,5}")) {
-                number.setError("Nhập số máy lẻ từ 3 đến 6 chữ số.");
-                return;
+                .setView(panel).setNegativeButton("Hủy", null).create();
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {
             }
+
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                fillRecipients(rows, dialog, all, own, text.toString());
+            }
+
+            @Override public void afterTextChanged(Editable text) {
+            }
+        });
+        fillRecipients(rows, dialog, all, own, "");
+        dialog.show();
+    }
+
+    /** Vẽ lại danh sách người nhận theo chữ đang gõ. */
+    private void fillRecipients(LinearLayout rows, AlertDialog dialog, List<PhoneBook.Contact> all, String own,
+                                String query) {
+        rows.removeAllViews();
+        List<PhoneBook.Contact> shown = RecipientRules.visible(all, own, query);
+        boolean stranger = RecipientRules.strangerRow(all, own, query);
+        if (stranger) {
+            String number = query.trim();
+            rows.addView(recipientRow("Máy lẻ " + number, number, "", "Không có trong danh bạ. Chạm để nhắn",
+                    dialog, number));
+        }
+        for (PhoneBook.Contact contact : shown) {
+            rows.addView(recipientRow(contact.name, contact.number, contact.avatar, "", dialog, contact.number));
+        }
+        if (shown.isEmpty() && !stranger) {
+            String words = RecipientRules.visible(all, own, "").isEmpty()
+                    ? "Danh bạ chưa có liên hệ nào. Có thể nhập đủ số máy lẻ (3 đến 6 chữ số) để nhắn."
+                    : "Không tìm thấy \"" + query.trim() + "\" trong danh bạ.";
+            TextView empty = text(words, 16, color(R.color.app_on_surface_variant));
+            empty.setPadding(dp(12), dp(18), dp(12), dp(18));
+            rows.addView(empty);
+        }
+    }
+
+    /** Một dòng người nhận: ảnh (hoặc chữ cái đầu), tên, số máy lẻ. Chạm vào mới đóng hộp thoại và mở chat. */
+    private View recipientRow(String name, String number, String avatar, String note, AlertDialog dialog,
+                              String target) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(64));
+        row.setPadding(dp(10), dp(8), dp(10), dp(8));
+        TypedValue ripple = new TypedValue();
+        activity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        row.setBackgroundResource(ripple.resourceId);
+
+        FrameLayout avatarView = new FrameLayout(activity);
+        TextView initial = new TextView(activity);
+        String trimmed = name.trim();
+        initial.setText(trimmed.isEmpty() ? "?" : new String(Character.toChars(Character.toUpperCase(trimmed.codePointAt(0)))));
+        initial.setGravity(Gravity.CENTER);
+        initial.setTextSize(20);
+        initial.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        initial.setTextColor(color(R.color.app_on_primary_container));
+        initial.setBackground(shape(color(R.color.app_primary_container), 24));
+        initial.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        avatarView.addView(initial, new LayoutParams(-1, -1));
+        if (!avatar.isEmpty()) {
+            ShapeableImageView photo = new ShapeableImageView(activity);
+            photo.setShapeAppearanceModel(photo.getShapeAppearanceModel().withCornerSize(dp(24)));
+            photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            photo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            Glide.with(photo).load(Uri.parse(avatar)).centerCrop().dontAnimate().into(photo);
+            avatarView.addView(photo, new LayoutParams(-1, -1));
+        }
+        row.addView(avatarView, new LayoutParams(dp(48), dp(48)));
+
+        LinearLayout labels = new LinearLayout(activity);
+        labels.setOrientation(VERTICAL);
+        labels.setPadding(dp(12), 0, dp(4), 0);
+        TextView nameView = text(name, 18, color(R.color.app_on_surface));
+        nameView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        nameView.setMaxLines(1);
+        nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nameView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        labels.addView(nameView);
+        TextView sub = text(note.isEmpty() ? "Máy lẻ " + number : note, 14, color(R.color.app_on_surface_variant));
+        sub.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        labels.addView(sub);
+        row.addView(labels, new LayoutParams(0, -2, 1));
+
+        // Trợ năng: đọc được tên và số; dòng số lạ đọc thêm lời giải thích.
+        row.setContentDescription(note.isEmpty() ? name + ", máy lẻ " + number : name + ". " + note);
+        row.setOnClickListener(view -> {
             dialog.dismiss();
             openConversation(target);
-        }));
-        dialog.show();
+        });
+        LayoutParams size = new LayoutParams(-1, -2);
+        size.bottomMargin = dp(6);
+        row.setLayoutParams(size);
+        return row;
     }
 
     /** force: cuộn xuống tin mới nhất (vừa mở đoạn chat hoặc chính người dùng vừa gửi). */
