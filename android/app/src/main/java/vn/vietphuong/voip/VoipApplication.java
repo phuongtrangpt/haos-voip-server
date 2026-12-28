@@ -46,6 +46,15 @@ public class VoipApplication extends Application implements Application.Activity
             }
         }
         registerActivityLifecycleCallbacks(this);
+        // Tiến trình mới: tin và tệp dở của tiến trình trước không còn ai lo.
+        long born = System.currentTimeMillis();
+        heartbeats.execute(() -> {
+            try {
+                PhoneBook.shared(this).failInterrupted(born);
+            } catch (android.database.sqlite.SQLiteException error) {
+                android.util.Log.w("CallGiaDinh", "Không dọn được tin dở: " + error.getClass().getSimpleName());
+            }
+        });
         // Lên lịch ngoài luồng chính để không làm chậm lúc Push đánh thức ứng dụng.
         heartbeats.execute(() -> {
             if (DeviceSync.config(this) != null) DeviceWorker.schedule(this);
@@ -67,6 +76,10 @@ public class VoipApplication extends Application implements Application.Activity
             foreground = true;
             serverMissing = false;
             handler.post(beat);
+            LiveChannel.start(this);
+            heartbeats.execute(() -> {
+                if (DeviceSync.config(this) != null) FileTransfers.resume(this, false);
+            });
         }
     }
 
@@ -74,6 +87,7 @@ public class VoipApplication extends Application implements Application.Activity
         if (--started > 0 || activity.isChangingConfigurations()) return;
         foreground = false;
         handler.removeCallbacks(beat);
+        LiveChannel.stop();
         send(false);
     }
 

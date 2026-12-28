@@ -19,6 +19,9 @@ import qrcode
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request
 from PIL import Image, ImageOps
 from qrcode.constants import ERROR_CORRECT_M
+from werkzeug.exceptions import HTTPException as HttpError
+
+from live import Busy, Full, Live
 
 NUMBER = re.compile(r"[1-9][0-9]{2,5}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -35,6 +38,16 @@ PAIR_PATH = "/internal/v1/pair"
 DEFAULT_GROUP = "Gia đình"  # tạo sẵn khi cơ sở dữ liệu mới tinh
 MIN_SECRET_LENGTH = 32
 MAX_API_BODY = 8 * 1024
+MAX_PART_BODY = 512 * 1024 + 16  # một mảnh tệp đã mã hóa: 512 KiB và thẻ GCM
+MAX_MESSAGE = 1000  # byte UTF-8
+MAX_ACKS = 50
+LIVE_ID = re.compile(r"[a-f0-9]{32}")
+PART_INDEX = re.compile(r"[0-9]{1,6}")
+#: Waitress cho cổng 8100. 24 luồng = 18 lời gọi chờ + 4 lời gọi gửi tin + 2 cho danh bạ, nhịp tim, presence.
+#: Waitress chuyển thân yêu cầu hoặc câu trả lời sang tệp tạm khi đạt ngưỡng *_overflow (so sánh >=),
+#: nên hai ngưỡng phải lớn hơn hẳn một mảnh kèm phần đầu HTTP.
+API_SERVER = {"threads": 24, "max_request_body_size": MAX_PART_BODY + 2 * MAX_API_BODY,
+              "inbuf_overflow": 1024 * 1024, "outbuf_overflow": 1024 * 1024}
 RATE_LIMIT, RATE_WINDOW = 10, 60  # số lần / giây cho mỗi máy lẻ
 REGISTRATION_CACHE = 5  # giây
 REGISTRATION_TIMEOUT = 1  # giây
@@ -62,7 +75,9 @@ ERRORS = {
     404: ("not_found", "Không tìm thấy."),
     409: ("conflict", "Đã ghép với mã khác."),
     413: ("too_large", "Yêu cầu quá lớn."),
+    405: ("method_not_allowed", "Phương thức không được hỗ trợ."),
     429: ("rate_limited", "Thử lại sau ít phút."),
+    503: ("busy", "Máy chủ đang hết chỗ, thử lại sau."),
 }
 
 
@@ -303,7 +318,8 @@ def qr_svg(text):
             '<path fill="#000" d="%s"/></svg>') % (size, size, size, size, path)
 
 
-def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEFAULT_VOIP_URL, public_url=""):
+def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEFAULT_VOIP_URL, public_url="",
+                live=None):
     admin = Flask("directory_admin", template_folder=str(Path(__file__).parent / "templates"))
     api = Flask("directory_api")
     admin.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
@@ -314,6 +330,7 @@ def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEF
     public = usable_public_url(public_url)
     public_invalid = isinstance(public_url, str) and bool(public_url.strip()) and not public
     registrations = Registrations(voip_url, data, manual)
+    live = live or Live()
     attempts = {}
     attempts_lock = Lock()
 
@@ -395,7 +412,7 @@ def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEF
         # Cổng này đi ra Internet: đường dẫn nội bộ không tồn tại ở đây.
         if request.path.lstrip("/").split("/")[0] == "internal":
             return error_response(404)
-        device_path = request.path.startswith("/v1/device/") or request.path == "/v1/presence"
+        device_path = request.path.startswith(("/v1/device/", "/v1/live/")) or request.path == "/v1/presence"
         reject = fail if device_path else abort
         received = request.headers.get("Authorization", "")
         if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", received):
@@ -408,7 +425,10 @@ def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEF
         if ((device_path or request.path == "/v1/directory")
                 and request.headers.get("X-Family-Extension") != account[0]):
             reject(403)
-        if (request.content_length or 0) > MAX_API_BODY:
+        # Chỉ đường PUT mảnh tệp được gửi thân lớn; thân chưa được đọc ở bước này.
+        limit = MAX_PART_BODY if request.endpoint == "put_part" else MAX_API_BODY
+        request.max_content_length = limit
+        if (request.content_length or 0) > limit:
             reject(413)
         g.viewer = account[0]
         g.token = received[7:]
@@ -494,6 +514,97 @@ def create_apps(data, ingress_ip="172.30.32.2", internal_secret="", voip_url=DEF
             body["stale"] = True
         # Không khoảng trắng, không xuống dòng: điện thoại hỏi liên tục trên mạng di động.
         return Response(json.dumps(body, separators=(",", ":")), mimetype="application/json")
+
+    @api.errorhandler(HttpError)
+    def live_error(error):
+        # Mọi lỗi dưới /v1/live/ là JSON; các đường cũ giữ nguyên câu trả lời như trước.
+        if error.response is None and request.path.startswith("/v1/live/") and error.code in ERRORS:
+            return error_response(error.code)
+        return error
+
+    @api.errorhandler(Busy)
+    def live_busy(_):
+        return error_response(429)
+
+    @api.errorhandler(Full)
+    def live_full(_):
+        return error_response(503)
+
+    def require_peer(number):
+        """Hai máy được trao đổi khi ít nhất một bên thấy bên kia. Số không tồn tại cũng là 403."""
+        if not isinstance(number, str) or not NUMBER.fullmatch(number):
+            fail(400)
+        with db() as connection:
+            allowed = connection.execute("""
+                SELECT 1 FROM membership AS mine JOIN membership AS theirs
+                WHERE mine.number = ? AND theirs.number = ? AND mine.number != theirs.number
+                  AND (mine.group_id = 1 OR theirs.group_id = 1 OR mine.group_id = theirs.group_id)
+                LIMIT 1""", (g.viewer, number)).fetchone()
+        if not allowed:
+            fail(403)
+        return number
+
+    def part_index(text):
+        if not PART_INDEX.fullmatch(text):
+            fail(400)
+        return int(text)
+
+    def live_id(value):
+        if not isinstance(value, str) or not LIVE_ID.fullmatch(value):
+            fail(400)
+        return value
+
+    @api.post("/v1/live/messages")
+    def send_message():
+        body = json_body()
+        ident, text = live_id(body.get("id")), body.get("body")
+        try:
+            size = len(text.encode()) if isinstance(text, str) else 0
+        except UnicodeEncodeError:
+            fail(400)
+        if not 1 <= size <= MAX_MESSAGE:
+            fail(400)
+        receiver = require_peer(body.get("to"))
+        try:
+            return jsonify(delivered=live.send(g.viewer, receiver, ident, text))
+        except ValueError:  # cùng mã nhưng khác nội dung
+            fail(400)
+
+    @api.get("/v1/live/messages")
+    def receive_messages():
+        acks = [live_id(value) for value in request.args.get("ack", "").split(",") if value]
+        if len(acks) > MAX_ACKS:
+            fail(400)
+        return jsonify(messages=live.receive(g.viewer, acks, request.args.get("wait") != "0"))
+
+    @api.get("/v1/live/files/<ident>/next")
+    def next_part(ident):
+        answer = live.file_next(g.viewer, require_peer(request.args.get("to")), live_id(ident))
+        return Response(status=204) if answer is None else jsonify(answer)
+
+    @api.put("/v1/live/files/<ident>/<index>")
+    def put_part(ident, index):
+        ident, index, size = live_id(ident), part_index(index), request.content_length or 0
+        receiver = require_peer(request.args.get("to"))
+        if not size:
+            fail(400)
+        try:
+            accepted, answer = live.file_put(g.viewer, receiver, ident, index, size,
+                                             lambda: request.get_data(cache=False))
+        except ValueError:  # thân ngắn hơn đã khai báo
+            fail(400)
+        return jsonify(answer), 200 if accepted else 409
+
+    @api.get("/v1/live/files/<ident>/<index>")
+    def get_part(ident, index):
+        ident, index = live_id(ident), part_index(index)
+        part = live.file_get(require_peer(request.args.get("from")), g.viewer, ident, index)
+        return Response(status=204) if part is None else Response(part, mimetype="application/octet-stream")
+
+    @api.post("/v1/live/files/<ident>/done")
+    def finish_file(ident):
+        live.file_done(require_peer(request.args.get("from")), g.viewer, live_id(ident))
+        return Response(status=204)
 
     @api.after_request
     @admin.after_request
@@ -804,4 +915,4 @@ if __name__ == "__main__":
            "max_request_body_size": 2 * MAX_API_BODY}, daemon=True).start()
     Thread(target=serve, args=(admin,), kwargs={"port": 8099, "threads": 2,
            "max_request_body_size": 5 * 1024 * 1024}, daemon=True).start()
-    serve(api, port=8100, threads=2, max_request_body_size=2 * MAX_API_BODY)
+    serve(api, port=8100, **API_SERVER)

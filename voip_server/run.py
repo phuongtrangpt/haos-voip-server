@@ -167,8 +167,20 @@ max_contacts=1
 remove_existing=yes
 qualify_frequency=60
 """)
+        # Thân tin: Asterisk đếm ngoặc trên nội dung đã thay vào ${HÀM(...)}, nên ")" rồi ":" làm tin
+        # bị cắt. STRREPLACE nhận tên biến nên an toàn với mọi nội dung: đổi "~" thành "~0" rồi ")"
+        # thành "~1" trước khi mã hóa base64; push.py đổi ngược lại (decode_chat_body).
+        # Mã tin do ứng dụng gửi (docs/chat-truc-tiep.md mục 4), chỉ nhận đúng 32 ký tự [a-f0-9].
+        # Header là dữ liệu lạ: "):" trong giá trị bị hiểu là hết hàm rồi cắt chuỗi, nên khử
+        # bằng REPLACE (nhận tên biến, không nhận nội dung) trước khi đưa vào REGEX.
         chat_routes.append(f"""[family-chat-{number}]
-exten => _X.,1,Set(VOIP_CHAT_BODY=${{BASE64_ENCODE(${{MESSAGE(body)}})}})
+exten => _X.,1,Set(VOIP_CHAT_BODY=${{MESSAGE(body)}})
+ same => n,Set(VOIP_CHAT_BODY=${{STRREPLACE(VOIP_CHAT_BODY,~,~0)}})
+ same => n,Set(VOIP_CHAT_BODY=${{STRREPLACE(VOIP_CHAT_BODY,),~1)}})
+ same => n,Set(VOIP_CHAT_BODY=${{BASE64_ENCODE(${{VOIP_CHAT_BODY}})}})
+ same => n,Set(VOIP_CHAT_ID=${{MESSAGE_DATA(X-VoIP-Chat-ID)}})
+ same => n,Set(VOIP_CHAT_ID=${{REPLACE(VOIP_CHAT_ID,():,-)}})
+ same => n,ExecIf($[${{REGEX("^[a-f0-9]{{32}}$" ${{VOIP_CHAT_ID}})}} = 0]?Set(VOIP_CHAT_ID=))
  same => n,AGI(/push.py,chat,{number},${{EXTEN}})
  same => n,Hangup()
 """)
