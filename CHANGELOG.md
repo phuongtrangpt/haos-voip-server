@@ -1,5 +1,10 @@
 # Lịch sử thay đổi
 
+## Android sau 1205: tin nhắn làm sáng màn hình
+
+- Tin nhắn đến khi màn hình tắt thì kêu, rung và yêu cầu bật sáng màn hình khoảng 5 giây; đang dùng máy thì hiện thông báo nổi. Không bật sáng khi đang gọi hoặc bật Không làm phiền; tin đến dồn thì tối đa một lần mỗi 10 giây.
+- Android 14 trở lên có quyền riêng cho việc này: **Cài đặt → Quyền ứng dụng → Bật sáng màn hình khi có tin nhắn**.
+
 ## VoIP Server 0.3.4
 
 - **Sửa tốn CPU ở 0.3.3:** Asterisk và add-on cùng tra lại tên miền mỗi 60 giây; khi trùng lúc, một luồng của Asterisk chạy liên tục không nghỉ. Nay chỉ add-on tra lại. Cuộc gọi không bị ảnh hưởng, nhưng máy đang chạy 0.3.3 nên cập nhật.

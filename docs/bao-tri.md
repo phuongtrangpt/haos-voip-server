@@ -30,6 +30,7 @@ Mọi máy nên cùng dùng 1197 trở lên. Bản 1175 và 1179 có lỗi sập
 | Báo bận dù máy rảnh | Log `VoIP Busy` nêu khóa đang bị giữ | `voip-claim` và `rtp_timeout` trong `run.py` |
 | Chuông Redmi chỉ kêu một hồi hoặc ra loa trong | `RING_STATE` | `CallSession`, `CallAlerts` |
 | Đèn trạng thái mờ ở mọi người | Trang danh bạ, mục "Ghép với tổng đài"; danh bạ trả `stale` khi không hỏi được cổng 8200 của tổng đài | Cập nhật danh bạ lên 0.4.0 trở lên; khởi động lại VoIP Server để ghép lại |
+| Tin nhắn đến không làm sáng màn hình | Log `CHAT_ALERT`: `wake=0` có `reason`; `wake=1` rồi `screen_on=0` là hệ thống từ chối. Quyền `TURN_SCREEN_ON` là appop, không tự cấp khi cài: `adb shell cmd appops get vn.vietphuong.voip TURN_SCREEN_ON` | Cài đặt → Quyền ứng dụng trong ứng dụng; `ChatInbox`, `ChatAlertRules` |
 | Tin nhắn chậm | Log `CHAT`: `live_sent` là đi thẳng; `live_miss` rồi `sip_sent` là đi qua tổng đài và FCM (máy kia không mở ứng dụng, hoặc danh bạ dưới 0.5.0) | `LiveChannel`, `ChatSender`, `family_directory/live.py` |
 | Tin báo "đã gửi" nhưng máy kia không có | Log tổng đài `VoIP chat push failed`; tổng đài dưới 0.3.2 làm mất tin có `)` rồi `:` hoặc dài hơn 767 byte | Cập nhật tổng đài |
 | Ảnh, tệp không chuyển được | Chữ trên bong bóng; log `FILE` ở hai máy; danh bạ từ 0.5.0 chưa; hai máy cùng có mạng không | `FileTransferWorker`; hợp đồng [chat-truc-tiep.md](chat-truc-tiep.md) |
