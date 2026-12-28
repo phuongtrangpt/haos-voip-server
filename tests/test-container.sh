@@ -5,7 +5,10 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 # VOIP_TEST_DNS=1: chế độ Internet (TLS, SRTP) và làm mới DNS: IP của tên miền đổi thì SDP của cuộc gọi mới
 # phải đổi theo (tests/sip_dns.py, tests/dns_entry.py). Một lượt, không push, không liên thông.
-# VOIP_TEST_DNS_NO_CONF=1 (chỉ đọc khi VOIP_TEST_DNS=1): bỏ dnsmgr.conf, kiểm thử phải thất bại.
+# Trong chế độ DNS, tổng đài chạy với interval=0 (luồng hẹn giờ của Asterisk không làm mới gì). Chỉ nhịp
+# "dnsmgr refresh" của add-on (services.py) làm mới được, nên kiểm thử kiểm chứng nhịp đó.
+# VOIP_TEST_DNS_NO_NUDGE=1 (chỉ đọc khi VOIP_TEST_DNS=1): tắt nhịp của add-on và đặt sẵn IP A lúc khởi động.
+# Pha 1 đạt ngay, pha đổi sang IP B phải thất bại, tức là ca kẹt IP cũ được chứng minh bằng thực nghiệm.
 dns=${VOIP_TEST_DNS:-0}
 # Không Push thì chạy hai lượt: bật liên thông nhưng danh bạ hỏng, rồi không liên thông.
 if [[ ${VOIP_TEST_PUSH:-0} != 1 && -z ${VOIP_TEST_LINK:-} && ${VOIP_TEST_RTP:-0} != 1 && ${VOIP_TEST_OUTAGE:-0} != 1 && $dns != 1 ]]; then
@@ -100,8 +103,20 @@ if [[ $dns == 1 ]]; then
     mkdir -p "$test_dir/ssl"
     docker run --rm --entrypoint python3 -v "$(host_path "$test_dir/ssl"):/out" -v "$tests_dir:/tests:ro" \
         "$image" /tests/make_cert.py /out 30 voip.test.example >/dev/null
+    dns_name=voip.test.example
+    dns_ip_a=203.0.113.10
+    dns_ip_b=203.0.113.20
+    # /etc/hosts của tổng đài là tệp gắn từ thư mục tạm, để IP có sẵn lúc khởi động khi cần.
+    printf '127.0.0.1 localhost\n' > "$test_dir/hosts.base"
+    cp "$test_dir/hosts.base" "$test_dir/hosts.live"
+    dns_nudge=5
+    if [[ ${VOIP_TEST_DNS_NO_NUDGE:-0} == 1 ]]; then
+        dns_nudge=0
+        echo "$dns_ip_a $dns_name" >> "$test_dir/hosts.live"
+    fi
     server_mounts+=(-v "$(host_path "$test_dir/ssl"):/ssl:ro" -v "$tests_dir:/tests:ro")
-    server_mounts+=(-e VOIP_TEST_DNS_INTERVAL=5 -e "VOIP_TEST_DNS_NO_CONF=${VOIP_TEST_DNS_NO_CONF:-0}")
+    server_mounts+=(-v "$(host_path "$test_dir/hosts.live"):/etc/hosts")
+    server_mounts+=(-e VOIP_TEST_DNS_INTERVAL=0 -e "VOIP_DNSMGR_NUDGE_SECONDS=$dns_nudge")
     server_entry=(--entrypoint python3)
     server_command=(/tests/dns_entry.py)
 fi
@@ -131,7 +146,6 @@ docker start "$container" >/dev/null
 asterisk_rx() { docker exec "$container" asterisk -C /run/voip-server/asterisk.conf -rx "$1"; }
 
 # Chế độ DNS: đặt IP cho tên miền trong /etc/hosts của tổng đài (rỗng = không phân giải được).
-dns_name=voip.test.example
 dns_set_hosts() {
     if [[ -n $1 ]]; then
         { cat "$test_dir/hosts.base"; echo "$1 $dns_name"; } > "$test_dir/hosts.new"
@@ -165,8 +179,7 @@ dns_fail() {
     exit 1
 }
 dns_check() {
-    local ip_a=203.0.113.10 ip_b=203.0.113.20
-    docker exec "$container" cat /etc/hosts > "$test_dir/hosts.base"
+    local ip_a=$dns_ip_a ip_b=$dns_ip_b
     client=$(docker create --name "$prefix-client-$$" --network "$network" --ip "$dns_client_ip" --entrypoint python3 \
         -v "$tests_dir:/tests:ro" -e VOIP_TEST_DNS_SECONDS=180 "$image" /tests/sip_dns.py 192.168.230.10 "$dns_client_ip")
     docker start "$client" >/dev/null

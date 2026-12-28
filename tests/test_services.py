@@ -142,6 +142,54 @@ class PairTest(unittest.TestCase):
         self.assertIsNone(services.pair_once("http://127.0.0.1:1", SECRET, timeout=1))
 
 
+class DnsmgrNudgeTest(unittest.TestCase):
+    """Nhịp "dnsmgr refresh" của add-on: chỉ chạy ở chế độ Internet, lỗi không làm chết vòng lặp."""
+
+    def test_lan_never_nudges_even_when_env_asks(self):
+        self.assertEqual(services.dnsmgr_nudge_seconds(OPTIONS, {"VOIP_DNSMGR_NUDGE_SECONDS": "5"}), 0)
+
+    def test_internet_nudges_every_60_seconds_by_default(self):
+        options = dict(OPTIONS, internet_host="sip.example.net")
+        self.assertEqual(services.dnsmgr_nudge_seconds(options, {}), 60)
+        self.assertEqual(services.dnsmgr_nudge_seconds(options, {"VOIP_DNSMGR_NUDGE_SECONDS": "xyz"}), 60)
+
+    def test_test_override_can_shorten_or_disable_internet_nudge(self):
+        options = dict(OPTIONS, internet_host="sip.example.net")
+        self.assertEqual(services.dnsmgr_nudge_seconds(options, {"VOIP_DNSMGR_NUDGE_SECONDS": "5"}), 5)
+        self.assertEqual(services.dnsmgr_nudge_seconds(options, {"VOIP_DNSMGR_NUDGE_SECONDS": "0"}), 0)
+
+    def test_loop_runs_refresh_on_every_round(self):
+        calls = []
+        services.dnsmgr_loop(60, cli=lambda command: calls.append(command), sleep=lambda seconds: None, rounds=3)
+        self.assertEqual(calls, ["dnsmgr refresh"] * 3)
+
+    def test_loop_survives_failures_and_logs_only_transitions(self):
+        outcomes = iter([OSError("tổng đài chưa sẵn sàng"), OSError("vẫn chưa"), "ok", "ok", OSError("lại")])
+        sleeps = []
+
+        def cli(command):
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with patch.object(services, "log") as log:
+            services.dnsmgr_loop(60, cli=cli, sleep=sleeps.append, rounds=5)
+        self.assertEqual(sleeps, [60] * 5)
+        messages = [call.args[0] for call in log.call_args_list]
+        self.assertEqual(len(messages), 3)   # bắt đầu lỗi, hồi phục, lỗi lại
+        self.assertIn("sẽ thử lại (OSError)", messages[0])
+        self.assertIn("hoạt động lại", messages[1])
+
+    def test_loop_message_never_contains_error_text(self):
+        def cli(command):
+            raise OSError("Asterisk không trả lời: /run/voip-server/secret")
+        with patch.object(services, "log") as log:
+            services.dnsmgr_loop(60, cli=cli, sleep=lambda seconds: None, rounds=2)
+        text = "\n".join(call.args[0] for call in log.call_args_list)
+        self.assertNotIn("secret", text)
+
+
 class LoopTest(unittest.TestCase):
     class Stop(Exception):
         pass
