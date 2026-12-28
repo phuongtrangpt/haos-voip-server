@@ -10,6 +10,9 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Bật sáng màn hình khi có tin chat tới lúc màn hình tắt. Đây là quyền dạng appop (signature|privileged|appop):
+         không tự cấp; người dùng bật ở trang cài đặt, xem PermissionsActivity. -->
+    <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
@@ -18,6 +21,13 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 11 trở lên: để kiểm tra máy có trang cài đặt bật sáng màn hình (PermissionsActivity). -->
+    <queries>
+        <intent>
+            <action android:name="android.settings.TURN_SCREEN_ON_SETTINGS" />
+        </intent>
+    </queries>
+
     <application
         android:name=".VoipApplication"
         android:label="Call Gia đình"

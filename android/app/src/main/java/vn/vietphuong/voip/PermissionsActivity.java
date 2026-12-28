@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -20,17 +21,21 @@ import android.widget.Toast;
 
 public final class PermissionsActivity extends Activity {
     private static final int MICROPHONE = 0, NOTIFICATIONS = 1, FULLSCREEN = 2;
-    private static final int BLUETOOTH = 3, BATTERY = 4, AUTOSTART = 5;
+    private static final int BLUETOOTH = 3, BATTERY = 4, AUTOSTART = 5, WAKE_SCREEN = 6;
     private static final int RUNTIME_REQUEST = 20, SETTINGS_REQUEST = 21;
+    /** Trang hệ thống bật quyền bật sáng màn hình (Android 14 trở lên); máy không có thì ẩn mục này. */
+    private static final String TURN_SCREEN_SETTINGS = "android.settings.TURN_SCREEN_ON_SETTINGS";
     private static final String[] TITLES = {"Microphone", "Thông báo", "Cuộc gọi toàn màn hình",
-            "Bluetooth / Thiết bị lân cận", "Giới hạn pin và chạy nền", "Tự khởi động"};
+            "Bluetooth / Thiết bị lân cận", "Giới hạn pin và chạy nền", "Tự khởi động",
+            "Bật sáng màn hình khi có tin nhắn"};
     private static final String[] DETAILS = {
             "Bắt buộc để người bên kia nghe được tiếng của bạn.",
             "Cần để nhận chuông và thông báo cuộc gọi đến khi ứng dụng chạy nền.",
             "Cần để mở màn hình nghe máy khi điện thoại khóa.",
             "Tùy chọn, dùng để gọi qua tai nghe hoặc hệ thống ô tô.",
             "Tùy chọn. Nếu cuộc gọi đến chậm hoặc bị bỏ lỡ, kiểm tra giới hạn pin của Call Gia đình.",
-            "Tùy máy. Trên Xiaomi/Redmi, OPPO và Vivo, tìm Tự khởi động hoặc Quản lý khởi chạy trong Cài đặt rồi chọn Call Gia đình."
+            "Tùy máy. Trên Xiaomi/Redmi, OPPO và Vivo, tìm Tự khởi động hoặc Quản lý khởi chạy trong Cài đặt rồi chọn Call Gia đình.",
+            "Tùy chọn. Khi điện thoại tắt màn hình, tin chat tới sẽ bật sáng màn hình vài giây. Trên Android 14 trở lên cần bật quyền này."
     };
     private LinearLayout page;
     private final Button[] buttons = new Button[TITLES.length];
@@ -54,14 +59,21 @@ public final class PermissionsActivity extends Activity {
             next = MICROPHONE;
             advance();
         });
+        boolean wakeSettings = wakeSettingsAvailable();
         for (int i = 0; i < TITLES.length; i++) {
             final int item = i;
-            text(TITLES[i], 20);
-            text(DETAILS[i], 15);
+            TextView title = text(TITLES[i], 20);
+            TextView detail = text(DETAILS[i], 15);
             buttons[i] = button("", () -> {
                 next = -1;
                 open(item);
             });
+            // Mục bật sáng màn hình là tùy chọn: máy không có trang cài đặt thì ẩn cả nhãn, mô tả và nút.
+            if (i == WAKE_SCREEN && !wakeSettings) {
+                title.setVisibility(View.GONE);
+                detail.setVisibility(View.GONE);
+                buttons[i].setVisibility(View.GONE);
+            }
         }
     }
 
@@ -95,8 +107,22 @@ public final class PermissionsActivity extends Activity {
             case FULLSCREEN: return Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent();
             case BLUETOOTH: return Build.VERSION.SDK_INT < 31 || allowed(Manifest.permission.BLUETOOTH_CONNECT);
             case BATTERY: return getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName());
+            case WAKE_SCREEN: return ChatInbox.turnScreenOnMode(this) == ChatAlertRules.APPOP_ALLOWED;
             default: return false;
         }
+    }
+
+    /** Máy có trang cài đặt bật sáng màn hình thì mới hiện mục này. */
+    private boolean wakeSettingsAvailable() {
+        return getPackageManager().resolveActivity(new Intent(TURN_SCREEN_SETTINGS), 0) != null;
+    }
+
+    /** Trạng thái theo appop: đã cho phép là đã bật; bị chặn là đang tắt; còn lại là chưa đặt. */
+    private String wakeScreenStatus() {
+        int mode = ChatInbox.turnScreenOnMode(this);
+        if (mode == ChatAlertRules.APPOP_ALLOWED) return "Đã bật";
+        if (ChatAlertRules.appopBlocked(mode)) return "Đang tắt · Mở cài đặt";
+        return "Chưa bật · Mở cài đặt";
     }
 
     private boolean allowed(String permission) {
@@ -111,6 +137,7 @@ public final class PermissionsActivity extends Activity {
             buttons[i].setText(legacy ? "Không cần cấp riêng trên Android này" :
                     i == AUTOSTART ? "Kiểm tra thủ công · Mở thông tin ứng dụng" :
                     i == BATTERY ? (enabled ? "Đã miễn tối ưu pin" : "Chưa miễn tối ưu pin · Mở cài đặt") :
+                    i == WAKE_SCREEN ? wakeScreenStatus() :
                     enabled ? "Đã cấp" : "Chưa cấp hoặc bị giới hạn · Thiết lập");
             buttons[i].setContentDescription(TITLES[i] + ". " + buttons[i].getText());
             buttons[i].setEnabled(!legacy && (!enabled || i == BATTERY));
@@ -151,10 +178,29 @@ public final class PermissionsActivity extends Activity {
             case BATTERY:
                 settings = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
                 break;
+            case WAKE_SCREEN:
+                return openTurnScreen(app);
             default:
                 break;
         }
         return launch(settings);
+    }
+
+    /** Thử lần lượt: trang bật sáng có kèm package, không kèm, rồi trang chi tiết ứng dụng. */
+    private boolean openTurnScreen(Uri app) {
+        if (tryStart(new Intent(TURN_SCREEN_SETTINGS).setData(app))) return true;
+        if (tryStart(new Intent(TURN_SCREEN_SETTINGS))) return true;
+        return launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app));
+    }
+
+    /** Mở một trang không báo lỗi cho người dùng; trả về false nếu máy không mở được. */
+    private boolean tryStart(Intent intent) {
+        try {
+            startActivityForResult(intent, SETTINGS_REQUEST);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            return false;
+        }
     }
 
     private boolean runtime(String permission, Intent fallback) {
@@ -188,11 +234,12 @@ public final class PermissionsActivity extends Activity {
         if (request == SETTINGS_REQUEST) advance();
     }
 
-    private void text(String value, int size) {
+    private TextView text(String value, int size) {
         TextView label = new TextView(this);
         label.setText(value);
         label.setTextSize(size);
         page.addView(label);
+        return label;
     }
 
     private Button button(String title, Runnable click) {
