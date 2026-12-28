@@ -321,12 +321,21 @@ def dnsmgr_nudge_seconds(options, environ=None):
 def dnsmgr_loop(interval, cli=None, sleep=time.sleep, rounds=None):
     """Gọi "dnsmgr refresh" đều đặn để tên miền được phân giải lại.
 
-    Asterisk 22 chỉ tự làm mới bằng một sự kiện hẹn giờ. Sự kiện này có thể mất đúng lúc khởi động
-    (khi DNS chưa có), và khi đó dnsmgr không tra tên nữa. Lệnh CLI gọi thẳng việc làm mới nên không
-    phụ thuộc sự kiện đó. Lỗi (tổng đài chưa sẵn sàng, lệnh quá hạn) chỉ được ghi một lần khi bắt đầu
-    và một lần khi hồi phục, để không làm đầy log. Vòng lặp không bao giờ dừng vì lỗi.
+    Asterisk được đặt refreshinterval=0 (run.py), nên luồng nền của dnsmgr chỉ chạy một lần lúc khởi động;
+    nhịp này là nguồn làm mới duy nhất. Lệnh CLI giữ refresh_lock: nếu gọi khi lần nền còn chạy (DNS chết
+    làm nó lâu) thì Asterisk in cảnh báo "already in progress" và luồng nền có thể quay liên tục. Vì vậy
+    vòng lặp đợi tổng đài trả lời, rồi đợi thêm một chu kỳ trước lần gọi đầu.
+    Lỗi (tổng đài chưa sẵn sàng, lệnh quá hạn) chỉ được ghi một lần khi bắt đầu và một lần khi hồi phục,
+    để không làm đầy log. Vòng lặp không bao giờ dừng vì lỗi.
     """
     cli = cli or asterisk_cli
+    while True:
+        try:
+            cli("core show uptime")
+            break
+        except Exception:
+            sleep(5)
+    sleep(interval)
     failing = False
     done = 0
     while rounds is None or done < rounds:

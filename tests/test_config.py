@@ -324,7 +324,7 @@ class ConfigurationTest(unittest.TestCase):
         self.options["extensions"][0]["password"] += "_safe"
         self.options["extensions"][1]["password"] += "_safe"
         configs = voip.render(self.options)
-        self.assertEqual(configs["dnsmgr.conf"], "[general]\nenable=yes\nrefreshinterval=60\n")
+        self.assertEqual(configs["dnsmgr.conf"], "[general]\nenable=yes\nrefreshinterval=0\n")
         pjsip = configs["pjsip.conf"]
         self.assertIn("external_media_address=sip.example.net", pjsip)
         self.assertIn("external_signaling_address=sip.example.net", pjsip)
